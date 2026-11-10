@@ -172,22 +172,62 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 // 配色（暗色·分层卡片）：背景 deepest，侧栏次之，格子是浮起的小卡片。
 // 边框压成低对比细线（只在空格/卡片/分隔处出现），常规格子靠底色差+圆角
 // 与间隙分离，去掉"满屏盒子"的噪声。强调色统一驱动焦点态。
-#define C_BG        RGB(0x24, 0x26, 0x2B)
-#define C_SIDE      RGB(0x1C, 0x1E, 0x22)
-#define C_CELL      RGB(0x31, 0x34, 0x3B)
-#define C_CELL_HI   RGB(0x3E, 0x42, 0x4B)
-#define C_LINE      RGB(0x3C, 0x3F, 0x46)
-#define C_ACCENT    RGB(0x5B, 0x9B, 0xF0)
-#define C_ACCEL     RGB(0x3E, 0xCF, 0x7A)   // 选中分组的高亮色（与参考实现一致：绿）
-#define C_TEXT      RGB(0xF2, 0xF3, 0xF5)
-#define C_DIM       RGB(0x9A, 0x9E, 0xA7)
-#define C_PANEL     RGB(0x2C, 0x2E, 0x34)
-#define C_SHADOW    RGB(0x14, 0x15, 0x18)   // 卡片假阴影：比背景更深一档
-#define C_SIDE_SEL  RGB(0x26, 0x3A, 0x30)   // 选中分组胶囊：绿调淡底（呼应 C_ACCEL）
-#define C_BAD       RGB(0xF1, 0x6A, 0x5E)   // 启动失败反馈文字：亮红（暗底上可读）
-#define C_CLOSE     RGB(0xC4, 0x2B, 0x2B)   // 关闭键悬停底：Windows 标题栏惯例暗红
-#define C_CLOSE_PR  RGB(0x9C, 0x22, 0x22)   // 关闭键按下底：深一档
-#define C_BTN_PR    RGB(0x41, 0x44, 0x4B)   // 钉住键按下底：比悬停底深一档
+// 实际取值走 g_pal：启动时按 [Theme] 段的 Preset/颜色键合成，绘制只读变量。
+typedef struct {
+    COLORREF bg, side, cell, cellHi, line, accent, accel, text, dim,
+             panel, shadow, sideSel, bad, close, closePr, btnPr;
+} Palette;
+
+static const Palette kPaletteDark = {
+    .bg = RGB(0x24, 0x26, 0x2B), .side = RGB(0x1C, 0x1E, 0x22),
+    .cell = RGB(0x31, 0x34, 0x3B), .cellHi = RGB(0x3E, 0x42, 0x4B),
+    .line = RGB(0x3C, 0x3F, 0x46), .accent = RGB(0x5B, 0x9B, 0xF0),
+    .accel = RGB(0x3E, 0xCF, 0x7A),      // 选中分组高亮色（与参考实现一致：绿）
+    .text = RGB(0xF2, 0xF3, 0xF5), .dim = RGB(0x9A, 0x9E, 0xA7),
+    .panel = RGB(0x2C, 0x2E, 0x34), .shadow = RGB(0x14, 0x15, 0x18),
+    .sideSel = RGB(0x26, 0x3A, 0x30),    // 选中分组胶囊：绿调淡底（呼应 accel）
+    .bad = RGB(0xF1, 0x6A, 0x5E),        // 启动失败反馈文字：亮红（暗底上可读）
+    .close = RGB(0xC4, 0x2B, 0x2B), .closePr = RGB(0x9C, 0x22, 0x22),
+    .btnPr = RGB(0x41, 0x44, 0x4B),
+};
+
+static const Palette kPaletteLight = {
+    .bg = RGB(0xF6, 0xF7, 0xF9), .side = RGB(0xEC, 0xEE, 0xF2),
+    .cell = RGB(0xFF, 0xFF, 0xFF), .cellHi = RGB(0xE8, 0xEE, 0xF8),
+    .line = RGB(0xD9, 0xDD, 0xE4), .accent = RGB(0x2F, 0x6F, 0xE0),
+    .accel = RGB(0x2E, 0x9E, 0x5B),
+    .text = RGB(0x1B, 0x1D, 0x22), .dim = RGB(0x5F, 0x66, 0x72),
+    .panel = RGB(0xFF, 0xFF, 0xFF), .shadow = RGB(0xB8, 0xBE, 0xC8),
+    .sideSel = RGB(0xDD, 0xEB, 0xD9),
+    .bad = RGB(0xD6, 0x3C, 0x2F),
+    .close = RGB(0xE8, 0x11, 0x23), .closePr = RGB(0xC5, 0x0F, 0x1F),
+    .btnPr = RGB(0xDD, 0xE1, 0xE8),
+};
+
+#define THEME_DARK   0
+#define THEME_LIGHT  1
+#define THEME_CUSTOM 2
+
+static Palette g_pal;               // 生效配色（启动时由预设 + [Theme] 覆盖值合成）
+static int     g_theme = THEME_DARK;
+static int     g_opacity = 100;     // 面板不透明度（30..100）
+
+#define C_BG        (g_pal.bg)
+#define C_SIDE      (g_pal.side)
+#define C_CELL      (g_pal.cell)
+#define C_CELL_HI   (g_pal.cellHi)
+#define C_LINE      (g_pal.line)
+#define C_ACCENT    (g_pal.accent)
+#define C_ACCEL     (g_pal.accel)
+#define C_TEXT      (g_pal.text)
+#define C_DIM       (g_pal.dim)
+#define C_PANEL     (g_pal.panel)
+#define C_SHADOW    (g_pal.shadow)
+#define C_SIDE_SEL  (g_pal.sideSel)
+#define C_BAD       (g_pal.bad)
+#define C_CLOSE     (g_pal.close)
+#define C_CLOSE_PR  (g_pal.closePr)
+#define C_BTN_PR    (g_pal.btnPr)
 
 // ---------------------------------------------------------------- 数据
 // 字段按访问热度排列：绘制只碰 name/icon/group/ownIcon/iconTried（同一缓存行），
@@ -275,7 +315,7 @@ static BOOL  g_cardOn = FALSE;  // 悬停小卡片可见（悬停格子/分组�
 static RECT  g_cardRect;        // 卡片区域：悬停目标变化时重算，绘制只读
 static WCHAR g_cardText[80];    // 卡片文字：程序名/组名
 static WCHAR g_flashText[80];   // 标题栏启动反馈（"已启动/启动失败: 名"）
-static COLORREF g_flashColor = C_TEXT;  // 反馈文字色：成功绿 / 失败红 / 其余中性
+static COLORREF g_flashColor;   // 反馈文字色：每次反馈前重设（成功绿 / 失败红 / 中性）
 static ULONGLONG g_flashAt = 0;  // 反馈起始时刻；1.2s 后自然过期（0=无）。64 位时刻：无 49 天回绕
 
 static int  g_pressCell = -1;   // 按下的格子：原地抬起=启动，拖过阈值=排序
@@ -302,7 +342,10 @@ static BOOL g_tracking = FALSE;
 static ULONGLONG g_outSince = 0;
 static ULONGLONG g_wakeAt = 0;
 static BOOL  g_entered = FALSE;   // 唤醒后光标进过面板：进过则移出即快速隐藏，宽限不再拦
-static int   g_alpha = 255, g_fadeDir = 0;
+static int   g_alpha = 0, g_fadeDir = 0;
+
+// 淡入收尾/稳态上限：不透明度设置作用于整条淡入链，淡出仍到 0
+static int AlphaMax(void) { return g_opacity * 255 / 100; }
 static BOOL  g_dlgOpen = FALSE;
 static BOOL  g_menuOpen = FALSE;   // TrackPopupMenu 弹着（模态循环里 WM_TIMER 仍会派发：
                                    // 心跳里的 shell 调用此刻一律回避，防卡 UI）
@@ -1876,6 +1919,57 @@ static void SetDefaultRect(void)
     g_savedY = (wa.top + wa.bottom - g_savedH) / 2;
 }
 
+// ---------------------------------------------------------------- 配置
+// [Theme] 的 Preset/颜色键 ↔ g_pal。COLORREF 是 0x00BBGGRR，配置里按 RRGGBB
+// 手写更直观：写入时换位，读出时换回。
+static unsigned RgbToHex(COLORREF c)
+{
+    return ((unsigned)(c & 0xFF) << 16) | (c & 0xFF00) | ((unsigned)(c >> 16) & 0xFF);
+}
+
+static BOOL ParseHexColor(const WCHAR *s, COLORREF *out)
+{
+    while (*s == L' ' || *s == L'\t') s++;
+    if (*s == L'#') s++;
+    unsigned v = 0;
+    int n = 0;
+    for (; *s; s++, n++) {
+        WCHAR ch = *s;
+        unsigned d;
+        if (ch >= L'0' && ch <= L'9')      d = (unsigned)(ch - L'0');
+        else if (ch >= L'a' && ch <= L'f') d = (unsigned)(ch - L'a' + 10);
+        else if (ch >= L'A' && ch <= L'F') d = (unsigned)(ch - L'A' + 10);
+        else return FALSE;
+        if (n >= 6) return FALSE;
+        v = v * 16 + d;
+    }
+    if (n == 0) return FALSE;
+    *out = RGB((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+    return TRUE;
+}
+
+// 键名 → 调色板字段。大小写按配置惯例精确匹配（写出去的就是这些名字）
+static COLORREF *PaletteField(const WCHAR *key)
+{
+    if (!wcmp_(key, L"Bg"))      return &g_pal.bg;
+    if (!wcmp_(key, L"Side"))    return &g_pal.side;
+    if (!wcmp_(key, L"Cell"))    return &g_pal.cell;
+    if (!wcmp_(key, L"CellHi"))  return &g_pal.cellHi;
+    if (!wcmp_(key, L"Line"))    return &g_pal.line;
+    if (!wcmp_(key, L"Accent"))  return &g_pal.accent;
+    if (!wcmp_(key, L"Accel"))   return &g_pal.accel;
+    if (!wcmp_(key, L"Text"))    return &g_pal.text;
+    if (!wcmp_(key, L"Dim"))     return &g_pal.dim;
+    if (!wcmp_(key, L"Panel"))   return &g_pal.panel;
+    if (!wcmp_(key, L"Shadow"))  return &g_pal.shadow;
+    if (!wcmp_(key, L"SideSel")) return &g_pal.sideSel;
+    if (!wcmp_(key, L"Bad"))     return &g_pal.bad;
+    if (!wcmp_(key, L"Close"))   return &g_pal.close;
+    if (!wcmp_(key, L"ClosePr")) return &g_pal.closePr;
+    if (!wcmp_(key, L"BtnPr"))   return &g_pal.btnPr;
+    return NULL;
+}
+
 static void LoadConfig(void)
 {
     RdCtx r;
@@ -1886,6 +1980,9 @@ static void LoadConfig(void)
 
     g_pinned = FALSE;
     g_nGroups = 0;               // 分组完全用户自治：无内置“全部”，空配置兜底建“常用”
+    g_pal = kPaletteDark;        // 主题缺省：深色；[Theme] 段在其上覆盖
+    g_theme = THEME_DARK;
+    g_opacity = 100;
 
     WCHAR line[1200], section[32] = L"";
     WCHAR rect[64] = L"";
@@ -1921,6 +2018,19 @@ static void LoadConfig(void)
             else if (!wcmp_(key, L"Group"))   g_curGroup = wToI(val);
             else if (!wcmp_(key, L"Cell"))    g_cellBase = ClampCellBase(wToI(val));
             else if (!wcmp_(key, L"Rect"))    wcpy(rect, 64, val);
+        } else if (!wcmp_(section, L"Theme")) {
+            if (!wcmp_(key, L"Preset")) {
+                if (!wcmp_(val, L"light"))       { g_theme = THEME_LIGHT;  g_pal = kPaletteLight; }
+                else if (!wcmp_(val, L"custom")) { g_theme = THEME_CUSTOM; g_pal = kPaletteDark; }
+                else                             { g_theme = THEME_DARK;   g_pal = kPaletteDark; }
+            } else if (!wcmp_(key, L"Alpha")) {
+                int v = wToI(val);
+                g_opacity = v < 30 ? 30 : v > 100 ? 100 : v;
+            } else {
+                COLORREF *slot = PaletteField(key);   // 颜色键覆盖预设里的同名字段
+                COLORREF cv;
+                if (slot && ParseHexColor(val, &cv)) *slot = cv;
+            }
         } else if (!wcmp_(section, L"Groups")) {
             if (key[0] == L'G' && wToI(key + 1) == g_nGroups) AddGroup(val);
         } else if (!wcmp_(section, L"Items")) {
@@ -1991,6 +2101,26 @@ static void SaveConfig(void)
     FmtLine(L"Hotkey=%u %u\r\n", g_hotMods, g_hotVk);
     FmtLine(L"Group=%d\r\n", g_curGroup);
     FmtLine(L"Cell=%d\r\n", g_cellBase);
+    FmtLine(L"[Theme]\r\n");
+    FmtLine(L"Preset=%s\r\n", g_theme == THEME_LIGHT ? L"light" :
+                             g_theme == THEME_CUSTOM ? L"custom" : L"dark");
+    FmtLine(L"Bg=%06llX\r\n",      (unsigned long long)RgbToHex(C_BG));
+    FmtLine(L"Side=%06llX\r\n",    (unsigned long long)RgbToHex(C_SIDE));
+    FmtLine(L"Cell=%06llX\r\n",    (unsigned long long)RgbToHex(C_CELL));
+    FmtLine(L"CellHi=%06llX\r\n",  (unsigned long long)RgbToHex(C_CELL_HI));
+    FmtLine(L"Line=%06llX\r\n",    (unsigned long long)RgbToHex(C_LINE));
+    FmtLine(L"Accent=%06llX\r\n",  (unsigned long long)RgbToHex(C_ACCENT));
+    FmtLine(L"Accel=%06llX\r\n",   (unsigned long long)RgbToHex(C_ACCEL));
+    FmtLine(L"Text=%06llX\r\n",    (unsigned long long)RgbToHex(C_TEXT));
+    FmtLine(L"Dim=%06llX\r\n",     (unsigned long long)RgbToHex(C_DIM));
+    FmtLine(L"Panel=%06llX\r\n",   (unsigned long long)RgbToHex(C_PANEL));
+    FmtLine(L"Shadow=%06llX\r\n",  (unsigned long long)RgbToHex(C_SHADOW));
+    FmtLine(L"SideSel=%06llX\r\n", (unsigned long long)RgbToHex(C_SIDE_SEL));
+    FmtLine(L"Bad=%06llX\r\n",     (unsigned long long)RgbToHex(C_BAD));
+    FmtLine(L"Close=%06llX\r\n",   (unsigned long long)RgbToHex(C_CLOSE));
+    FmtLine(L"ClosePr=%06llX\r\n", (unsigned long long)RgbToHex(C_CLOSE_PR));
+    FmtLine(L"BtnPr=%06llX\r\n",   (unsigned long long)RgbToHex(C_BTN_PR));
+    FmtLine(L"Alpha=%d\r\n", g_opacity);
     FmtLine(L"[Groups]\r\n");
     FmtLine(L"Count=%d\r\n", g_nGroups);
     for (int i = 0; i < g_nGroups; i++) {
@@ -2270,8 +2400,9 @@ static void TrimWS(void)
 static void StepFade(void)
 {
     if (g_fadeDir > 0) {
+        int amax = AlphaMax();
         g_alpha += 45;
-        if (g_alpha >= 255) { g_alpha = 255; g_fadeDir = 0; KillTimer(g_hwnd, TIMER_FADE); }
+        if (g_alpha >= amax) { g_alpha = amax; g_fadeDir = 0; KillTimer(g_hwnd, TIMER_FADE); }
         SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
     } else if (g_fadeDir < 0) {
         g_alpha -= 100;              // 消失比出现利落：淡入 45（柔），淡出 100（干脆）
@@ -3939,7 +4070,7 @@ static void OnCreate(HWND h)
     MakeFontsAndBrushes();
     SetWindowPos(h, g_pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+    SetLayeredWindowAttributes(h, 0, (BYTE)AlphaMax(), LWA_ALPHA);
     DragAcceptFiles(h, TRUE);
     g_hookH = CreateThread(NULL, 0, HookThread, NULL, 0, &g_hookTid);
     if (!ApplyHotkey(h)) {
@@ -4743,8 +4874,8 @@ static void DragSteadyShow(void)
     } else if (g_fadeDir < 0) {                    // 淡出中：就地回满，不再眨眼
         g_fadeDir = 0;
         KillTimer(g_hwnd, TIMER_FADE);
-        g_alpha = 255;
-        SetLayeredWindowAttributes(g_hwnd, 0, 255, LWA_ALPHA);
+        g_alpha = AlphaMax();
+        SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
     }
 }
 
