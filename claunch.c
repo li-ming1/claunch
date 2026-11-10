@@ -128,9 +128,10 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define DOCK_LEFT       2
 #define DOCK_RIGHT      3
 
-// 标题栏按钮编码（同 g_hoverBtn / g_pressBtn）：1=钉住 2=关闭
+// 标题栏按钮编码（同 g_hoverBtn / g_pressBtn）：1=钉住 2=关闭 3=设置
 #define BTN_PIN         1
 #define BTN_CLOSE       2
+#define BTN_SET         3
 
 // 格子缩放与图标尺寸的边界（Ctrl+滚轮的配置记忆值 40~160）
 #define CELL_BASE_MIN   40
@@ -164,6 +165,19 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_THEME_DARK      1120    // 外观预设/自定义（托盘菜单与 WM_COMMAND 共用）
 #define IDM_THEME_LIGHT     1121
 #define IDM_THEME_CUSTOM    1122
+#define IDM_SETTINGS        1104    // 托盘「设置...」：打开设置页
+
+// 设置页控件 ID（只在本文件的设置对话框里用）
+#define IDS_THEME_DARK      3001
+#define IDS_THEME_LIGHT     3002
+#define IDS_THEME_CUSTOM    3003
+#define IDS_PIN             3010
+#define IDS_AUTOSTART       3011
+#define IDS_DOCK_OFF        3020
+#define IDS_DOCK_TOP        3021
+#define IDS_DOCK_LEFT       3022
+#define IDS_DOCK_RIGHT      3023
+#define IDS_HOTKEY          3030
 
 #define DLG_OK          1
 #define DLG_CANCEL      2
@@ -312,7 +326,7 @@ static int  g_scrollTo = 0;     // 滚动缓动终点：滚轮/翻页改它，TI
 static int  g_grpScroll = 0;    // 侧栏滚动（像素）
 static int  g_scrollMemo[MAX_GROUPS];   // 每个分组各自的格子滚动位：切组时保存/恢复
 
-static int  g_hoverCell = -1, g_hoverGroup = -1, g_hoverBtn = 0; // btn: 1 钉 2 关
+static int  g_hoverCell = -1, g_hoverGroup = -1, g_hoverBtn = 0; // btn: 1 钉 2 关 3 设置
 static WCHAR g_hoverText[80];
 static BOOL  g_cardOn = FALSE;  // 悬停小卡片可见（悬停格子/分组时浮在其上方）
 static RECT  g_cardRect;        // 卡片区域：悬停目标变化时重算，绘制只读
@@ -404,6 +418,12 @@ static BOOL  UpdateHoverText(void);
 static void RefreshCard(void);
 static void UpdateTrayTip(void);
 static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n);
+static void ShowSettingsDialog(void);         // 设置页：标题栏齿轮与托盘「设置...」共用
+static void SetThemePreset(int preset);
+static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再开也不能启用主窗
+static void ToggleAutostart(void);
+static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
+static void TrayBalloon(const WCHAR *text);
 
 // 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
 // 六处数据变更路径（粘贴×2、槽位操作、分组重排、格子/分组改名）共用同一套收尾
@@ -978,11 +998,11 @@ static int GroupAt(POINT p)
     return -1;
 }
 
-// 标题栏右侧按钮：1=钉住 2=关闭（编码同 g_hoverBtn/g_pressBtn）。
+// 标题栏右侧按钮：1=钉住 2=关闭 3=设置（编码同 g_hoverBtn/g_pressBtn）。
 // 几何缓存成矩形表，命中/绘制只读——热路径上不做乘除
-static RECT g_btnRect[3];     // 下标即按钮编码（0 号位不用）
+static RECT g_btnRect[4];     // 下标即按钮编码（0 号位不用）
 static int  g_pressBtn = 0;   // 正按下的按钮：纯视觉反馈，动作仍即时生效
-static int  g_btnZoneW;       // 按钮集群总宽（两钮+间距+右边距）：标题文字右边界据此避让
+static int  g_btnZoneW;       // 按钮集群总宽（三钮+间距+右边距）：标题文字右边界据此避让
 
 static void UpdateBtnRects(void)
 {
@@ -992,13 +1012,16 @@ static void UpdateBtnRects(void)
     SetRect(&g_btnRect[BTN_CLOSE], x, y, x + w, y + h);
     x -= w + S_(4);                           // 钉住：左边一位
     SetRect(&g_btnRect[BTN_PIN], x, y, x + w, y + h);
-    g_btnZoneW = g_cw - x;                    // 即 2w + 间距 + 右边距，少两处 S_
+    x -= w + S_(4);                           // 设置：最左
+    SetRect(&g_btnRect[BTN_SET], x, y, x + w, y + h);
+    g_btnZoneW = g_cw - x;                    // 即 3w + 2间隙 + 右边距，少两处 S_
 }
 
 static int BtnAt(POINT p)
 {
     if (PtInRect(&g_btnRect[BTN_PIN], p)) return BTN_PIN;
     if (PtInRect(&g_btnRect[BTN_CLOSE], p)) return BTN_CLOSE;
+    if (PtInRect(&g_btnRect[BTN_SET], p)) return BTN_SET;
     return 0;
 }
 
@@ -2927,11 +2950,28 @@ static void DrawPinGlyph(HDC dc, RECT r, HBRUSH br)
     SelectObject(dc, ob);
 }
 
+// 设置：三滑杆剪影——16px 下比齿轮更清晰，与现有全 GDI 图元语言一致
+static void DrawSetGlyph(HDC dc, RECT r, HBRUSH br)
+{
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    int half = S_(5), th = S_(2), gap = S_(4), knob = S_(2);
+    static const int off[3] = { -3, 2, -2 };   // 三根滑杆旋钮的横向错位
+    HBRUSH ob = (HBRUSH)SelectObject(dc, br);
+    HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
+    for (int i = -1; i <= 1; i++) {
+        int y = cy + i * gap;
+        Rectangle(dc, cx - half, y - th / 2, cx + half, y - th / 2 + th);
+        int x = cx + S_(off[i + 1]);
+        Rectangle(dc, x - knob, y - knob, x + knob, y + knob);
+    }
+    SelectObject(dc, op); SelectObject(dc, ob);
+}
+
 // 按钮一览：悬停/按下胶囊底 + 字形。状态判定集中在同一个循环里，
-// PaintTitle 只发一次调用；两枚钮同构，加第三枚只是往枚举里添一行
+// PaintTitle 只发一次调用；三枚钮同构，只是字形不同
 static void PaintTitleButtons(HDC dc)
 {
-    for (int b = BTN_PIN; b <= BTN_CLOSE; b++) {
+    for (int b = BTN_PIN; b <= BTN_SET; b++) {
         RECT r = g_btnRect[b];
         BOOL hov = (g_hoverBtn == b), prs = (g_pressBtn == b);
         if (hov || prs) {
@@ -2948,10 +2988,13 @@ static void PaintTitleButtons(HDC dc)
         HBRUSH glyph;
         if (b == BTN_CLOSE)
             glyph = hov ? g_brGlyph : g_brPinOff;              // × ：暗 / 亮
-        else
+        else if (b == BTN_PIN)
             glyph = hov ? g_brGlyph : (g_pinned ? g_brPinOn : g_brPinOff);
-        if (b == BTN_CLOSE) DrawCloseGlyph(dc, r, glyph);
-        else                DrawPinGlyph(dc, r, glyph);
+        else
+            glyph = hov ? g_brGlyph : g_brPinOff;
+        if (b == BTN_CLOSE)      DrawCloseGlyph(dc, r, glyph);
+        else if (b == BTN_PIN)   DrawPinGlyph(dc, r, glyph);
+        else                     DrawSetGlyph(dc, r, glyph);
     }
 }
 
@@ -3177,6 +3220,7 @@ typedef struct {
     int      n;
     HWND     ed[10];
     BOOL     ok;
+    BOOL     settings;                // TRUE = 设置页（控件现建，字段表不用）
     int      dlgW, rowH, labW, titleH, browseW;
 } DlgCtx;
 
@@ -3201,12 +3245,136 @@ static void BrowseForFile(HWND edit)
     if (fn && fn(&of)) SetWindowTextW(edit, file);
 }
 
+// ---------------------------------------------------------------- 设置页
+// 即时生效的开关页：没有确定/取消语义，改一项落一项，关闭按钮只是走人
+static HWND SettingsCtl(HWND h, const WCHAR *cls, const WCHAR *txt, DWORD style,
+                        int x, int y, int w, int ht, int id)
+{
+    HWND c = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             x, y, w, ht, h, (HMENU)(INT_PTR)id, g_inst, NULL);
+    if (c) SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+    return c;
+}
+
+static void CreateSettingsPage(HWND h)
+{
+    DlgCtx *c = &g_dlg;
+    int y = c->titleH + S_(10);
+    int labW = c->labW;
+    int cx = S_(16) + labW;                  // 控件列起点
+    int rowH = c->rowH;
+    WCHAR key[64], t[40];
+
+    // 行1：外观（预设两键 + 自定义颜色）
+    SettingsCtl(h, L"STATIC", L"外观:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
+    HWND dk = SettingsCtl(h, L"BUTTON", L"深色", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
+                          cx, y, S_(60), S_(23), IDS_THEME_DARK);
+    HWND lt = SettingsCtl(h, L"BUTTON", L"浅色", WS_TABSTOP | BS_AUTORADIOBUTTON,
+                          cx + S_(64), y, S_(60), S_(23), IDS_THEME_LIGHT);
+    SettingsCtl(h, L"BUTTON", L"自定义颜色...", WS_TABSTOP | BS_OWNERDRAW,
+                cx + S_(132), y, S_(150), S_(23), IDS_THEME_CUSTOM);
+    SendMessageW(dk, BM_SETCHECK, g_theme == THEME_DARK ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(lt, BM_SETCHECK, g_theme == THEME_LIGHT ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += rowH;
+
+    // 行2：置顶
+    SettingsCtl(h, L"STATIC", L"窗口:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
+    HWND pin = SettingsCtl(h, L"BUTTON", L"置顶窗口", WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
+                           cx, y + S_(2), S_(160), S_(20), IDS_PIN);
+    SendMessageW(pin, BM_SETCHECK, g_pinned ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += rowH;
+
+    // 行3：贴边唤出（单选自成一组的起点在第一枚）
+    SettingsCtl(h, L"STATIC", L"贴边唤出:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
+    static const struct { const WCHAR *txt; int id; } docks[4] = {
+        { L"不贴边", IDS_DOCK_OFF }, { L"贴上沿", IDS_DOCK_TOP },
+        { L"贴左沿", IDS_DOCK_LEFT }, { L"贴右沿", IDS_DOCK_RIGHT },
+    };
+    for (int i = 0; i < 4; i++) {
+        HWND r = SettingsCtl(h, L"BUTTON", docks[i].txt,
+                             WS_TABSTOP | (i == 0 ? WS_GROUP : 0) | BS_AUTORADIOBUTTON,
+                             cx + S_(i * 78), y, S_(74), S_(23), docks[i].id);
+        SendMessageW(r, BM_SETCHECK, g_dock == i ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    y += rowH;
+
+    // 行4：唤醒快捷键（点按钮进捕获框）
+    SettingsCtl(h, L"STATIC", L"唤醒键:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
+    HotkeyName(t, 40);
+    wfmt(key, 64, L"%s  点击修改", t);
+    SettingsCtl(h, L"BUTTON", key, WS_TABSTOP | WS_GROUP | BS_OWNERDRAW,
+                cx, y, S_(220), S_(23), IDS_HOTKEY);
+    y += rowH;
+
+    // 行5：开机自启动
+    SettingsCtl(h, L"STATIC", L"启动:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
+    HWND au = SettingsCtl(h, L"BUTTON", L"开机自启动（下次开机生效）",
+                          WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
+                          cx, y + S_(2), S_(270), S_(20), IDS_AUTOSTART);
+    SendMessageW(au, BM_SETCHECK, g_autostart ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    // 关闭：与普通对话框的按钮同款
+    int by = c->titleH + S_(10) + 5 * c->rowH + S_(12);
+    SettingsCtl(h, L"BUTTON", L"关闭", WS_TABSTOP | BS_OWNERDRAW,
+                c->dlgW - S_(14) - S_(84), by, S_(84), S_(27), DLG_CANCEL);
+}
+
+// 设置页即时生效：改一项落一项，对话框不关闭
+static void HandleSettingsCommand(HWND h, int id, int code)
+{
+    if (code != BN_CLICKED) return;
+    switch (id) {
+    case IDS_THEME_DARK:
+    case IDS_THEME_LIGHT:
+        SetThemePreset(id == IDS_THEME_DARK ? THEME_DARK : THEME_LIGHT);
+        InvalidateRect(h, NULL, FALSE);   // 对话框自身也按新配色重绘
+        break;
+    case IDS_THEME_CUSTOM: {
+        DlgCtx saved = g_dlg;             // 嵌套对话框共用 g_dlg：先保存再还原
+        ShowAppearanceDialog(h);          // owner=设置页：主窗保持禁用、层叠正确
+        g_dlg = saved;
+        SendMessageW(GetDlgItem(h, IDS_THEME_DARK), BM_SETCHECK,
+                     g_theme == THEME_DARK ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(GetDlgItem(h, IDS_THEME_LIGHT), BM_SETCHECK,
+                     g_theme == THEME_LIGHT ? BST_CHECKED : BST_UNCHECKED, 0);
+        InvalidateRect(h, NULL, FALSE);
+        break;
+    }
+    case IDS_PIN:
+        TogglePin();
+        break;
+    case IDS_AUTOSTART:
+        ToggleAutostart();
+        break;
+    case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT:
+        g_dock = id - IDS_DOCK_OFF;
+        SaveConfig();
+        break;
+    case IDS_HOTKEY: {
+        UINT nm = g_hotMods, nv = g_hotVk;
+        if (!RunHotkeyCapture(h, &nm, &nv)) break;
+        g_hotMods = nm; g_hotVk = nv;
+        if (ApplyHotkey(g_hwnd)) {           // 注册成功=新组合生效（旧注册被原子替换）
+            SaveConfig();
+            WCHAR t[40], buf[64];
+            HotkeyName(t, 40);
+            wfmt(buf, 64, L"%s  点击修改", t);
+            SetWindowTextW(GetDlgItem(h, IDS_HOTKEY), buf);
+        } else {
+            TrayBalloon(L"该组合已被其他程序占用，已保留原快捷键");
+        }
+        break;
+    }
+    }
+}
+
 // ---------------------------------------------------------------- 对话框：消息处理
 // 与主窗同一风格：每条消息一个小函数，DlgProc 只做分发
 
 static void OnDlgCreate(HWND h)
 {
     DlgCtx *c = &g_dlg;
+    if (c->settings) { CreateSettingsPage(h); return; }
     int y = c->titleH + S_(10);
     for (int i = 0; i < c->n; i++) {
         HWND st = CreateWindowExW(0, L"STATIC", c->f[i].label,
@@ -3286,6 +3454,7 @@ static void OnDlgCommand(HWND h, WPARAM w)
         DestroyWindow(h);
         return;
     }
+    if (g_dlg.settings) { HandleSettingsCommand(h, id, code); return; }
     // 只在按钮真正被点击时打开浏览框（否则输入框的 EN_* 通知会误触发）
     if (code == BN_CLICKED && id >= DLG_BROWSE && id < DLG_BROWSE + 6) {
         int i = id - DLG_BROWSE;
@@ -3407,6 +3576,23 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     return ok;
 }
 
+// 设置页入口：标题栏齿轮、托盘「设置...」、WM_COMMAND 三处共用
+static void ShowSettingsDialog(void)
+{
+    ZeroMemory(&g_dlg, sizeof g_dlg);
+    wcpy(g_dlg.title, 64, L"设置");
+    g_dlg.dlgW    = S_(560);
+    g_dlg.titleH  = S_(34);
+    g_dlg.rowH    = S_(32);
+    g_dlg.labW    = S_(100);
+    g_dlg.browseW = S_(86);
+    g_dlg.settings = TRUE;
+    int dlgH = g_dlg.titleH + S_(10) + 5 * g_dlg.rowH + S_(12) + S_(27) + S_(14);
+    g_dlg.hwnd = RunModal(g_hwnd, DLG_CLASS, g_dlg.title, g_dlg.dlgW, dlgH, TRUE);
+    g_dlg.hwnd = NULL;
+    g_dlg.settings = FALSE;
+}
+
 // ---------------------------------------------------------------- 外观设置
 static void SetThemePreset(int preset)
 {
@@ -3420,7 +3606,7 @@ static void SetThemePreset(int preset)
 // 自定义外观：七个核心色 + 不透明度。颜色按 RRGGBB 手填，任一项非法整单拒绝；
 // 未列出的派生色按基色混合，保证自定义主题内部自洽。颜色没动则只调透明度，
 // 不把预设改写为自定义
-static void ShowAppearanceDialog(void)
+static void ShowAppearanceDialog(HWND owner)
 {
     WCHAR bg[8], side[8], cell[8], accent[8], accel[8], text[8], dim[8], alpha[8];
     wfmt(bg, 8, L"%06llX", (unsigned long long)RgbToHex(C_BG));
@@ -3441,7 +3627,7 @@ static void ShowAppearanceDialog(void)
         { L"次要文字色:",     dim,    8, 0 },
         { L"不透明度:",       alpha, 8, 0 },
     };
-    if (!RunDialog(g_hwnd, L"外观设置（颜色按 RRGGBB，可带 #）", f, 8)) return;
+    if (!RunDialog(owner, L"外观设置（颜色按 RRGGBB，可带 #）", f, 8)) return;
 
     COLORREF nb, ns, nc, na, nac, nt, nd;
     if (!ParseHexColor(bg, &nb) || !ParseHexColor(side, &ns) || !ParseHexColor(cell, &nc) ||
@@ -3748,6 +3934,7 @@ static void TrayShowMenu(void)
 
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW, L"显示主面板");
+        AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
         AppendMenuW(m, MF_STRING, IDM_TRAY_HOTKEY, L"设置唤醒快捷键(&H)...");
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
         AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), IDM_TRAY_PIN, L"置顶窗口");
@@ -3780,9 +3967,10 @@ static void TrayShowMenu(void)
             SaveConfig();
             continue;                // 就地重弹：勾选态当场更新（同置顶开关的交互）
         }
+        if (cmd == IDM_SETTINGS) { ShowSettingsDialog(); break; }
         if (cmd == IDM_THEME_DARK)  { SetThemePreset(THEME_DARK);  continue; }
         if (cmd == IDM_THEME_LIGHT) { SetThemePreset(THEME_LIGHT); continue; }
-        if (cmd == IDM_THEME_CUSTOM) { ShowAppearanceDialog(); break; }
+        if (cmd == IDM_THEME_CUSTOM) { ShowAppearanceDialog(g_hwnd); break; }
         if (cmd == IDM_TRAY_AUTO)   { ToggleAutostart(); continue; }
         if (cmd == IDM_TRAY_HOTKEY) {
             UINT nm = g_hotMods, nv = g_hotVk;
@@ -4428,6 +4616,13 @@ static void OnLButtonDown(HWND h, LPARAM l)
     if (g_hoverBtn) { g_pressBtn = g_hoverBtn; InvalidateTitle(); }
     if (g_hoverBtn == BTN_CLOSE) { CloseToTray(); return; }
     if (g_hoverBtn == BTN_PIN) { TogglePin(); return; }
+    if (g_hoverBtn == BTN_SET) {
+        // 模态框会吃掉随后的抬起：先清按压态，免得齿轮留按下底
+        g_pressBtn = 0;
+        InvalidateTitle();
+        ShowSettingsDialog();
+        return;
+    }
     if (g_hoverGroup >= 0) {
         if (g_hoverGroup == g_curGroup) {
             // 点当前组 = 回到顶部（既有行为）
@@ -5239,9 +5434,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     // 外观命令走 WndProc 一条路：托盘菜单与外部 WM_COMMAND 共用，行为不可分叉
     case WM_COMMAND:           switch (LOWORD(w)) {
                                case IDM_EXIT:         ExitApp();                return 0;
+                               case IDM_SETTINGS:     ShowSettingsDialog();      return 0;
                                case IDM_THEME_DARK:   SetThemePreset(THEME_DARK);  return 0;
                                case IDM_THEME_LIGHT:  SetThemePreset(THEME_LIGHT); return 0;
-                               case IDM_THEME_CUSTOM: ShowAppearanceDialog();     return 0;
+                               case IDM_THEME_CUSTOM: ShowAppearanceDialog(g_hwnd); return 0;
                                }
                                break;
     case WM_DROPFILES:         OnDropFiles(h, w);                        return 0;
