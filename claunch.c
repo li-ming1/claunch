@@ -418,6 +418,8 @@ static void RefreshCard(void);
 static void UpdateTrayTip(void);
 static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n);
 static void ShowSettingsDialog(void);         // 设置页：标题栏齿轮与托盘「设置...」共用
+static void CloseSettings(void);              // 主面板收起/退出时一并关设置页
+static void RefreshSettings(void);            // 外部改动状态后刷新设置页控件
 static void SetThemePreset(int preset);
 static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再开也不能启用主窗
 static void ToggleAutostart(void);
@@ -2416,6 +2418,7 @@ static void ShowDocked(POINT pt)
 static void BeginHide(BOOL force)
 {
     if (!force && g_pinned) return;
+    CloseSettings();        // 主面板要收起：设置页一并收，避免孤立悬浮
     g_pressBtn = 0;         // 隐藏时按压态一并作废，重新唤回不留残影
     g_fadeDir = -1;
     SetTimer(g_hwnd, TIMER_FADE, 12, NULL);
@@ -2926,6 +2929,7 @@ static void TogglePin(void)
     UpdateHoverText();
     InvalidateTitle();
     UpdateTrayTip();      // 托盘提示里的“置顶”标记跟着变
+    RefreshSettings();
 }
 
 // ---------------------------------------------------------------- 标题栏按钮图形
@@ -3278,7 +3282,13 @@ typedef struct {
     int      dlgW, rowH, labW, titleH, browseW;
 } DlgCtx;
 
-static DlgCtx g_dlg;
+static DlgCtx g_dlg;      // 模态小窗（属性/重命名/取色/热键捕获）共用
+static DlgCtx g_set;      // 设置页独立上下文：非模态，可与模态窗并存
+
+static DlgCtx *DlgCtxOf(HWND h)
+{
+    return (g_set.hwnd && h == g_set.hwnd) ? &g_set : &g_dlg;
+}
 
 static void BrowseForFile(HWND edit)
 {
@@ -3462,11 +3472,17 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         break;
     }
     }
+    // 键盘焦点虚线框：Tab 导航时看得见当前停在哪个控件
+    if (di->itemState & ODS_FOCUS) {
+        RECT fr = r;
+        InflateRect(&fr, -S_(3), -S_(3));
+        DrawFocusRect(dc, &fr);
+    }
 }
 
 static void CreateSettingsPage(HWND h)
 {
-    DlgCtx *c = &g_dlg;
+    DlgCtx *c = DlgCtxOf(h);
     s_dlgHot = 0;
     int labW = c->labW;
     int cx = S_(16) + labW;                  // 控件列起点
@@ -3535,9 +3551,8 @@ static void HandleSettingsCommand(HWND h, int id, int code)
         InvalidateDlgChildren(h);         // 胶囊选中态 / 文字色
         break;
     case IDS_THEME_CUSTOM: {
-        DlgCtx saved = g_dlg;             // 嵌套对话框共用 g_dlg：先保存再还原
-        ShowAppearanceDialog(h);          // owner=设置页：主窗保持禁用、层叠正确
-        g_dlg = saved;
+        // 设置页非模态：取色框以设置页为 owner（模态于它），关掉后设置页仍在
+        ShowAppearanceDialog(h);
         InvalidateRect(h, NULL, FALSE);
         InvalidateDlgChildren(h);
         break;
@@ -3587,7 +3602,7 @@ static void HandleSettingsCommand(HWND h, int id, int code)
 
 static void OnDlgCreate(HWND h)
 {
-    DlgCtx *c = &g_dlg;
+    DlgCtx *c = DlgCtxOf(h);
     if (c->settings) { CreateSettingsPage(h); return; }
     int y = c->titleH + S_(10);
     for (int i = 0; i < c->n; i++) {
@@ -3637,7 +3652,7 @@ static void OnDlgCreate(HWND h)
 // 其余格色；按下深一档，焦点 accent 边。文字从控件取（owner-draw 不带文本）
 static void OnDlgDrawItem(const DRAWITEMSTRUCT *di)
 {
-    if (g_dlg.settings) { DrawSettingsItem(di); return; }
+    if (DlgCtxOf(GetParent(di->hwndItem))->settings) { DrawSettingsItem(di); return; }
     HDC dc = di->hDC;
     RECT r = di->rcItem;
     BOOL sel   = (di->itemState & ODS_SELECTED) != 0;
@@ -3659,37 +3674,39 @@ static void OnDlgDrawItem(const DRAWITEMSTRUCT *di)
 
 static void OnDlgCommand(HWND h, WPARAM w)
 {
+    DlgCtx *c = DlgCtxOf(h);
     int id = LOWORD(w), code = HIWORD(w);
     if (id == DLG_OK || id == DLG_CANCEL) {
         if (id == DLG_OK) {
-            for (int i = 0; i < g_dlg.n; i++)
-                GetWindowTextW(g_dlg.ed[i], g_dlg.f[i].buf, g_dlg.f[i].cch);
-            g_dlg.ok = TRUE;
+            for (int i = 0; i < c->n; i++)
+                GetWindowTextW(c->ed[i], c->f[i].buf, c->f[i].cch);
+            c->ok = TRUE;
         }
         DestroyWindow(h);
         return;
     }
-    if (g_dlg.settings) { HandleSettingsCommand(h, id, code); return; }
+    if (c->settings) { HandleSettingsCommand(h, id, code); return; }
     // 只在按钮真正被点击时打开浏览框（否则输入框的 EN_* 通知会误触发）
     if (code == BN_CLICKED && id >= DLG_BROWSE && id < DLG_BROWSE + 6) {
         int i = id - DLG_BROWSE;
-        if (g_dlg.f[i].mode == 1) BrowseForFile(g_dlg.ed[i]);
+        if (c->f[i].mode == 1) BrowseForFile(c->ed[i]);
     }
 }
 
 static void OnDlgPaint(HWND h)
 {
+    DlgCtx *c = DlgCtxOf(h);
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(h, &ps);
     RECT rc;
     GetClientRect(h, &rc);
     FillRect(dc, &rc, g_brPanel);
-    RECT sep = { 0, g_dlg.titleH, rc.right, g_dlg.titleH + 1 };
+    RECT sep = { 0, c->titleH, rc.right, c->titleH + 1 };
     FillRect(dc, &sep, g_brLine);
     HFONT old = (HFONT)SelectObject(dc, g_fontT);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, C_TEXT);
-    RECT tr = { S_(14), 0, rc.right - S_(14), g_dlg.titleH };
+    RECT tr = { S_(14), 0, rc.right - S_(14), c->titleH };
     WCHAR ttl[64] = L"";
     GetWindowTextW(h, ttl, 64);
     DrawTextW(dc, ttl, -1, &tr,
@@ -3708,7 +3725,7 @@ static LRESULT OnDlgNcHitTest(HWND h, LPARAM l)
 {
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
     ScreenToClient(h, &p);
-    if (p.y < g_dlg.titleH) return HTCAPTION;
+    if (p.y < DlgCtxOf(h)->titleH) return HTCAPTION;
     return 0;
 }
 
@@ -3716,10 +3733,17 @@ static LRESULT OnDlgNcHitTest(HWND h, LPARAM l)
 static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
-    case WM_CREATE:            OnDlgCreate(h);                     return 0;
+    // 设置页在 CreateWindowEx 期间就要认领上下文（WM_CREATE 早于句柄返回）：
+    // lpCreateParams == &g_set 即设置页；模态小窗一律传 NULL
+    case WM_CREATE:            if (((CREATESTRUCT *)l)->lpCreateParams == &g_set)
+                                   g_set.hwnd = h;
+                               OnDlgCreate(h);                     return 0;
     case WM_COMMAND:           OnDlgCommand(h, w);                 return 0;
     case WM_CLOSE:             DestroyWindow(h);                   return 0;
-    case WM_DESTROY:           PostQuitMessage(0);                 return 0;
+    // 模态小窗靠 WM_QUIT 退出自己的消息循环；设置页是非模态（共用主循环），
+    // 这里绝不能 PostQuitMessage——那会把整个程序关掉
+    case WM_DESTROY:           if (h == g_set.hwnd) { g_set.hwnd = NULL; return 0; }
+                               PostQuitMessage(0);                 return 0;
     case WM_ERASEBKGND:      { RECT rc; GetClientRect(h, &rc);
                                FillRect((HDC)w, &rc, g_brPanel);  return 1; }
     case WM_PAINT:             OnDlgPaint(h);                      return 0;
@@ -3798,24 +3822,54 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     return ok;
 }
 
-// 设置页入口：标题栏齿轮、托盘「设置...」、WM_COMMAND 三处共用
+// 设置页入口：标题栏齿轮、托盘「设置...」、WM_COMMAND 三处共用。
+// 非模态：打开期间主面板照常可用（点格子启动/切组/拖放），设置页只是同屏常驻
 static void ShowSettingsDialog(void)
 {
+    if (g_set.hwnd && IsWindow(g_set.hwnd)) {   // 已开着：抬到前面即可
+        SetForegroundWindow(g_set.hwnd);
+        return;
+    }
     // 自启以 HKCU Run 键为准：别处（任务管理器/注册表）改过也当场反映
     WCHAR rp[MAX_PATH + 8];
     g_autostart = QueryAutostart(rp, MAX_PATH + 8);
-    ZeroMemory(&g_dlg, sizeof g_dlg);
-    wcpy(g_dlg.title, 64, L"设置");
-    g_dlg.dlgW    = S_(620);
-    g_dlg.titleH  = S_(34);
-    g_dlg.rowH    = S_(42);
-    g_dlg.labW    = S_(96);
-    g_dlg.browseW = S_(86);
-    g_dlg.settings = TRUE;
-    int dlgH = g_dlg.titleH + S_(16) + 6 * g_dlg.rowH + S_(10) + S_(32) + S_(16);
-    g_dlg.hwnd = RunModal(g_hwnd, DLG_CLASS, g_dlg.title, g_dlg.dlgW, dlgH, TRUE);
-    g_dlg.hwnd = NULL;
-    g_dlg.settings = FALSE;
+
+    DlgCtx *c = &g_set;
+    ZeroMemory(c, sizeof *c);
+    wcpy(c->title, 64, L"设置");
+    c->dlgW    = S_(540);
+    c->titleH  = S_(34);
+    c->rowH    = S_(40);
+    c->labW    = S_(96);
+    c->settings = TRUE;
+    int dlgH = c->titleH + S_(16) + 6 * c->rowH + S_(10) + S_(32) + S_(16);
+
+    RECT or_;
+    GetWindowRect(g_hwnd, &or_);
+    c->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
+                              DLG_CLASS, c->title, WS_POPUP | WS_CLIPCHILDREN,
+                              or_.left + ((or_.right - or_.left) - c->dlgW) / 2,
+                              or_.top + ((or_.bottom - or_.top) - dlgH) / 2,
+                              c->dlgW, dlgH, g_hwnd, NULL, g_inst, &g_set);
+    if (!c->hwnd) return;
+    SetWindowRgn(c->hwnd, CreateRoundRectRgn(0, 0, c->dlgW + 1, dlgH + 1, S_(14), S_(14)), TRUE);
+    ShowWindow(c->hwnd, SW_SHOW);
+    ForceForeground(c->hwnd);
+}
+
+static void CloseSettings(void)
+{
+    if (g_set.hwnd && IsWindow(g_set.hwnd))
+        DestroyWindow(g_set.hwnd);     // WM_DESTROY 里清句柄
+}
+
+// 外部（标题栏钉子/托盘等）改了状态：让设置页的开关跟着刷新
+static void RefreshSettings(void)
+{
+    if (g_set.hwnd && IsWindow(g_set.hwnd)) {
+        InvalidateRect(g_set.hwnd, NULL, FALSE);
+        InvalidateDlgChildren(g_set.hwnd);
+    }
 }
 
 // ---------------------------------------------------------------- 外观设置
@@ -3826,6 +3880,7 @@ static void SetThemePreset(int preset)
     g_pal = preset == THEME_LIGHT ? kPaletteLight : kPaletteDark;
     SaveConfig();
     ApplyTheme();
+    RefreshSettings();
 }
 
 // 自定义外观：七个核心色 + 不透明度。颜色按 RRGGBB 手填，任一项非法整单拒绝；
@@ -3927,6 +3982,7 @@ static void ToggleAutostart(void)
     if (SetAutostart(!g_autostart)) {
         g_autostart = !g_autostart;
         UpdateTrayTip();      // 托盘提示里的“自启”标记跟着变
+        RefreshSettings();
         FlashFmt(L"开机自启动已%s", g_autostart ? L"开启" : L"关闭");
     }
 }
@@ -5443,6 +5499,10 @@ static void OnTimer(HWND h, WPARAM w)
             g_outSince = 0;       // 不在眼底时也别隐藏——用户还在读菜单
             return;
         }
+        if (g_set.hwnd) {         // 设置页开着：别把主面板从底下收走
+            g_outSince = 0;
+            return;
+        }
         if (g_extDrag) {          // 外部拖放悬停中：绝不自动隐藏（进入时已就地稳住）
             g_outSince = 0;
             return;
@@ -5796,6 +5856,9 @@ static int AppMain(HINSTANCE inst)
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
+        // 设置页是非模态的：Tab/方向键导航与 Esc 关闭交给 IsDialogMessage
+        if (g_set.hwnd && IsWindow(g_set.hwnd) && IsDialogMessageW(g_set.hwnd, &msg))
+            continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
