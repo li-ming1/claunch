@@ -161,6 +161,9 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_TRAY_DOCK_TOP   1111
 #define IDM_TRAY_DOCK_LEFT  1112
 #define IDM_TRAY_DOCK_RIGHT 1113
+#define IDM_THEME_DARK      1120    // 外观预设/自定义（托盘菜单与 WM_COMMAND 共用）
+#define IDM_THEME_LIGHT     1121
+#define IDM_THEME_CUSTOM    1122
 
 #define DLG_OK          1
 #define DLG_CANCEL      2
@@ -2507,7 +2510,11 @@ static void MakeFonts(void)
 
 static void MakeBrushes(void)
 {
-    if (g_brBG) return;
+    if (g_brBG) {            // 主题切换要整体换色：先删旧再建新
+        HBRUSH olds[] = { g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine,
+                          g_brAccent, g_brAccel, g_brPanel, g_brShadow, g_brSideSel };
+        for (int i = 0; i < 10; i++) DeleteObject(olds[i]);
+    }
     g_brBG     = CreateSolidBrush(C_BG);
     g_brSide   = CreateSolidBrush(C_SIDE);
     g_brCell   = CreateSolidBrush(C_CELL);
@@ -2547,6 +2554,30 @@ static void MakeFontsAndBrushes(void)
     MakeFonts();
     MakeBrushes();
     MakeGdiObjects();
+}
+
+// 两色线性混合（pct = 第二色占比 0..100）：自定义主题的派生色统一走这里
+static COLORREF MixColor(COLORREF a, COLORREF b, int pct)
+{
+    int aR = (int)(a & 0xFF), aG = (int)((a >> 8) & 0xFF), aB = (int)((a >> 16) & 0xFF);
+    int bR = (int)(b & 0xFF), bG = (int)((b >> 8) & 0xFF), bB = (int)((b >> 16) & 0xFF);
+    return RGB(aR + (bR - aR) * pct / 100,
+               aG + (bG - aG) * pct / 100,
+               aB + (bB - aB) * pct / 100);
+}
+
+// 主题落地：GDI 整套重建 + 稳态不透明度收敛 + 整窗重绘。
+// 只在菜单/模态对话框回调里调用——此时没有绘制在途，删旧建新安全
+static void ApplyTheme(void)
+{
+    MakeBrushes();
+    MakeGdiObjects();
+    g_flashColor = C_TEXT;
+    if (IsWindowVisible(g_hwnd) && g_fadeDir == 0) {
+        g_alpha = AlphaMax();
+        SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+    }
+    InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
 // ---------------------------------------------------------------- 悬停文字
@@ -3142,9 +3173,9 @@ static PFN_GetOpenFileNameW GetOpenFileProc(void)
 typedef struct {
     HWND     hwnd;
     WCHAR    title[64];
-    DlgField f[6];
+    DlgField f[10];
     int      n;
-    HWND     ed[6];
+    HWND     ed[10];
     BOOL     ok;
     int      dlgW, rowH, labW, titleH, browseW;
 } DlgCtx;
@@ -3358,7 +3389,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
 {
     DlgField *f = (DlgField *)fields;
     ZeroMemory(&g_dlg, sizeof g_dlg);
-    for (int i = 0; i < n && i < 6; i++) g_dlg.f[i] = f[i];
+    for (int i = 0; i < n && i < 10; i++) g_dlg.f[i] = f[i];
     g_dlg.n = n;
     wcpy(g_dlg.title, 64, title);
     g_dlg.dlgW   = S_(540);
@@ -3374,6 +3405,71 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     BOOL ok = g_dlg.ok;
     g_dlg.hwnd = NULL;
     return ok;
+}
+
+// ---------------------------------------------------------------- 外观设置
+static void SetThemePreset(int preset)
+{
+    if (preset != THEME_CUSTOM && g_theme == preset) return;   // 已在该预设：无需重写盘
+    g_theme = preset;
+    g_pal = preset == THEME_LIGHT ? kPaletteLight : kPaletteDark;
+    SaveConfig();
+    ApplyTheme();
+}
+
+// 自定义外观：七个核心色 + 不透明度。颜色按 RRGGBB 手填，任一项非法整单拒绝；
+// 未列出的派生色按基色混合，保证自定义主题内部自洽。颜色没动则只调透明度，
+// 不把预设改写为自定义
+static void ShowAppearanceDialog(void)
+{
+    WCHAR bg[8], side[8], cell[8], accent[8], accel[8], text[8], dim[8], alpha[8];
+    wfmt(bg, 8, L"%06llX", (unsigned long long)RgbToHex(C_BG));
+    wfmt(side, 8, L"%06llX", (unsigned long long)RgbToHex(C_SIDE));
+    wfmt(cell, 8, L"%06llX", (unsigned long long)RgbToHex(C_CELL));
+    wfmt(accent, 8, L"%06llX", (unsigned long long)RgbToHex(C_ACCENT));
+    wfmt(accel, 8, L"%06llX", (unsigned long long)RgbToHex(C_ACCEL));
+    wfmt(text, 8, L"%06llX", (unsigned long long)RgbToHex(C_TEXT));
+    wfmt(dim, 8, L"%06llX", (unsigned long long)RgbToHex(C_DIM));
+    wfmt(alpha, 8, L"%d", g_opacity);
+    DlgField f[8] = {
+        { L"背景色:",         bg,     8, 0 },
+        { L"侧栏色:",         side,   8, 0 },
+        { L"格子色:",         cell,   8, 0 },
+        { L"强调色:",         accent, 8, 0 },
+        { L"选中绿:",         accel,  8, 0 },
+        { L"文字色:",         text,   8, 0 },
+        { L"次要文字色:",     dim,    8, 0 },
+        { L"不透明度:",       alpha, 8, 0 },
+    };
+    if (!RunDialog(g_hwnd, L"外观设置（颜色按 RRGGBB，可带 #）", f, 8)) return;
+
+    COLORREF nb, ns, nc, na, nac, nt, nd;
+    if (!ParseHexColor(bg, &nb) || !ParseHexColor(side, &ns) || !ParseHexColor(cell, &nc) ||
+        !ParseHexColor(accent, &na) || !ParseHexColor(accel, &nac) ||
+        !ParseHexColor(text, &nt) || !ParseHexColor(dim, &nd)) {
+        FlashMsg(L"颜色格式应为 RRGGBB（6 位十六进制）");
+        return;
+    }
+    int op = wToI(alpha);
+    if (op < 30 || op > 100) { FlashMsg(L"不透明度应为 30-100"); return; }
+
+    BOOL colorsSame = nb == C_BG && ns == C_SIDE && nc == C_CELL && na == C_ACCENT
+                   && nac == C_ACCEL && nt == C_TEXT && nd == C_DIM;
+    if (!colorsSame) {
+        g_pal.bg = nb; g_pal.side = ns; g_pal.cell = nc;
+        g_pal.accent = na; g_pal.accel = nac; g_pal.text = nt; g_pal.dim = nd;
+        g_pal.cellHi  = MixColor(nc, nt, 12);
+        g_pal.line    = MixColor(nb, nt, 14);
+        g_pal.panel   = MixColor(nb, nt, 7);
+        g_pal.shadow  = MixColor(nb, RGB(0, 0, 0), 30);
+        g_pal.sideSel = MixColor(ns, nac, 14);
+        g_pal.btnPr   = MixColor(nc, RGB(0, 0, 0), 8);
+        g_theme = THEME_CUSTOM;
+    }
+    g_opacity = op;
+    SaveConfig();
+    ApplyTheme();
+    FlashMsg(L"外观已应用");
 }
 
 // ---------------------------------------------------------------- 开机自启
@@ -3662,6 +3758,14 @@ static void TrayShowMenu(void)
         AppendMenuW(dm, MF_STRING | (g_dock == DOCK_LEFT ? MF_CHECKED : 0), IDM_TRAY_DOCK_LEFT, L"贴左沿");
         AppendMenuW(dm, MF_STRING | (g_dock == DOCK_RIGHT ? MF_CHECKED : 0), IDM_TRAY_DOCK_RIGHT, L"贴右沿");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)dm, L"贴边唤出");
+        // 外观：两个预设一键换；自定义走对话框（颜色/透明度）
+        HMENU tm = CreatePopupMenu();
+        AppendMenuW(tm, MF_STRING | (g_theme == THEME_DARK  ? MF_CHECKED : 0), IDM_THEME_DARK,  L"深色");
+        AppendMenuW(tm, MF_STRING | (g_theme == THEME_LIGHT ? MF_CHECKED : 0), IDM_THEME_LIGHT, L"浅色");
+        AppendMenuW(tm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(tm, MF_STRING | (g_theme == THEME_CUSTOM ? MF_CHECKED : 0), IDM_THEME_CUSTOM,
+                    L"自定义外观...");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)tm, L"外观");
         // 自启写 HKCU Run，只在下次登录 Windows 时生效（重启程序不会触发）：
         // 勾了当下没有可见效果，文本里注明生效时机，免得看着像打钩没反应
         AppendMenuW(m, MF_STRING | (g_autostart ? MF_CHECKED : 0), IDM_TRAY_AUTO,
@@ -3676,6 +3780,9 @@ static void TrayShowMenu(void)
             SaveConfig();
             continue;                // 就地重弹：勾选态当场更新（同置顶开关的交互）
         }
+        if (cmd == IDM_THEME_DARK)  { SetThemePreset(THEME_DARK);  continue; }
+        if (cmd == IDM_THEME_LIGHT) { SetThemePreset(THEME_LIGHT); continue; }
+        if (cmd == IDM_THEME_CUSTOM) { ShowAppearanceDialog(); break; }
         if (cmd == IDM_TRAY_AUTO)   { ToggleAutostart(); continue; }
         if (cmd == IDM_TRAY_HOTKEY) {
             UINT nm = g_hotMods, nv = g_hotVk;
@@ -5129,7 +5236,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CHAR:              OnChar(w);                                return 0;
     case WM_IME_SETCONTEXT:                                              return 0;
     case WM_CLOSE:             CloseToTray();                            return 0;
-    case WM_COMMAND:           if (LOWORD(w) == IDM_EXIT) { ExitApp(); return 0; }
+    // 外观命令走 WndProc 一条路：托盘菜单与外部 WM_COMMAND 共用，行为不可分叉
+    case WM_COMMAND:           switch (LOWORD(w)) {
+                               case IDM_EXIT:         ExitApp();                return 0;
+                               case IDM_THEME_DARK:   SetThemePreset(THEME_DARK);  return 0;
+                               case IDM_THEME_LIGHT:  SetThemePreset(THEME_LIGHT); return 0;
+                               case IDM_THEME_CUSTOM: ShowAppearanceDialog();     return 0;
+                               }
                                break;
     case WM_DROPFILES:         OnDropFiles(h, w);                        return 0;
     case WM_TIMER:             OnTimer(h, w);                            return 0;
