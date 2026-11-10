@@ -283,13 +283,16 @@ static HWND      g_hwnd;
 static int       g_dpi = 96;
 
 static HFONT  g_font, g_fontT;
+static HFONT  g_fontIcon;   // 标题栏齿轮字形（Segoe MDL2 Assets；缺失时退回几何绘制）
 static HBRUSH g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine, g_brAccent, g_brAccel, g_brPanel;
 static HBRUSH g_brShadow, g_brSideSel;   // 卡片假阴影 / 选中分组胶囊底
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
 static HPEN   g_penAccent;            // 格子悬停/拖动焦点环（1px C_ACCENT）
+static HPEN   g_penGlyphW, g_penDimW; // 齿轮环线：悬停亮 / 常态暗（S_(2) 粗）
 // 标题栏按钮的图形对象（缓存，见 MakeGdiObjects）：钉住三态填色 +
 // 字形提亮 + 两枚按下底。字形全部走填充（多边形/椭圆），不用 pen
 static HBRUSH g_brPinOff, g_brPinOn, g_brGlyph, g_brBtnPress, g_brClose, g_brClosePr;
+static HBRUSH g_brWhite;              // 强调底上的白色元素（开关旋钮/按键文字底）
 static int    g_cw, g_ch;
 static HDC    g_memDC;          // 离屏缓冲：WM_SIZE 重建，WM_PAINT 画进去再整体上屏
 static HBITMAP g_memBmp;
@@ -2515,6 +2518,7 @@ static void MakeFonts(void)
     LOGFONTW lf;
     if (g_font)  { DeleteObject(g_font);  g_font  = NULL; }
     if (g_fontT) { DeleteObject(g_fontT); g_fontT = NULL; }
+    if (g_fontIcon) { DeleteObject(g_fontIcon); g_fontIcon = NULL; }
     ZeroMemory(&lf, sizeof lf);
     lf.lfQuality = CLEARTYPE_QUALITY;
     wcpy(lf.lfFaceName, LF_FACESIZE, L"Segoe UI");
@@ -2524,6 +2528,24 @@ static void MakeFonts(void)
     lf.lfHeight = -MulDiv(11, g_dpi, 72);
     lf.lfWeight = FW_SEMIBOLD;
     g_fontT = CreateFontIndirectW(&lf);
+
+    // 齿轮字形：MDL2 的 E713 是标准设置图标；字体不存在时系统会静默替换，
+    // 用 GetTextFaceW 验明正身，拿不到就保持 NULL（绘制端有几何兜底）
+    wcpy(lf.lfFaceName, LF_FACESIZE, L"Segoe MDL2 Assets");
+    lf.lfHeight = -S_(14);
+    lf.lfWeight = FW_NORMAL;
+    lf.lfQuality = ANTIALIASED_QUALITY;   // 图标字在暗底上用灰度 AA：ClearType 会出彩边
+    HFONT fi = CreateFontIndirectW(&lf);
+    if (fi) {
+        HDC dc = GetDC(NULL);
+        HGDIOBJ old = SelectObject(dc, fi);
+        WCHAR face[LF_FACESIZE] = L"";
+        GetTextFaceW(dc, LF_FACESIZE, face);
+        SelectObject(dc, old);
+        ReleaseDC(NULL, dc);
+        if (!wcmp_(face, L"Segoe MDL2 Assets")) g_fontIcon = fi;
+        else DeleteObject(fi);
+    }
 }
 
 static void MakeBrushes(void)
@@ -2555,16 +2577,22 @@ static void MakeGdiObjects(void)
     if (g_brBtnPress) { DeleteObject(g_brBtnPress); g_brBtnPress = NULL; }
     if (g_brClose)    { DeleteObject(g_brClose);    g_brClose = NULL; }
     if (g_brClosePr)  { DeleteObject(g_brClosePr);  g_brClosePr = NULL; }
+    if (g_brWhite)    { DeleteObject(g_brWhite);    g_brWhite = NULL; }
     if (g_penLine)    { DeleteObject(g_penLine);    g_penLine = NULL; }
     if (g_penAccent)  { DeleteObject(g_penAccent);  g_penAccent = NULL; }
+    if (g_penGlyphW)  { DeleteObject(g_penGlyphW);  g_penGlyphW = NULL; }
+    if (g_penDimW)    { DeleteObject(g_penDimW);    g_penDimW = NULL; }
     g_penLine    = CreatePen(PS_SOLID, 1, C_LINE);
     g_penAccent  = CreatePen(PS_SOLID, 1, C_ACCENT);   // 格子悬停/拖动焦点环
+    g_penGlyphW  = CreatePen(PS_SOLID, S_(2), C_TEXT); // 齿轮环线·悬停亮
+    g_penDimW    = CreatePen(PS_SOLID, S_(2), C_DIM);  // 齿轮环线·常态暗
     g_brPinOff   = CreateSolidBrush(C_DIM);       // 钉住·未置顶
     g_brPinOn    = CreateSolidBrush(C_ACCENT);    // 钉住·已置顶
     g_brGlyph    = CreateSolidBrush(C_TEXT);      // 字形·悬停提亮
     g_brBtnPress = CreateSolidBrush(C_BTN_PR);    // 钉住·按下底
     g_brClose    = CreateSolidBrush(C_CLOSE);     // 关闭·悬停底
     g_brClosePr  = CreateSolidBrush(C_CLOSE_PR);  // 关闭·按下底
+    g_brWhite    = CreateSolidBrush(RGB(255, 255, 255));   // 强调底上的白元素
 }
 
 static void MakeFontsAndBrushes(void)
@@ -2945,21 +2973,43 @@ static void DrawPinGlyph(HDC dc, RECT r, HBRUSH br)
     SelectObject(dc, ob);
 }
 
-// 设置：三滑杆剪影——16px 下比齿轮更清晰，与现有全 GDI 图元语言一致
-static void DrawSetGlyph(HDC dc, RECT r, HBRUSH br)
+// 设置：优先用 MDL2 的齿轮字形（E713，专业图标语言）；字体缺失时退回
+// 几何齿轮——粗笔描中空圆环、八颗短齿压在环缘
+static void DrawGearGlyph(HDC dc, RECT r, HBRUSH br, HPEN pen, COLORREF col)
 {
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    int half = S_(5), th = S_(2), gap = S_(4), knob = S_(2);
-    static const int off[3] = { -3, 2, -2 };   // 三根滑杆旋钮的横向错位
-    HBRUSH ob = (HBRUSH)SelectObject(dc, br);
-    HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
-    for (int i = -1; i <= 1; i++) {
-        int y = cy + i * gap;
-        Rectangle(dc, cx - half, y - th / 2, cx + half, y - th / 2 + th);
-        int x = cx + S_(off[i + 1]);
-        Rectangle(dc, x - knob, y - knob, x + knob, y + knob);
+    if (g_fontIcon) {
+        HFONT old = (HFONT)SelectObject(dc, g_fontIcon);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, col);
+        DrawTextW(dc, L"\xE713", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, old);
+        return;
     }
-    SelectObject(dc, op); SelectObject(dc, ob);
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    int R  = S_(4);                 // 环半径
+    int th = S_(2);                 // 齿宽（与环线同宽）
+    int tl = S_(2);                 // 齿长
+    // 四颗正交齿
+    RECT teeth[4] = {
+        { cx - th / 2, cy - R - tl, cx - th / 2 + th, cy - R + 1 },
+        { cx - th / 2, cy + R - 1,  cx - th / 2 + th, cy + R + tl },
+        { cx - R - tl, cy - th / 2, cx - R + 1,       cy - th / 2 + th },
+        { cx + R - 1,  cy - th / 2, cx + R + tl,      cy - th / 2 + th },
+    };
+    for (int i = 0; i < 4; i++) FillRect(dc, &teeth[i], br);
+    // 四颗对角齿：复用 45° 胶囊
+    HBRUSH ob = (HBRUSH)SelectObject(dc, br);
+    int d = (R * 3) / 4;
+    Stroke45(dc, cx - d, cy - d, -1, -1, tl, th);
+    Stroke45(dc, cx + d, cy - d, +1, -1, tl, th);
+    Stroke45(dc, cx - d, cy + d, -1, +1, tl, th);
+    Stroke45(dc, cx + d, cy + d, +1, +1, tl, th);
+    // 中空圆环：NULL 画刷 + 粗笔
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    HPEN op = (HPEN)SelectObject(dc, pen);
+    Ellipse(dc, cx - R, cy - R, cx + R, cy + R);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
 }
 
 // 按钮一览：悬停/按下胶囊底 + 字形。状态判定集中在同一个循环里，
@@ -2989,7 +3039,8 @@ static void PaintTitleButtons(HDC dc)
             glyph = hov ? g_brGlyph : g_brPinOff;
         if (b == BTN_CLOSE)      DrawCloseGlyph(dc, r, glyph);
         else if (b == BTN_PIN)   DrawPinGlyph(dc, r, glyph);
-        else                     DrawSetGlyph(dc, r, glyph);
+        else                     DrawGearGlyph(dc, r, glyph, hov ? g_penGlyphW : g_penDimW,
+                                               hov ? C_TEXT : C_DIM);
     }
 }
 
@@ -3241,7 +3292,33 @@ static void BrowseForFile(HWND edit)
 }
 
 // ---------------------------------------------------------------- 设置页
-// 即时生效的开关页：没有确定/取消语义，改一项落一项，关闭按钮只是走人
+// 即时生效的开关页：没有确定/取消语义，改一项落一项，关闭按钮只是走人。
+// 控件全部自绘：选择项是胶囊、布尔项是滑动开关，与主窗同一视觉语言
+static int     s_dlgHot;      // 悬停中的控件 ID（0=无）
+static WNDPROC s_btnProc;     // 子类化前的按钮过程（所有按钮共用系统过程）
+
+// 悬停反馈：owner-draw 按钮自己收鼠标消息，父窗看不到；子类化后记下悬停 ID，
+// 重绘时提亮。离开用 TrackMouseEvent 收尾
+static LRESULT CALLBACK SettingsBtnProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    int id = GetDlgCtrlID(h);
+    if (m == WM_MOUSEMOVE) {
+        if (s_dlgHot != id) {
+            HWND old = GetDlgItem(GetParent(h), s_dlgHot);
+            s_dlgHot = id;
+            if (old && old != h) InvalidateRect(old, NULL, FALSE);
+            InvalidateRect(h, NULL, FALSE);
+        }
+        TRACKMOUSEEVENT t = { sizeof t, TME_LEAVE, h, 0 };
+        TrackMouseEvent(&t);
+    } else if (m == WM_MOUSELEAVE) {
+        if (s_dlgHot == id) s_dlgHot = 0;
+        InvalidateRect(h, NULL, FALSE);
+    }
+    return s_btnProc ? CallWindowProcW(s_btnProc, h, m, w, l)
+                     : DefWindowProcW(h, m, w, l);
+}
+
 static HWND SettingsCtl(HWND h, const WCHAR *cls, const WCHAR *txt, DWORD style,
                         int x, int y, int w, int ht, int id)
 {
@@ -3251,67 +3328,182 @@ static HWND SettingsCtl(HWND h, const WCHAR *cls, const WCHAR *txt, DWORD style,
     return c;
 }
 
+static HWND SettingsBtn(HWND h, const WCHAR *txt, int x, int y, int w, int ht, int id)
+{
+    HWND b = SettingsCtl(h, L"BUTTON", txt, WS_TABSTOP | BS_OWNERDRAW, x, y, w, ht, id);
+    if (b) {
+        WNDPROC old = (WNDPROC)SetWindowLongPtrW(b, GWLP_WNDPROC, (LONG_PTR)SettingsBtnProc);
+        if (!s_btnProc) s_btnProc = old;
+    }
+    return b;
+}
+
+// '|' 分隔主文案与右侧次要提示（如 "Ctrl+Alt+F|点击修改"）
+static WCHAR *SplitHint(WCHAR *s)
+{
+    WCHAR *b = wchr_(s, L'|');
+    if (!b) return NULL;
+    *b = 0;
+    return b + 1;
+}
+
+static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen)
+{
+    int rad = r.bottom - r.top;      // 半高半径 = 全胶囊
+    HPEN op = (HPEN)SelectObject(dc, pen);
+    HBRUSH ob = (HBRUSH)SelectObject(dc, bg);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+    SelectObject(dc, op); SelectObject(dc, ob);
+}
+
+static void DrawCenteredText(HDC dc, RECT r, const WCHAR *txt, COLORREF col)
+{
+    HFONT old = (HFONT)SelectObject(dc, g_font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, col);
+    DrawTextW(dc, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
+// 设置页控件绘制：按控件 ID 分派（选择胶囊 / 滑动开关 / 文字胶囊）
+static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
+{
+    HDC dc = di->hDC;
+    RECT r = di->rcItem;
+    int  id = (int)di->CtlID;
+    BOOL hov = (s_dlgHot == id);
+    BOOL prs = (di->itemState & ODS_SELECTED) != 0;
+    WCHAR txt[128] = L"";
+    GetWindowTextW(di->hwndItem, txt, 128);
+
+    switch (id) {
+    case IDS_THEME_DARK:
+    case IDS_THEME_LIGHT:
+    case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT: {
+        BOOL on;
+        if (id == IDS_THEME_DARK || id == IDS_THEME_LIGHT)
+            on = g_theme == (id == IDS_THEME_DARK ? THEME_DARK : THEME_LIGHT);
+        else
+            on = g_dock == id - IDS_DOCK_OFF;
+        DrawRoundFill(dc, r, on ? g_brAccent : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
+                      on ? g_penAccent : g_penLine);
+        DrawCenteredText(dc, r, txt, on ? RGB(255, 255, 255) : hov ? C_TEXT : C_DIM);
+        break;
+    }
+    case IDS_PIN:
+    case IDS_AUTOSTART: {
+        BOOL on = (id == IDS_PIN) ? g_pinned : g_autostart;
+        int sw = S_(34), sh = S_(20);
+        int top = r.top + (r.bottom - r.top - sh) / 2;
+        RECT tr = { r.left, top, r.left + sw, top + sh };
+        DrawRoundFill(dc, tr, on ? g_brAccent : hov ? g_brCellHi : g_brLine,
+                      on ? g_penAccent : g_penLine);
+        int kr = sh / 2 - S_(2);
+        int kx = on ? tr.right - sh / 2 : tr.left + sh / 2;
+        HBRUSH ob = (HBRUSH)SelectObject(dc, on ? g_brWhite : g_brPinOff);
+        HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
+        Ellipse(dc, kx - kr, top + sh / 2 - kr, kx + kr, top + sh / 2 + kr);
+        SelectObject(dc, op); SelectObject(dc, ob);
+
+        WCHAR *hint = SplitHint(txt);
+        HFONT old = (HFONT)SelectObject(dc, g_font);
+        SetBkMode(dc, TRANSPARENT);
+        RECT lr = { tr.right + S_(10), r.top, r.right, r.bottom };
+        SetTextColor(dc, C_TEXT);
+        DrawTextW(dc, txt, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (hint && hint[0]) {
+            SIZE sz;
+            GetTextExtentPoint32W(dc, txt, (int)wlen_(txt), &sz);
+            RECT hr = lr;
+            hr.left += sz.cx + S_(8);
+            SetTextColor(dc, C_DIM);
+            DrawTextW(dc, hint, -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        SelectObject(dc, old);
+        break;
+    }
+    case DLG_CANCEL:                  // 关闭 = 主按钮，强调色底
+        DrawRoundFill(dc, r, g_brAccent, g_penAccent);
+        DrawCenteredText(dc, r, txt, RGB(255, 255, 255));
+        break;
+    case IDS_HOTKEY: {                // 键名左对齐 + 右侧提示
+        DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
+                      hov ? g_penAccent : g_penLine);
+        WCHAR *hint = SplitHint(txt);
+        RECT lr = r;
+        InflateRect(&lr, -S_(12), 0);
+        HFONT old = (HFONT)SelectObject(dc, g_font);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, C_TEXT);
+        DrawTextW(dc, txt, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (hint && hint[0]) {
+            SetTextColor(dc, C_DIM);
+            DrawTextW(dc, hint, -1, &lr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+        SelectObject(dc, old);
+        break;
+    }
+    default: {                        // 「颜色与透明度...」等普通胶囊
+        DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
+                      hov ? g_penAccent : g_penLine);
+        DrawCenteredText(dc, r, txt, C_TEXT);
+        break;
+    }
+    }
+}
+
 static void CreateSettingsPage(HWND h)
 {
     DlgCtx *c = &g_dlg;
-    int y = c->titleH + S_(10);
+    s_dlgHot = 0;
     int labW = c->labW;
     int cx = S_(16) + labW;                  // 控件列起点
     int rowH = c->rowH;
+    int chipH = S_(26);
+    int y = c->titleH + S_(16);
+    int ly = y + (chipH - S_(18)) / 2;       // 文本标签与胶囊垂直居中对齐
     WCHAR key[64], t[40];
 
-    // 行1：外观（预设两键 + 自定义颜色）
-    SettingsCtl(h, L"STATIC", L"外观:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
-    HWND dk = SettingsCtl(h, L"BUTTON", L"深色", WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON,
-                          cx, y, S_(60), S_(23), IDS_THEME_DARK);
-    HWND lt = SettingsCtl(h, L"BUTTON", L"浅色", WS_TABSTOP | BS_AUTORADIOBUTTON,
-                          cx + S_(64), y, S_(60), S_(23), IDS_THEME_LIGHT);
-    SettingsCtl(h, L"BUTTON", L"自定义颜色...", WS_TABSTOP | BS_OWNERDRAW,
-                cx + S_(132), y, S_(150), S_(23), IDS_THEME_CUSTOM);
-    SendMessageW(dk, BM_SETCHECK, g_theme == THEME_DARK ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(lt, BM_SETCHECK, g_theme == THEME_LIGHT ? BST_CHECKED : BST_UNCHECKED, 0);
-    y += rowH;
+    // 行1：外观 = 两枚选择胶囊 + 取色入口
+    SettingsCtl(h, L"STATIC", L"外观:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    SettingsBtn(h, L"深色", cx, y, S_(72), chipH, IDS_THEME_DARK);
+    SettingsBtn(h, L"浅色", cx + S_(80), y, S_(72), chipH, IDS_THEME_LIGHT);
+    SettingsBtn(h, L"颜色与透明度...", cx + S_(168), y, S_(176), chipH, IDS_THEME_CUSTOM);
+    y += rowH; ly += rowH;
 
-    // 行2：置顶
-    SettingsCtl(h, L"STATIC", L"窗口:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
-    HWND pin = SettingsCtl(h, L"BUTTON", L"置顶窗口", WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
-                           cx, y + S_(2), S_(160), S_(20), IDS_PIN);
-    SendMessageW(pin, BM_SETCHECK, g_pinned ? BST_CHECKED : BST_UNCHECKED, 0);
-    y += rowH;
+    // 行2：置顶（开关 + 文案在同一自绘控件里）
+    SettingsCtl(h, L"STATIC", L"窗口:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    SettingsBtn(h, L"置顶窗口", cx, y, S_(200), chipH, IDS_PIN);
+    y += rowH; ly += rowH;
 
-    // 行3：贴边唤出（单选自成一组的起点在第一枚）
-    SettingsCtl(h, L"STATIC", L"贴边唤出:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
-    static const struct { const WCHAR *txt; int id; } docks[4] = {
-        { L"不贴边", IDS_DOCK_OFF }, { L"贴上沿", IDS_DOCK_TOP },
-        { L"贴左沿", IDS_DOCK_LEFT }, { L"贴右沿", IDS_DOCK_RIGHT },
-    };
-    for (int i = 0; i < 4; i++) {
-        HWND r = SettingsCtl(h, L"BUTTON", docks[i].txt,
-                             WS_TABSTOP | (i == 0 ? WS_GROUP : 0) | BS_AUTORADIOBUTTON,
-                             cx + S_(i * 78), y, S_(74), S_(23), docks[i].id);
-        SendMessageW(r, BM_SETCHECK, g_dock == i ? BST_CHECKED : BST_UNCHECKED, 0);
-    }
-    y += rowH;
+    // 行3：贴边唤出（四选一胶囊）
+    SettingsCtl(h, L"STATIC", L"贴边唤出:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    static const WCHAR *docks[4] = { L"不贴边", L"贴上沿", L"贴左沿", L"贴右沿" };
+    for (int i = 0; i < 4; i++)
+        SettingsBtn(h, docks[i], cx + i * S_(80), y, S_(76), chipH, IDS_DOCK_OFF + i);
+    y += rowH; ly += rowH;
 
-    // 行4：唤醒快捷键（点按钮进捕获框）
-    SettingsCtl(h, L"STATIC", L"唤醒键:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
+    // 行4：唤醒快捷键（键名 + 右侧“点击修改”）
+    SettingsCtl(h, L"STATIC", L"唤醒键:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
     HotkeyName(t, 40);
-    wfmt(key, 64, L"%s  点击修改", t);
-    SettingsCtl(h, L"BUTTON", key, WS_TABSTOP | WS_GROUP | BS_OWNERDRAW,
-                cx, y, S_(220), S_(23), IDS_HOTKEY);
-    y += rowH;
+    wfmt(key, 64, L"%s|点击修改", t);
+    SettingsBtn(h, key, cx, y, S_(220), chipH, IDS_HOTKEY);
+    y += rowH; ly += rowH;
 
     // 行5：开机自启动
-    SettingsCtl(h, L"STATIC", L"启动:", SS_RIGHT, S_(12), y + S_(4), labW - S_(8), S_(18), 0);
-    HWND au = SettingsCtl(h, L"BUTTON", L"开机自启动（下次开机生效）",
-                          WS_TABSTOP | WS_GROUP | BS_AUTOCHECKBOX,
-                          cx, y + S_(2), S_(270), S_(20), IDS_AUTOSTART);
-    SendMessageW(au, BM_SETCHECK, g_autostart ? BST_CHECKED : BST_UNCHECKED, 0);
+    SettingsCtl(h, L"STATIC", L"启动:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    SettingsBtn(h, L"开机自启动|下次开机生效", cx, y, S_(300), chipH, IDS_AUTOSTART);
 
-    // 关闭：与普通对话框的按钮同款
-    int by = c->titleH + S_(10) + 5 * c->rowH + S_(12);
-    SettingsCtl(h, L"BUTTON", L"关闭", WS_TABSTOP | BS_OWNERDRAW,
-                c->dlgW - S_(14) - S_(84), by, S_(84), S_(27), DLG_CANCEL);
+    // 关闭：主按钮
+    int by = c->titleH + S_(16) + 5 * c->rowH + S_(10);
+    SettingsBtn(h, L"关闭", c->dlgW - S_(16) - S_(96), by, S_(96), S_(32), DLG_CANCEL);
+}
+
+// 主题/换色后，子控件也要按新配色重绘（它们各自缓存了背景/文字色）
+static void InvalidateDlgChildren(HWND h)
+{
+    for (HWND c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+        InvalidateRect(c, NULL, FALSE);
 }
 
 // 设置页即时生效：改一项落一项，对话框不关闭
@@ -3322,28 +3514,30 @@ static void HandleSettingsCommand(HWND h, int id, int code)
     case IDS_THEME_DARK:
     case IDS_THEME_LIGHT:
         SetThemePreset(id == IDS_THEME_DARK ? THEME_DARK : THEME_LIGHT);
-        InvalidateRect(h, NULL, FALSE);   // 对话框自身也按新配色重绘
+        InvalidateRect(h, NULL, FALSE);   // 对话框底色跟着换
+        InvalidateDlgChildren(h);         // 胶囊选中态 / 文字色
         break;
     case IDS_THEME_CUSTOM: {
         DlgCtx saved = g_dlg;             // 嵌套对话框共用 g_dlg：先保存再还原
         ShowAppearanceDialog(h);          // owner=设置页：主窗保持禁用、层叠正确
         g_dlg = saved;
-        SendMessageW(GetDlgItem(h, IDS_THEME_DARK), BM_SETCHECK,
-                     g_theme == THEME_DARK ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(GetDlgItem(h, IDS_THEME_LIGHT), BM_SETCHECK,
-                     g_theme == THEME_LIGHT ? BST_CHECKED : BST_UNCHECKED, 0);
         InvalidateRect(h, NULL, FALSE);
+        InvalidateDlgChildren(h);
         break;
     }
     case IDS_PIN:
         TogglePin();
+        InvalidateRect(GetDlgItem(h, IDS_PIN), NULL, FALSE);
         break;
     case IDS_AUTOSTART:
         ToggleAutostart();
+        InvalidateRect(GetDlgItem(h, IDS_AUTOSTART), NULL, FALSE);
         break;
     case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT:
         g_dock = id - IDS_DOCK_OFF;
         SaveConfig();
+        for (int i = 0; i < 4; i++)
+            InvalidateRect(GetDlgItem(h, IDS_DOCK_OFF + i), NULL, FALSE);
         break;
     case IDS_HOTKEY: {
         UINT nm = g_hotMods, nv = g_hotVk;
@@ -3353,8 +3547,9 @@ static void HandleSettingsCommand(HWND h, int id, int code)
             SaveConfig();
             WCHAR t[40], buf[64];
             HotkeyName(t, 40);
-            wfmt(buf, 64, L"%s  点击修改", t);
+            wfmt(buf, 64, L"%s|点击修改", t);
             SetWindowTextW(GetDlgItem(h, IDS_HOTKEY), buf);
+            InvalidateRect(GetDlgItem(h, IDS_HOTKEY), NULL, FALSE);
         } else {
             TrayBalloon(L"该组合已被其他程序占用，已保留原快捷键");
         }
@@ -3418,6 +3613,7 @@ static void OnDlgCreate(HWND h)
 // 其余格色；按下深一档，焦点 accent 边。文字从控件取（owner-draw 不带文本）
 static void OnDlgDrawItem(const DRAWITEMSTRUCT *di)
 {
+    if (g_dlg.settings) { DrawSettingsItem(di); return; }
     HDC dc = di->hDC;
     RECT r = di->rcItem;
     BOOL sel   = (di->itemState & ODS_SELECTED) != 0;
@@ -3475,6 +3671,11 @@ static void OnDlgPaint(HWND h)
     DrawTextW(dc, ttl, -1, &tr,
               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     SelectObject(dc, old);
+    // 外缘 1px 描边：圆角窗体在浅色桌面上也有清晰边界
+    HPEN op = (HPEN)SelectObject(dc, g_penLine);
+    HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, 0, 0, rc.right, rc.bottom, S_(14), S_(14));
+    SelectObject(dc, op); SelectObject(dc, ob);
     EndPaint(h, &ps);
 }
 
@@ -3531,6 +3732,8 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
                                w, h, owner, NULL, g_inst, NULL);
     if (!dlg) return NULL;
 
+    // 圆角外形：与主面板同一视觉语言（系统裁剪，子控件都内缩在区域内）
+    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, S_(14), S_(14)), TRUE);
     g_dlgOpen = TRUE;
     ShowWindow(dlg, SW_SHOW);
     ForceForeground(dlg);
@@ -3579,13 +3782,13 @@ static void ShowSettingsDialog(void)
     g_autostart = QueryAutostart(rp, MAX_PATH + 8);
     ZeroMemory(&g_dlg, sizeof g_dlg);
     wcpy(g_dlg.title, 64, L"设置");
-    g_dlg.dlgW    = S_(560);
+    g_dlg.dlgW    = S_(620);
     g_dlg.titleH  = S_(34);
-    g_dlg.rowH    = S_(32);
-    g_dlg.labW    = S_(100);
+    g_dlg.rowH    = S_(42);
+    g_dlg.labW    = S_(96);
     g_dlg.browseW = S_(86);
     g_dlg.settings = TRUE;
-    int dlgH = g_dlg.titleH + S_(10) + 5 * g_dlg.rowH + S_(12) + S_(27) + S_(14);
+    int dlgH = g_dlg.titleH + S_(16) + 5 * g_dlg.rowH + S_(10) + S_(32) + S_(16);
     g_dlg.hwnd = RunModal(g_hwnd, DLG_CLASS, g_dlg.title, g_dlg.dlgW, dlgH, TRUE);
     g_dlg.hwnd = NULL;
     g_dlg.settings = FALSE;
@@ -5320,11 +5523,11 @@ static void OnDestroy(HWND h)
     for (int i = 0; i < g_nItems; i++) DropIcon(i);
     // GDI 对象收尾：数组一遍过
     HGDIOBJ objs[] = {
-        g_font, g_fontT,
+        g_font, g_fontT, g_fontIcon,
         g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine,
         g_brAccent, g_brAccel, g_brPanel,
-        g_brPinOff, g_brPinOn, g_brGlyph, g_brBtnPress, g_brClose, g_brClosePr,
-        g_penLine, g_penAccent,
+        g_brPinOff, g_brPinOn, g_brGlyph, g_brBtnPress, g_brClose, g_brClosePr, g_brWhite,
+        g_penLine, g_penAccent, g_penGlyphW, g_penDimW,
     };
     for (size_t i = 0; i < _countof(objs); i++)
         if (objs[i]) DeleteObject(objs[i]);
