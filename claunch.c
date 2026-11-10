@@ -155,13 +155,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define TRAY_ID             1
 #define WM_TRAY             (WM_APP + 2)   // 托盘回调消息
 #define IDM_TRAY_SHOW       1101
-#define IDM_TRAY_PIN        1102
-#define IDM_TRAY_AUTO       1103
-#define IDM_TRAY_HOTKEY     1105
-#define IDM_TRAY_DOCK_OFF   1110    // 贴边唤出四项：命令值-DOCK_OFF 即档位 0..3
-#define IDM_TRAY_DOCK_TOP   1111
-#define IDM_TRAY_DOCK_LEFT  1112
-#define IDM_TRAY_DOCK_RIGHT 1113
+#define IDM_SETTINGS        1104    // 托盘「设置...」：打开设置页
 #define IDM_THEME_DARK      1120    // 外观预设/自定义（托盘菜单与 WM_COMMAND 共用）
 #define IDM_THEME_LIGHT     1121
 #define IDM_THEME_CUSTOM    1122
@@ -422,6 +416,7 @@ static void ShowSettingsDialog(void);         // 设置页：标题栏齿轮与�
 static void SetThemePreset(int preset);
 static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再开也不能启用主窗
 static void ToggleAutostart(void);
+static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
 static void TrayBalloon(const WCHAR *text);
 
@@ -3579,6 +3574,9 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
 // 设置页入口：标题栏齿轮、托盘「设置...」、WM_COMMAND 三处共用
 static void ShowSettingsDialog(void)
 {
+    // 自启以 HKCU Run 键为准：别处（任务管理器/注册表）改过也当场反映
+    WCHAR rp[MAX_PATH + 8];
+    g_autostart = QueryAutostart(rp, MAX_PATH + 8);
     ZeroMemory(&g_dlg, sizeof g_dlg);
     wcpy(g_dlg.title, 64, L"设置");
     g_dlg.dlgW    = S_(560);
@@ -3923,75 +3921,18 @@ static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk)
     return g_capOk;
 }
 
+// 托盘菜单只留入口与退出：开关类设置统一收敛到设置页（标题栏齿轮 /「设置...」）
 static void TrayShowMenu(void)
 {
-    // 开关项点击后菜单就地重弹（打钩即时更新）：标准弹出菜单选中即收，
-    // 用关闭-重弹循环模拟"点一下钩原地翻"——光标没动，观感是当场变了
-    for (;;) {
-        // 自启以 HKCU Run 键为唯一事实源：每轮弹菜单前重读，别处动过也当即反映
-        WCHAR runPath[MAX_PATH + 8];
-        g_autostart = QueryAutostart(runPath, MAX_PATH + 8);
-
-        HMENU m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW, L"显示主面板");
-        AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
-        AppendMenuW(m, MF_STRING, IDM_TRAY_HOTKEY, L"设置唤醒快捷键(&H)...");
-        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING | (g_pinned ? MF_CHECKED : 0), IDM_TRAY_PIN, L"置顶窗口");
-        // 贴边唤出（issue #1）：选边后光标贴该工作区边即停靠弹出；勾选态随档位
-        HMENU dm = CreatePopupMenu();
-        AppendMenuW(dm, MF_STRING | (g_dock == DOCK_OFF  ? MF_CHECKED : 0), IDM_TRAY_DOCK_OFF,  L"不贴边");
-        AppendMenuW(dm, MF_STRING | (g_dock == DOCK_TOP  ? MF_CHECKED : 0), IDM_TRAY_DOCK_TOP,  L"贴上沿");
-        AppendMenuW(dm, MF_STRING | (g_dock == DOCK_LEFT ? MF_CHECKED : 0), IDM_TRAY_DOCK_LEFT, L"贴左沿");
-        AppendMenuW(dm, MF_STRING | (g_dock == DOCK_RIGHT ? MF_CHECKED : 0), IDM_TRAY_DOCK_RIGHT, L"贴右沿");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)dm, L"贴边唤出");
-        // 外观：两个预设一键换；自定义走对话框（颜色/透明度）
-        HMENU tm = CreatePopupMenu();
-        AppendMenuW(tm, MF_STRING | (g_theme == THEME_DARK  ? MF_CHECKED : 0), IDM_THEME_DARK,  L"深色");
-        AppendMenuW(tm, MF_STRING | (g_theme == THEME_LIGHT ? MF_CHECKED : 0), IDM_THEME_LIGHT, L"浅色");
-        AppendMenuW(tm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(tm, MF_STRING | (g_theme == THEME_CUSTOM ? MF_CHECKED : 0), IDM_THEME_CUSTOM,
-                    L"自定义外观...");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)tm, L"外观");
-        // 自启写 HKCU Run，只在下次登录 Windows 时生效（重启程序不会触发）：
-        // 勾了当下没有可见效果，文本里注明生效时机，免得看着像打钩没反应
-        AppendMenuW(m, MF_STRING | (g_autostart ? MF_CHECKED : 0), IDM_TRAY_AUTO,
-                    L"开机自启动（下次开机生效）");
-        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
-        int cmd = PopupAt(m);
-
-        if (cmd == IDM_TRAY_PIN)    { TogglePin();       continue; }
-        if (cmd >= IDM_TRAY_DOCK_OFF && cmd <= IDM_TRAY_DOCK_RIGHT) {
-            g_dock = cmd - IDM_TRAY_DOCK_OFF;
-            SaveConfig();
-            continue;                // 就地重弹：勾选态当场更新（同置顶开关的交互）
-        }
-        if (cmd == IDM_SETTINGS) { ShowSettingsDialog(); break; }
-        if (cmd == IDM_THEME_DARK)  { SetThemePreset(THEME_DARK);  continue; }
-        if (cmd == IDM_THEME_LIGHT) { SetThemePreset(THEME_LIGHT); continue; }
-        if (cmd == IDM_THEME_CUSTOM) { ShowAppearanceDialog(g_hwnd); break; }
-        if (cmd == IDM_TRAY_AUTO)   { ToggleAutostart(); continue; }
-        if (cmd == IDM_TRAY_HOTKEY) {
-            UINT nm = g_hotMods, nv = g_hotVk;
-            if (RunHotkeyCapture(g_hwnd, &nm, &nv)) {
-                g_hotMods = nm; g_hotVk = nv;
-                if (ApplyHotkey(g_hwnd)) {          // 注册成功=新组合生效（旧注册被原子替换）
-                    SaveConfig();
-                    WCHAR t[40], msg[96];
-                    HotkeyName(t, 40);
-                    wfmt(msg, 96, L"唤醒快捷键已设置为 %s", t);
-                    TrayBalloon(msg);
-                } else {                            // 冲突：RegisterHotKey 失败且旧注册原样
-                    TrayBalloon(L"该组合已被其他程序占用，已保留原快捷键");  // 保留，无需回退赋值
-                }
-            }
-            break;                       // 设置后菜单收场（设置是一次性动作，不是开关）
-        }
-        if (cmd == IDM_TRAY_SHOW)   ShowLauncher();
-        else if (cmd == IDM_EXIT)   ExitApp();
-        break;    // 非开关项（显示面板/退出/Esc/点空白）：菜单收场
-    }
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW, L"显示主面板");
+    AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
+    int cmd = PopupAt(m);
+    if (cmd == IDM_TRAY_SHOW)     ShowLauncher();
+    else if (cmd == IDM_SETTINGS) ShowSettingsDialog();
+    else if (cmd == IDM_EXIT)     ExitApp();
 }
 
 // ---------------------------------------------------------------- 菜单
