@@ -172,6 +172,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDS_DOCK_LEFT       3022
 #define IDS_DOCK_RIGHT      3023
 #define IDS_HOTKEY          3030
+#define IDS_GRIDLINES       3012
 
 #define DLG_OK          1
 #define DLG_CANCEL      2
@@ -222,6 +223,7 @@ static const Palette kPaletteLight = {
 static Palette g_pal;               // 生效配色（启动时由预设 + [Theme] 覆盖值合成）
 static int     g_theme = THEME_DARK;
 static int     g_opacity = 100;     // 面板不透明度（30..100）
+static BOOL    g_gridLines = TRUE;  // 格子线条/卡片底：关掉后只留图标与文字
 
 #define C_BG        (g_pal.bg)
 #define C_SIDE      (g_pal.side)
@@ -2007,6 +2009,7 @@ static void LoadConfig(void)
     g_pal = kPaletteDark;        // 主题缺省：深色；[Theme] 段在其上覆盖
     g_theme = THEME_DARK;
     g_opacity = 100;
+    g_gridLines = TRUE;
 
     WCHAR line[1200], section[32] = L"";
     WCHAR rect[64] = L"";
@@ -2050,6 +2053,8 @@ static void LoadConfig(void)
             } else if (!wcmp_(key, L"Alpha")) {
                 int v = wToI(val);
                 g_opacity = v < 30 ? 30 : v > 100 ? 100 : v;
+            } else if (!wcmp_(key, L"GridLines")) {
+                g_gridLines = wToI(val) ? TRUE : FALSE;
             } else {
                 COLORREF *slot = PaletteField(key);   // 颜色键覆盖预设里的同名字段
                 COLORREF cv;
@@ -2145,6 +2150,7 @@ static void SaveConfig(void)
     FmtLine(L"ClosePr=%06llX\r\n", (unsigned long long)RgbToHex(C_CLOSE_PR));
     FmtLine(L"BtnPr=%06llX\r\n",   (unsigned long long)RgbToHex(C_BTN_PR));
     FmtLine(L"Alpha=%d\r\n", g_opacity);
+    FmtLine(L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
     FmtLine(L"[Groups]\r\n");
     FmtLine(L"Count=%d\r\n", g_nGroups);
     for (int i = 0; i < g_nGroups; i++) {
@@ -3184,6 +3190,8 @@ static void PaintGrid(HDC dc, const RECT *clip)
                 RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
                 SelectObject(dc, GetStockObject(NULL_PEN));
                 SelectObject(dc, g_brCell);
+            } else if (!g_gridLines) { // 网格隐去：卡片/凹洞都不画，空格完全隐形
+                if (empty) continue;
             } else if (empty) {         // 空格：背景色凹洞 + 低对比细框，无图标/名字
                 SelectObject(dc, g_penLine);
                 SelectObject(dc, g_brBG);
@@ -3314,6 +3322,8 @@ static LRESULT CALLBACK SettingsBtnProc(HWND h, UINT m, WPARAM w, LPARAM l)
     } else if (m == WM_MOUSELEAVE) {
         if (s_dlgHot == id) s_dlgHot = 0;
         InvalidateRect(h, NULL, FALSE);
+    } else if (m == WM_ERASEBKGND) {
+        return 1;                 // 底色由 WM_DRAWITEM 自己铺：别让系统先刷默认黑白底
     }
     return s_btnProc ? CallWindowProcW(s_btnProc, h, m, w, l)
                      : DefWindowProcW(h, m, w, l);
@@ -3375,6 +3385,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     BOOL prs = (di->itemState & ODS_SELECTED) != 0;
     WCHAR txt[128] = L"";
     GetWindowTextW(di->hwndItem, txt, 128);
+    FillRect(dc, &r, g_brPanel);     // 自绘按钮先铺满对话框底色：圆角外的角不露系统底
 
     switch (id) {
     case IDS_THEME_DARK:
@@ -3391,8 +3402,9 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         break;
     }
     case IDS_PIN:
-    case IDS_AUTOSTART: {
-        BOOL on = (id == IDS_PIN) ? g_pinned : g_autostart;
+    case IDS_AUTOSTART:
+    case IDS_GRIDLINES: {
+        BOOL on = (id == IDS_PIN) ? g_pinned : (id == IDS_AUTOSTART) ? g_autostart : g_gridLines;
         int sw = S_(34), sh = S_(20);
         int top = r.top + (r.bottom - r.top - sh) / 2;
         RECT tr = { r.left, top, r.left + sw, top + sh };
@@ -3476,6 +3488,11 @@ static void CreateSettingsPage(HWND h)
     SettingsBtn(h, L"置顶窗口", cx, y, S_(200), chipH, IDS_PIN);
     y += rowH; ly += rowH;
 
+    // 行3：格子线条（关掉后整个网格隐去，只留图标与文字）
+    SettingsCtl(h, L"STATIC", L"格子:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    SettingsBtn(h, L"显示格子线条|关闭后只留图标", cx, y, S_(300), chipH, IDS_GRIDLINES);
+    y += rowH; ly += rowH;
+
     // 行3：贴边唤出（四选一胶囊）
     SettingsCtl(h, L"STATIC", L"贴边唤出:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
     static const WCHAR *docks[4] = { L"不贴边", L"贴上沿", L"贴左沿", L"贴右沿" };
@@ -3495,7 +3512,7 @@ static void CreateSettingsPage(HWND h)
     SettingsBtn(h, L"开机自启动|下次开机生效", cx, y, S_(300), chipH, IDS_AUTOSTART);
 
     // 关闭：主按钮
-    int by = c->titleH + S_(16) + 5 * c->rowH + S_(10);
+    int by = c->titleH + S_(16) + 6 * c->rowH + S_(10);
     SettingsBtn(h, L"关闭", c->dlgW - S_(16) - S_(96), by, S_(96), S_(32), DLG_CANCEL);
 }
 
@@ -3532,6 +3549,13 @@ static void HandleSettingsCommand(HWND h, int id, int code)
     case IDS_AUTOSTART:
         ToggleAutostart();
         InvalidateRect(GetDlgItem(h, IDS_AUTOSTART), NULL, FALSE);
+        break;
+    case IDS_GRIDLINES:
+        g_gridLines = !g_gridLines;
+        SaveConfig();
+        InvalidateRect(h, NULL, FALSE);
+        InvalidateRect(GetDlgItem(h, IDS_GRIDLINES), NULL, FALSE);
+        InvalidateRect(g_hwnd, NULL, FALSE);     // 主面板网格立即重绘
         break;
     case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT:
         g_dock = id - IDS_DOCK_OFF;
@@ -3788,7 +3812,7 @@ static void ShowSettingsDialog(void)
     g_dlg.labW    = S_(96);
     g_dlg.browseW = S_(86);
     g_dlg.settings = TRUE;
-    int dlgH = g_dlg.titleH + S_(16) + 5 * g_dlg.rowH + S_(10) + S_(32) + S_(16);
+    int dlgH = g_dlg.titleH + S_(16) + 6 * g_dlg.rowH + S_(10) + S_(32) + S_(16);
     g_dlg.hwnd = RunModal(g_hwnd, DLG_CLASS, g_dlg.title, g_dlg.dlgW, dlgH, TRUE);
     g_dlg.hwnd = NULL;
     g_dlg.settings = FALSE;
