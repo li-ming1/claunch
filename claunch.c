@@ -149,6 +149,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_GRP_RENAME  1008
 #define IDM_GRP_DEL     1009
 #define IDM_GRP_NEW     1011
+#define IDM_UNDO        1012    // 撤销上一次破坏性操作（清格/删格/删组/覆盖）
 #define IDM_EXIT        1010
 
 // 托盘
@@ -256,6 +257,12 @@ typedef struct {
 } Item;
 
 typedef struct { WCHAR name[48]; } Group;
+
+// UndoPush 的快照布局按字节宽硬编码（name=96 / args=384 / tip=192 / 组名=96）：
+// 字段改尺寸这里先炸，别等撤销恢复时静默错位
+_Static_assert(sizeof(((Item *)0)->name) == 96 && sizeof(((Item *)0)->args) == 384 &&
+               sizeof(((Item *)0)->tip) == 192 && sizeof(((Group *)0)->name) == 96,
+               "Item/Group 字段尺寸与 UndoPush 快照布局不一致，需同步快照序列化");
 
 // 剪贴板条目：只含可序列化的文本字段。组号不复制——粘到哪格就入哪组；
 // icon/ownIcon/iconTried 是运行期字段，不进剪贴板
@@ -414,6 +421,7 @@ static int  TargetGroup(void);
 static void UpdateBtnRects(void);
 static BOOL  UpdateHoverText(void);
 static void RefreshCard(void);
+static void ClearFilter(void);    // 撤销恢复时清瞬态过滤（定义在过滤区）
 static void UpdateTrayTip(void);
 static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n);
 static void ShowSettingsDialog(void);         // 设置页：标题栏齿轮与托盘「设置...」共用
@@ -1664,6 +1672,96 @@ static void EnsureSlot(int slot)
     }
 }
 
+// ---------------------------------------------------------------- 撤销（快照式）
+// 破坏性操作（清格/删格/删组/粘贴覆盖/整批拖放/格子换组）前压入全量状态快照，
+// Ctrl+Z 弹出恢复。紧凑序列化：空格只占 2 字节（内容标志+组号），非空格才带
+// 全部文本字段——典型配置几十 KB，128 条全满最坏 ~150KB/层；HeapAlloc 按需
+// 分配、上限 5 层、满则丢最旧。快照语义是“回到这次破坏之前”：期间夹着的
+// 非破坏性改动（改名/拖拽互换）会被一并还原——快照 undo 的已知取舍
+#define UNDO_MAX 5
+typedef struct { BYTE *data; int size; } UndoSnap;
+static UndoSnap g_undo[UNDO_MAX];
+static int g_undoN = 0;
+
+static void UndoPush(void)
+{
+    int nb = 0;
+    for (int i = 0; i < g_nItems; i++) if (g_items[i].path[0]) nb++;
+    // 布局：3 个 int（nItems/nGroups/curGroup）+ 组名数组 + 每条目 2 字节头
+    //（内容标志+组号），非空条目再带 name/path/args/tip 全部文本
+    int size = 12 + g_nGroups * 96 + g_nItems * 2
+             + nb * (96 + MAX_PATH * 2 + 192 * 2 + 96 * 2);
+    BYTE *base = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size);
+    if (!base) return;                  // 分配失败：本次操作不进撤销，功能降级不影响主流程
+    BYTE *w = base;
+    *(int *)w = g_nItems;   w += 4;
+    *(int *)w = g_nGroups;  w += 4;
+    *(int *)w = g_curGroup; w += 4;
+    for (int i = 0; i < g_nGroups; i++) { memcpy(w, g_groups[i].name, 96); w += 96; }
+    for (int i = 0; i < g_nItems; i++) {
+        *w++ = g_items[i].path[0] ? 1 : 0;
+        *w++ = (BYTE)g_items[i].group;
+        if (g_items[i].path[0]) {
+            memcpy(w, g_items[i].name, 96);           w += 96;
+            memcpy(w, g_items[i].path, MAX_PATH * 2); w += MAX_PATH * 2;
+            memcpy(w, g_items[i].args, 192 * 2);      w += 192 * 2;
+            memcpy(w, g_items[i].tip, 96 * 2);        w += 96 * 2;
+        }
+    }
+    if (g_undoN == UNDO_MAX) {          // 满：丢最旧
+        HeapFree(GetProcessHeap(), 0, g_undo[0].data);
+        memmove(g_undo, g_undo + 1, (size_t)(UNDO_MAX - 1) * sizeof(UndoSnap));
+        g_undoN--;
+    }
+    g_undo[g_undoN].data = base;
+    g_undo[g_undoN].size = size;
+    g_undoN++;
+}
+
+static BOOL UndoPop(void)
+{
+    if (!g_undoN) return FALSE;
+    UndoSnap *s = &g_undo[--g_undoN];
+    const BYTE *r = s->data;
+    // 现存图标先销毁：快照恢复会整槽覆写，挂着不放就漏了
+    for (int i = 0; i < g_nItems; i++) DropIcon(i);
+    g_nItems   = *(const int *)r; r += 4;
+    g_nGroups  = *(const int *)r; r += 4;
+    g_curGroup = *(const int *)r; r += 4;
+    if (g_nItems < 0 || g_nItems > MAX_ITEMS ||
+        g_nGroups < 0 || g_nGroups > MAX_GROUPS) {   // 自产快照不该到这里：纯防御
+        g_nItems = 0;
+        g_nGroups = 0;
+        g_curGroup = 0;
+    }
+    for (int i = 0; i < g_nGroups; i++) { memcpy(g_groups[i].name, r, 96); r += 96; }
+    for (int i = 0; i < g_nItems; i++) {
+        BOOL has = *r++ != 0;
+        int grp = *r++;
+        Item *it = &g_items[i];
+        ZeroMemory(it, sizeof *it);
+        it->group = grp;
+        if (has) {
+            memcpy(it->name, r, 96);           r += 96;
+            memcpy(it->path, r, MAX_PATH * 2); r += MAX_PATH * 2;
+            memcpy(it->args, r, 192 * 2);      r += 192 * 2;
+            memcpy(it->tip, r, 96 * 2);        r += 96 * 2;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, s->data);
+    s->data = NULL;
+    ClearFilter();          // 状态整体回退：瞬态过滤一并清掉
+    ViewDirty();
+    ClampScroll();
+    ClampGrpScroll();
+    UpdateHoverText();
+    RefreshCard();
+    InvalidateRect(g_hwnd, NULL, FALSE);
+    SaveConfig();
+    UpdateTrayTip();        // 当前组可能随快照变化：托盘提示同步
+    return TRUE;
+}
+
 // ---------------------------------------------------------------- 槽位操作（插入/删除/清空）
 // 槽位模型：格子是固定槽位，条目住在槽位里。清空不挪其他格子；插入/删除才挪。
 
@@ -1694,6 +1792,7 @@ static void ClearSlotAt(int vi)
 {
     int at = ItemAtView(vi);
     if (at < 0) return;
+    UndoPush();
     int g = g_items[at].group;            // 空格留在原来的组里
     DropIcon(at);
     ZeroMemory(&g_items[at], sizeof g_items[at]);
@@ -1706,6 +1805,7 @@ static void DeleteSlotAt(int vi)
 {
     int at = ItemAtView(vi);
     if (at < 0) return;
+    UndoPush();
     RemoveItemAt(at);
     SlotOpRefresh();
 }
@@ -1742,6 +1842,7 @@ static int AddGroup(const WCHAR *name)
 static void DeleteGroup(int i)
 {
     if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）
+    UndoPush();
     for (int k = 0; k < g_nItems; ) {
         if (g_items[k].group == i) RemoveItemAt(k);
         else k++;
@@ -2295,6 +2396,7 @@ static BOOL ClipGet(ClipItem *ci)
 // 同 SetItemTarget：不就地加载，图标由随后那次绘制按需加载
 static void PasteItemAt(int ii, const ClipItem *ci)
 {
+    UndoPush();    // 覆盖写：被替换的原内容进撤销
     ItemSetText(&g_items[ii], ci->name, ci->path, ci->args, ci->tip);   // 组号不变：粘到哪格入哪组
     DropIcon(ii);
     ViewDirty();                     // 名字可能变了：过滤视图要重建
@@ -4257,6 +4359,7 @@ static void ShowCellMenu(int vi)
     AppendMenuW(m, MF_STRING, IDM_DEL_SLOT, L"删除格子");
     if (hasItem) AppendMenuW(m, MF_STRING, IDM_CLR_SLOT, L"清空格子");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (g_undoN) AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
     if (hasItem) AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&R)...");
     int cmd = PopupAt(m);
     if (!cmd) return;
@@ -4271,6 +4374,7 @@ static void ShowCellMenu(int vi)
     case IDM_INS_SLOT: InsertSlotAt(vi); break;
     case IDM_DEL_SLOT: DeleteSlotAt(vi); break;
     case IDM_CLR_SLOT: ClearSlotAt(vi); break;
+    case IDM_UNDO:     if (UndoPop()) FlashMsg(L"已撤销"); break;
     case IDM_PROPS: if (it) {
         WCHAR oldPath[MAX_PATH];
         wcpy(oldPath, MAX_PATH, it->path);
@@ -4318,12 +4422,19 @@ static void ShowGroupMenu(int gi)
     }
 }
 
-// 标题栏右键菜单：置顶已并入图钉开关（按钮/托盘菜单），这里只剩退出
+// 标题栏右键菜单：置顶已并入图钉开关（按钮/托盘菜单），平时只有退出；
+// 有可撤销操作时临时加一项——删组之后格子不在手下，这里是最顺手的撤销入口
 static void ShowTitleMenu(void)
 {
     HMENU m = CreatePopupMenu();
+    if (g_undoN) {
+        AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
-    if (PopupAt(m) == IDM_EXIT) ExitApp();
+    int cmd = PopupAt(m);
+    if (cmd == IDM_UNDO) { if (UndoPop()) FlashMsg(L"已撤销"); }
+    else if (cmd == IDM_EXIT) ExitApp();
 }
 
 // ---------------------------------------------------------------- 全局双击唤醒
@@ -5027,6 +5138,10 @@ static void OnKeyDown(WPARAM w)
         FlashFmt(L"已粘贴: %s", ci.name);
         return;
     }
+    if (w == 'Z' && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {   // Ctrl+Z：撤销上次破坏性操作
+        if (UndoPop()) FlashMsg(L"已撤销");
+        return;
+    }
     if (w >= '1' && w <= '9' && !g_filter[0] &&
         !(GetAsyncKeyState(VK_CONTROL) & 0x8000)) {   // 数字键：启动当前组第 N 格（Ctrl 修饰留给复制，过滤中归搜索）
         LaunchView((int)(w - '1'));
@@ -5042,7 +5157,7 @@ static void OnKeyDown(WPARAM w)
         int ii = ItemAtView(g_hoverCell);
         if (ii >= 0 && !IsBlank(ii)) {
             ClearSlotAt(g_hoverCell);
-            FlashMsg(L"已清空");
+            FlashMsg(L"已清空（Ctrl+Z 撤销）");
         }
         return;
     }
@@ -5183,6 +5298,7 @@ static void HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
 {
     if (!nf) return;
     if (nf > (UINT)MAX_ITEMS) nf = MAX_ITEMS;
+    UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈
     DropCtx c;
     DropBegin(&c, p, (int)nf);
     for (UINT k = 0; k < nf; k++) {
