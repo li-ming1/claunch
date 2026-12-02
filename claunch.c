@@ -5125,17 +5125,35 @@ static void OnRButtonUp(LPARAM l)
     }
 }
 
-// 滚轮：Ctrl+滚轮缩放格子；普通滚轮在面板任意区域都是切换分组
-//（与侧栏滚轮同一语义，到头循环）
+// 滚轮：Ctrl+滚轮缩放格子。普通滚轮分区处理——格子上先滚内容（三行一拍走缓动）、
+// 到头再切组；侧栏列表装不下时先滚列表；标题栏上维持切组；搜索中结果跨组，
+// 切组语义不明：只滚不切，到头停住
 static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    UNREF(h);
-    UNREF(l);
     int d = (m == WM_APP_WHEEL) ? (int)(short)w : (int)GET_WHEEL_DELTA_WPARAM(w);
+    POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+    if (m != WM_APP_WHEEL) ScreenToClient(h, &p);   // WM_MOUSEWHEEL 的 lParam 是屏幕坐标
     if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
         ApplyCellBase(g_cellBase + (d > 0 ? 4 : -4));
         return;
     }
+    if (p.x < g_sideW && p.y >= g_titleH) {
+        // 侧栏：分组列表装得下时维持切组语义，装不下先滚列表（一行一拍）
+        if (SidebarContentH() > g_ch - g_titleH) {
+            g_grpScroll += d > 0 ? -g_grpH : g_grpH;
+            ClampGrpScroll();
+            InvalidateSidebar();
+            return;
+        }
+    } else if (p.x >= g_sideW && p.y >= g_titleH) {
+        int maxS = ScrollMax();     // 格子区：内容超过一屏先滚格子，到头再切组
+        if (maxS > 0 && (d > 0 ? g_scrollTo > 0 : g_scrollTo < maxS)) {
+            int step = 3 * (g_cell + g_gap);
+            ScrollTo(g_scrollTo + (d > 0 ? -step : step));
+            return;
+        }
+    }
+    if (g_filter[0]) return;    // 搜索结果跨组：切组语义不明，到头停住
     int gi = g_curGroup + (d > 0 ? -1 : 1);
     if (gi < 0) gi = g_nGroups - 1;
     if (gi >= g_nGroups) gi = 0;
