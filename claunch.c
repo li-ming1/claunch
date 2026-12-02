@@ -344,6 +344,7 @@ static int  g_pressCell = -1;   // 按下的格子：原地抬起=启动，拖�
 static BOOL g_dragging;         // 已越过拖动阈值
 static int  g_dropCell = -1;    // 拖动悬停的目标格（视图序号）
 static BOOL g_dropIn;           // 目标在格子区内（区外释放=取消）
+static int  g_dragToGrp = -1;   // 内部格子拖动的落组目标（悬停侧栏分组行；-1=不在分组上）
 static BOOL g_extDrag;          // 外部 OLE 拖放悬停中：落点高亮与内部排序同源同款，
                                 // 与内部拖动互斥（OLE 拖动时光标捕获在拖放源）
 static BOOL g_oleOk;            // 当前 OLE 拖放的数据有可收格式（DragEnter 定，整场有效）
@@ -3205,6 +3206,9 @@ static void PaintSidebar(HDC dc, const RECT *clip)
         // 外部拖放悬停的落组高亮：与重排落点同一视觉语言（accent 内框）
         if (g_extDrag && i == g_oleGrp)
             FrameInset(dc, r, S_(2), g_brAccent);
+        // 内部格子拖动的落组高亮：同一视觉语言
+        if (g_dragging && i == g_dragToGrp)
+            FrameInset(dc, r, S_(2), g_brAccent);
     }
 
     // 分组超出可视高度时，右侧画一个细滚动条，让“可以滚”看得见
@@ -4906,6 +4910,14 @@ static void OnMouseMove(HWND h, LPARAM l)
                 g_dropCell = nc;
                 g_dropIn = nin;
             }
+            // 拖到侧栏分组行 = 落组目标（与外部拖放落组同款语义）：行上高亮，
+            // 抬起把条目移入该组。进侧栏时上面 SlotAt 已把格子落点清掉
+            int gt = (p.x < g_sideW && p.y >= g_titleH) ? GroupAt(p) : -1;
+            if (gt != g_dragToGrp) {
+                InvalidateGroup(g_dragToGrp);
+                InvalidateGroup(gt);
+                g_dragToGrp = gt;
+            }
         }
     }
     if (g_pressGroup >= 0) {                 // 侧栏分组重排进行中
@@ -5001,6 +5013,7 @@ static void OnLButtonDown(HWND h, LPARAM l)
             g_dragging = FALSE;
             g_dropCell = -1;
             g_dropIn = FALSE;
+            g_dragToGrp = -1;
             SetCapture(h);
             return;
         }
@@ -5029,10 +5042,24 @@ static BOOL OnLButtonUp(void)
     if (g_pressCell < 0) return FALSE;
     int from = g_pressCell, to = g_dropCell;
     BOOL inGrid = g_dropIn, wasDrag = g_dragging;
-    g_pressCell = -1; g_dragging = FALSE; g_dropCell = -1; g_dropIn = FALSE;
+    int toGrp = g_dragToGrp;
+    g_pressCell = -1; g_dragging = FALSE; g_dropCell = -1; g_dropIn = FALSE; g_dragToGrp = -1;
     ReleaseCapture();
     if (!wasDrag) {
         LaunchView(from);
+    } else if (toGrp >= 0) {               // 拖到侧栏分组行抬起：条目换组（外部落组同款语义）
+        int fi = ItemAtView(from);
+        if (fi >= 0 && toGrp != g_items[fi].group) {
+            UndoPush();
+            g_items[fi].group = toGrp;
+            SelectGroup(toGrp);            // 视图跟过去：拖到哪组看哪组（内部含全套收尾）
+            for (int v = 0; v < ViewCount(); v++)   // 条目新位置滚进可视区，落在哪看得见
+                if (ItemAtView(v) == fi) { ScrollCellIntoView(v); break; }
+            SaveConfig();
+        } else {
+            InvalidateCell(from);          // 原组落回：只擦源格与目标行高亮
+            InvalidateGroup(toGrp);
+        }
     } else if (inGrid) {
         int n = ViewCount();
         if (to < 0) to = n - 1;            // 落点解析不出格位（拖到网格下方空白）：排到末尾
@@ -5076,6 +5103,10 @@ static void OnCaptureLost(void)
         g_pressGroup = -1; g_dragGroup = FALSE; g_dropGroup = -1;
         InvalidateGroup(a);                   // 先清状态再失效：重绘时已无高亮
         if (b >= 0 && b != a) InvalidateGroup(b);
+    }
+    if (g_dragToGrp >= 0) {
+        InvalidateGroup(g_dragToGrp);         // 捕获被夺：落组高亮一并擦掉
+        g_dragToGrp = -1;
     }
 }
 
@@ -5280,7 +5311,7 @@ static void DropFinish(HWND h, const DropCtx *c)
     ViewDirty();                           // 替换可能改了条目分组
     // 落点分组必须对用户可见：拖到别的分组行上落下时，视图跟过去——
     // 否则用户看到的就是“拖了没反应”。落到当前组时 SelectGroup 内部早退
-    if (c->g > 0 && c->g != g_curGroup) SelectGroup(c->g);
+    if (c->g >= 0 && c->g != g_curGroup) SelectGroup(c->g);
     SaveConfig();
     ClampScroll();
     RefreshCard();                         // 视图/名称可能变了，卡片同步
