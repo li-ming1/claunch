@@ -60,7 +60,7 @@ jobs:
           body: |
             Windows x64 build. See the README for build flags and usage.
 
-            - `claunch.exe` — the launcher binary (~70 KB, no CRT dependency)
+            - `claunch.exe` — the launcher binary (~90 KB, no CRT dependency)
 
             Verify: `dumpbin /dependents claunch.exe` must list only system DLLs
             (kernel32, user32, shell32, gdi32, imm32, advapi32, ole32).

@@ -4,7 +4,7 @@
 
 A single-file, zero third-party-dependency, zero C-runtime Windows desktop grid launcher (x64 / Windows 10, 11).
 
-One 4,889-line `claunch.c` plus a 115-line assembly stub compiles to roughly 70 KB,
+One ~6,100-line `claunch.c` plus an assembly stub compiles to roughly 90 KB,
 with only 7 system DLLs in the import table. It does one thing — a desktop grid launcher —
 and adds no runtime dependency beyond that.
 
@@ -15,18 +15,19 @@ and adds no runtime dependency beyond that.
   and the edge is resizable.
 - **Independent groups**: a default "Frequent" group, add/remove/rename as needed; drag rows to
   reorder, which also sets the mouse-wheel switching order; each group remembers its own scroll
-  position.
+  position; drag a cell onto a group row to move it there; the wheel scrolls the grid first and
+  switches groups at the ends.
 - **Drop and go**: exe / .lnk / folders, plus shell virtual items such as Recycle Bin and
   This PC (OLE drag-and-drop). Virtual item icons are stateful (Recycle Bin full/empty, synced
   with the desktop on wake). Single click to launch with result feedback in the title bar;
   stale items are pruned automatically at startup.
-- **Four wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable from the tray
-  menu; if taken, the original key is kept), double-click on empty desktop, or holding the left
+- **Four wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable in Settings;
+  if taken, the original key is kept), double-click on empty desktop, or holding the left
   mouse button and dragging the cursor into the panel.
 - **Full keyboard support**: arrow keys to move the hover, Enter/number keys to launch, Del to
   clear a cell, Home/End/PageUp/PageDown to page, Ctrl+wheel zoom (40–160, remembered), and
   type-to-search across groups (prefix > word-start > substring > pinyin initials, `jsb` → Notepad),
-  Ctrl+C/V to copy/paste the hovered cell.
+  Ctrl+C/V to copy/paste the hovered cell, Ctrl+Z to undo a delete/clear/group-removal/overwrite.
 - **Silent start**: goes straight to the tray; stale-item cleanup is deferred to the first wake;
   run-at-startup writes to HKCU Run.
 
@@ -39,7 +40,7 @@ This is what the project actually optimizes for. All figures are measured:
 | Tray (silent) | 23 | 0.37 MB | 1.75 MB |
 | Panel visible | 31–33 | ~11 MB | 2.5 MB |
 
-Image size: 71,680 bytes; `dumpbin /dependents` shows no CRT DLL.
+Image size: ~90 KB; `dumpbin /dependents` shows no CRT DLL.
 
 > Note: `Total WS` includes shared image pages (the shared pages of system DLLs pulled in on
 > wake); Task Manager's "Memory" column shows the **private working set**, which excludes them.
@@ -97,8 +98,8 @@ should list only the 7 system DLLs.
 1. Double-click `claunch.exe`; it goes silently to the tray.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
 3. Drag exes / shortcuts / folders / Recycle Bin into cells.
-4. Click to launch; `Del` clears a cell; right-click the tray icon for the menu
-   (show panel / change hotkey / run at startup / exit).
+4. Click to launch; `Del` clears a cell, `Ctrl+Z` undoes it; right-click the tray icon for the
+   menu (show panel / settings / exit).
 
 ## Configuration
 
@@ -110,11 +111,14 @@ the config). Keys:
 |---|---|
 | `Rect=x y w h` | Window rectangle (physical pixels; restored on DPI change) |
 | `Pinned=0/1` | Always on top (stays visible, no auto-hide) |
+| `Dock=0..3` | Edge-dock mode: 0 off / 1 top / 2 left / 3 right |
+| `DockPos=<n>` | Offset along the docked edge (px from the work-area origin, -1 = centered; remembered when you drag the panel) |
 | `Hotkey=<mods> <vk>` | Wake hotkey; mod bits: 1=Alt 2=Ctrl 4=Shift, addable; vk is a virtual-key code |
 | `Group=<n>` | Group shown on open (0-based index) |
 | `Cell=<40..160>` | Base cell size (the value remembered by Ctrl+wheel) |
 | `[Groups] G0…` | Group names; indices must be contiguous from 0 |
 | `[Items] I0…` | Items, five fields: `name\|path\|group\|args\|tooltip` (last three optional) |
+| `[Theme]` section | Appearance: `Preset=dark/light/custom`, `Alpha=30..100` (opacity), `GridLines=0/1` (cell lines), plus 16 color keys `Bg`/`Side`/`Cell`/`CellHi`/`Line`/`Accent`/`Accel`/`Text`/`Dim`/`Panel`/`Shadow`/`SideSel`/`Bad`/`Close`/`ClosePr`/`BtnPr` (`RRGGBB`, overriding the preset's same-named fields) |
 
 ## License
 
