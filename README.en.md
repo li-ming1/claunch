@@ -20,7 +20,7 @@ and adds no runtime dependency beyond that.
 - **Drop and go**: exe / .lnk / folders, plus shell virtual items such as Recycle Bin and
   This PC (OLE drag-and-drop). Virtual item icons are stateful (Recycle Bin full/empty, synced
   with the desktop on wake). Single click to launch with result feedback in the title bar;
-  stale items are pruned automatically at startup.
+  right-click a cell for run-as-admin / open-file-location / properties; stale items are pruned automatically at startup.
 - **Four wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable in Settings;
   if taken, the original key is kept), double-click on empty desktop, or holding the left
   mouse button and dragging the cursor into the panel.
@@ -29,7 +29,8 @@ and adds no runtime dependency beyond that.
   type-to-search across groups (prefix > word-start > substring > pinyin initials, `jsb` → Notepad),
   Ctrl+C/V to copy/paste the hovered cell, Ctrl+Z to undo a delete/clear/group-removal/overwrite.
 - **Silent start**: goes straight to the tray; stale-item cleanup is deferred to the first wake;
-  run-at-startup writes to HKCU Run.
+  run-at-startup writes to HKCU Run. Launching a second instance (arguments ignored) simply
+  wakes the panel and exits — usable as a wake shortcut for the taskbar or scripts.
 
 ## Memory and footprint
 
@@ -95,7 +96,8 @@ should list only the 7 system DLLs.
 
 ## Usage
 
-1. Double-click `claunch.exe`; it goes silently to the tray.
+1. Double-click `claunch.exe`; it goes silently to the tray. Launching it again while it runs
+   simply wakes the panel.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
 3. Drag exes / shortcuts / folders / Recycle Bin into cells.
 4. Click to launch; `Del` clears a cell, `Ctrl+Z` undoes it; right-click the tray icon for the
