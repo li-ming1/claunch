@@ -315,6 +315,9 @@ static int  g_gapR = 0;    // 列宽整除余数（0..列数-1）：摊进前 g_
 static int  g_cellBase = 56;   // 格子目标宽基准：Ctrl+滚轮调节，配置持久化（UpdateCell 据此算列数）
 static BOOL g_pinned = FALSE;    // 置顶：常驻不自动隐藏 + HWND_TOPMOST（原“定住”与“置顶”合并）
 static int  g_dock = DOCK_OFF;   // 贴边唤出档位：钩子线程跨线程只读（同 g_dlgOpen 的对齐整型读）
+static int  g_dockPos = -1;      // 沿停靠边的偏移（工作区起点起算 px，-1=居中）：拖动落定记忆，
+                                 // 三档共用一个值（ponytail: 分边记忆的升级路径是 int[3] 按 g_dock-1 索引）
+static BOOL g_dockDrag;          // 本次拖动确实动了窗（WM_MOVING/WM_SIZING 报过）：区分落定与纯点击
 static BOOL g_needPrune;         // 静默启动把失效清理延到首次唤醒：托盘就绪不该等磁盘
 static BOOL g_firstRun;          // 无配置文件：首跑给一条引导气球（可发现性）
 // 唤醒快捷键（用户可配置，默认 Ctrl+Alt+K；配置行 Hotkey=<mods> <vk>）。
@@ -2136,6 +2139,7 @@ static void LoadConfig(void)
         if (!wcmp_(section, L"Main")) {
             if (!wcmp_(key, L"Pinned"))  g_pinned = wToI(val) ? TRUE : FALSE;
             else if (!wcmp_(key, L"Dock"))   { int v = wToI(val); g_dock = (v >= DOCK_TOP && v <= DOCK_RIGHT) ? v : DOCK_OFF; }
+            else if (!wcmp_(key, L"DockPos")){ int v = wToI(val); g_dockPos = v >= 0 ? v : -1; }
             else if (!wcmp_(key, L"Hotkey")) {           // Hotkey=<mods> <vk>
                 unsigned mm = 0, vv = 0;
                 if (wScanU2(val, &mm, &vv) == 2 &&
@@ -2232,6 +2236,7 @@ static void SaveConfig(void)
             r.right - r.left, r.bottom - r.top);
     FmtLine(L"Pinned=%d\r\n", g_pinned ? 1 : 0);
     FmtLine(L"Dock=%d\r\n", g_dock);
+    FmtLine(L"DockPos=%d\r\n", g_dockPos);
     FmtLine(L"Hotkey=%u %u\r\n", g_hotMods, g_hotVk);
     FmtLine(L"Group=%d\r\n", g_curGroup);
     FmtLine(L"Cell=%d\r\n", g_cellBase);
@@ -2486,9 +2491,9 @@ static void ShowLauncher(void)
     SetTimer(g_hwnd, TIMER_HIDE, 120, NULL);   // 隐藏期间定时器是停的，这里才重启
 }
 
-// 贴边停靠弹出（issue #1）：面板在触发沿口所在屏滑出，停靠边居中、不跟光标、
-// 不抢前台（SW_SHOWNA：鼠标唤出，点下哪格哪格自然激活）。隐藏与自动隐藏仍走
-// TIMER_HIDE 心跳，收尾与热键呼出共用同一套
+// 贴边停靠弹出（issue #1）：面板在触发沿口所在屏滑出，沿边落位在用户拖定的地方
+// （g_dockPos，-1=未拖过则居中）、不跟光标、不抢前台（SW_SHOWNA：鼠标唤出，点下
+// 哪格哪格自然激活）。隐藏与自动隐藏仍走 TIMER_HIDE 心跳，收尾与热键呼出共用同一套
 static void ShowDocked(POINT pt)
 {
     WakePrune();
@@ -2501,15 +2506,19 @@ static void ShowDocked(POINT pt)
     GetWindowRect(g_hwnd, &wr);
     int w = wr.right - wr.left, h = wr.bottom - wr.top;
     RECT wa = mi.rcWork;
+    int off = g_dockPos;                       // 跨屏共用一个偏移：小屏上越界由收底钳回
     if (g_dock == DOCK_TOP) {
-        wr.left = wa.left + (wa.right - wa.left - w) / 2;
+        wr.left = off >= 0 ? wa.left + off
+                           : wa.left + (wa.right - wa.left - w) / 2;
         wr.top  = wa.top;
     } else if (g_dock == DOCK_LEFT) {
         wr.left = wa.left;
-        wr.top  = wa.top + (wa.bottom - wa.top - h) / 2;
+        wr.top  = off >= 0 ? wa.top + off
+                           : wa.top + (wa.bottom - wa.top - h) / 2;
     } else {                                   // DOCK_RIGHT
         wr.left = wa.right - w;
-        wr.top  = wa.top + (wa.bottom - wa.top - h) / 2;
+        wr.top  = off >= 0 ? wa.top + off
+                           : wa.top + (wa.bottom - wa.top - h) / 2;
     }
     wr.right = wr.left + w;
     wr.bottom = wr.top + h;
@@ -2610,6 +2619,31 @@ static void MoveToPoint(POINT pt)
     wr.bottom = wr.top + h;
     FitRectToWorkArea(&wr, &mi.rcWork);
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// 拖动落定（WM_EXITSIZEMOVE，确有移动才来，见 g_dockDrag）：贴边模式下面板吸附到
+// 停靠边——垂直于边的一侧贴齐，沿边位置取用户松手处并记忆（DockPos=），触边弹出
+// 据此落位。纯点击不开拖动循环里的移动：热键呼出的临时位置不会被误吸走
+static void SettleDocked(void)
+{
+    if (!g_dock || !g_dockDrag || !IsWindowVisible(g_hwnd)) return;
+    RECT wr;
+    GetWindowRect(g_hwnd, &wr);
+    MONITORINFO mi;
+    ZeroMemory(&mi, sizeof mi);
+    mi.cbSize = sizeof mi;
+    POINT c = { (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
+    if (!GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT wa = mi.rcWork;
+    int w = wr.right - wr.left;
+    if (g_dock == DOCK_TOP)         wr.top  = wa.top;
+    else if (g_dock == DOCK_LEFT)   wr.left = wa.left;
+    else                            wr.left = wa.right - w;
+    FitRectToWorkArea(&wr, &wa);               // 兜底：松手点太偏/面板超大时收进工作区
+    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    int pos = g_dock == DOCK_TOP ? wr.left - wa.left : wr.top - wa.top;
+    if (pos != g_dockPos) { g_dockPos = pos; SaveConfig(); }
 }
 
 // ---------------------------------------------------------------- 资源
@@ -5821,6 +5855,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                                mm->ptMinTrackSize.y = S_(200);          return 0; }
     case WM_NCHITTEST:       { LRESULT ht = OnNcHitTest(h, l);
                                if (ht) return ht; }                    break;
+    // 贴边停靠：拖动全程跟手不约束（用户想放哪放哪），松手才吸附停靠边并记忆位置
+    case WM_ENTERSIZEMOVE:     g_dockDrag = FALSE;                       return 0;
+    case WM_MOVING:
+    case WM_SIZING:            g_dockDrag = TRUE;                        break;
+    case WM_EXITSIZEMOVE:      SettleDocked();                           return 0;
     case WM_DPICHANGED:        OnDpiChanged(h, w, l);                    return 0;
     case WM_PAINT:             OnPaint(h);                               return 0;
     case WM_ERASEBKGND:                                                  return 1;
