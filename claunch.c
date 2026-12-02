@@ -159,7 +159,6 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_THEME_DARK      1120    // 外观预设/自定义（托盘菜单与 WM_COMMAND 共用）
 #define IDM_THEME_LIGHT     1121
 #define IDM_THEME_CUSTOM    1122
-#define IDM_SETTINGS        1104    // 托盘「设置...」：打开设置页
 
 // 设置页控件 ID（只在本文件的设置对话框里用）
 #define IDS_THEME_DARK      3001
@@ -1824,7 +1823,9 @@ static BOOL Launch(int idx, BOOL asAdmin)
     if (!asAdmin) {
         if (HasExt(path, L".lnk")) {
             LnkInfo lnk;
-            if (ParseLnk(it->path, &lnk) && lnk.target[0]) {
+            // 必须用绝对化后的 path：it->path 可能是相对存储，CreateFileW 按
+            // 进程 CWD 解析（自启时在 System32），相对 .lnk 会静默解析失败
+            if (ParseLnk(path, &lnk) && lnk.target[0]) {
                 // .lnk 的工作目录常含环境变量（如 Git CMD 的 %HOMEDRIVE%%HOMEPATH%），
                 // CreateProcess 不展开 lpCurrentDirectory：不先展开直启必败，
                 // 白白退到 shell 兜底路径
@@ -2178,6 +2179,7 @@ static void SaveConfig(void)
     // 保留 dirty 让下个心跳重试
     if (bad || !MoveFileExW(tmp, g_ini, MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(tmp);
+        g_cfgDirty = TRUE;   // 落盘失败：置脏让心跳重试，别把这次改动静默丢掉
         return;
     }
     g_cfgDirty = FALSE;   // 磁盘已与内存一致
@@ -4279,6 +4281,9 @@ static void ShowCellMenu(int vi)
             { L"工具提示(T):", it->tip,  96,       0 },
         };
         if (RunDialog(g_hwnd, L"格子属性", f, 4)) {
+            MakeRelative(it->path);         // 同目录目标收敛成相对存储（与 ItemSetText 同一规则）
+            if (!it->name[0])               // 名字被清空：回落按路径取名
+                NameFromPath(it->path, it->name, 48);
             if (wcmp_(oldPath, it->path))   // 目标变了：丢掉旧图标，绘制时按新目标重载
                 DropIcon(ii);
             SyncAndSave();
@@ -4759,7 +4764,15 @@ static void OnMouseMove(HWND h, LPARAM l)
             // 拖动排序按视图序号操作：过滤中的视图是子集，序号含义不同，
             // 先清过滤回全量再拖，落点高亮才和用户看到的一致
             if (PastDragThreshold(p, g_pressPt)) {
+                int ii = ItemAtView(g_pressCell);   // 过滤视图里按下的条目
                 ClearFilter();
+                // 过滤清掉后视图从子集变全量，视图序号整体位移：把按下格
+                // 重锚到同一条目在新视图里的序号，否则源格还是过滤子集的
+                // 序号，抬起时换/挪的就是别的条目
+                if (ii >= 0) {
+                    for (int v = 0; v < ViewCount(); v++)
+                        if (ItemAtView(v) == ii) { g_pressCell = v; break; }
+                }
                 g_dragging = TRUE;
                 g_dropCell = g_pressCell;
                 g_dropIn = TRUE;
