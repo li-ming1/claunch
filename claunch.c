@@ -1177,8 +1177,8 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
         DWORD lhs  = *(const DWORD *)(linfo + 4);
         DWORD lfl  = *(const DWORD *)(linfo + 8);
         if (lfl & 0x01) {                                   // VolumeIDAndLocalBasePath
-            DWORD offu = (lhs >= 0x24) ? *(const DWORD *)(linfo + 0x1C)
-                                       : 0;                 // LocalBasePathOffsetUnicode
+            DWORD offu = (lhs >= 0x24 && lisz >= 0x20) ? *(const DWORD *)(linfo + 0x1C)
+                                       : 0;                 // LocalBasePathOffsetUnicode（lhs 是自称头长，越界判据看 lisz）
             if (offu && offu + 2 <= lisz) {
                 const WCHAR *s  = (const WCHAR *)(linfo + offu);
                 const WCHAR *se = (const WCHAR *)(linfo + lisz);
@@ -1200,7 +1200,7 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
         // CommonPathSuffix：本地路径的后半段（路径被拆开存时 LocalBasePath 只是
         // 前缀，完整目标 = LocalBasePath + CommonPathSuffix——漏掉它目标被截断）
         DWORD sfxoff = *(const DWORD *)(linfo + 0x18);
-        if (lhs >= 0x28) {
+        if (lhs >= 0x28 && lisz >= 0x24) {   // 同上：读 0x20..0x23，得块里真有这 4 字节
             DWORD soffu = *(const DWORD *)(linfo + 0x20);
             if (soffu && soffu + 2 <= lisz) {
                 const WCHAR *s = (const WCHAR *)(linfo + soffu);
@@ -1234,7 +1234,8 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
 
 static BOOL ParseLnk(const WCHAR *path, LnkInfo *li)
 {
-    BYTE buf[8192];   // ponytail: 超过 8KB 的 .lnk 视为异常，走 ShellExecute 兜底
+    BYTE buf[8192];   // 只读前 8KB：结构溢出 8KB 才当异常走 ShellExecute 兜底，
+                      // 带 ExtraData 大尾巴的 .lnk 仍正常解析（尾巴本来就与启动无关）
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return FALSE;
@@ -5446,13 +5447,15 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
     int applied = 0;
     CIDA *cid = (CIDA *)GlobalLock(med.hGlobal);
     SIZE_T gsz = cid ? GlobalSize(med.hGlobal) : 0;
-    // 尺寸防御：cidl 不越上限，每个 PIDL 偏移至少要容得下 2 字节终结符
+    // 尺寸防御：cidl 不越上限，aoffset[0..cidl] 全体在分配内（否则 k 递增时
+    // 读 aoffset[k] 本身就越界），偏移比较升 64 位防 UINT 回绕
     if (cid && gsz >= sizeof(CIDA) && cid->cidl <= MAX_ITEMS &&
-        cid->aoffset[0] + 2 <= gsz) {
+        (SIZE_T)cid->aoffset[0] + 2 <= gsz &&
+        gsz >= sizeof(CIDA) + 4 * (SIZE_T)cid->cidl) {
         DropCtx c;
         DropBegin(&c, p, (int)cid->cidl);
         for (UINT k = 1; k <= cid->cidl; k++) {
-            if (cid->aoffset[k] + 2 > gsz) break;                    // 越界防御
+            if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;           // 越界防御
             LPITEMIDLIST full = PidlJoin(
                 (LPCITEMIDLIST)((const BYTE *)cid + cid->aoffset[0]),
                 (LPCITEMIDLIST)((const BYTE *)cid + cid->aoffset[k]));
