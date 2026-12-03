@@ -2925,7 +2925,7 @@ static void ClearFilter(void)
 static void DrawCard(HDC dc)
 {
     RECT r = g_cardRect;
-    int rad = S_(8);
+    int rad = S_(12);                      // 与格子圆角同一档，卡片/格子不出现两种弧度
     int sh  = S_(3);                       // 假阴影偏移：面板内缩于卡矩形，阴影落在右下，
     RECT panel  = { r.left, r.top, r.right - sh, r.bottom - sh };   // 全程不越 g_cardRect——
     RECT shadow = { r.left + sh, r.top + sh, r.right, r.bottom };   // 失效区/锚定几何都不用改
@@ -3217,7 +3217,7 @@ static void PaintSidebar(HDC dc, const RECT *clip)
         if (sel || hov) {
             HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
             HBRUSH ob = (HBRUSH)SelectObject(dc, sel ? g_brSideSel : g_brCell);
-            RoundRect(dc, pill.left, pill.top, pill.right, pill.bottom, S_(6), S_(6));
+            RoundRect(dc, pill.left, pill.top, pill.right, pill.bottom, S_(8), S_(8));
             SelectObject(dc, op); SelectObject(dc, ob);
         }
         // 选中行左侧圆头竖指示条，文字让开它
@@ -3302,7 +3302,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     const int n      = ViewCount();               // 一次定表：循环里直读 g_viewIdx
     const int limit  = n > g_slots ? n : g_slots;
     const int rad0   = g_cell / 2 - 1;
-    const int rad    = rad0 > S_(8) ? S_(8) : rad0;
+    const int rad    = rad0 > S_(12) ? S_(12) : rad0;   // 圆角上限 8→12：默认格宽下约 17%，看得出的柔和
     // 每格要用的缩放量全部提到循环外：每格 5 次 S_、两次除法
     const int lblIn  = S_(2), lblTop = S_(17), lblBot = S_(3);
     const int iconX  = (g_cell - isz) / 2;        // 图标在格内的相对位置
@@ -3395,7 +3395,7 @@ static void PaintWindow(HDC dc, const RECT *clip)
         clip->right >= g_cw || clip->bottom >= g_ch) {
         HPEN op = (HPEN)SelectObject(dc, g_penLine);
         HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, 0, 0, g_cw, g_ch, S_(10), S_(10));
+        RoundRect(dc, 0, 0, g_cw, g_ch, S_(14), S_(14));   // 外框比内部元素大一档，嵌套才不咬边
         SelectObject(dc, op); SelectObject(dc, ob);
     }
     SelectObject(dc, old);
