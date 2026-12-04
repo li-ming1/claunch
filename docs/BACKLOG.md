@@ -9,9 +9,11 @@
 ```bat
 build.bat                                   :: 体积必须仍 ≤ 100000
 pwsh -File docs\invariants.ps1              :: 架构不变量
-tmp\nametest.exe && tmp\searchtest.exe && tmp\cfgtest.exe && tmp\rdlinetest.exe
-tmp\libtest.exe（从仓库根跑） && tmp\fmtfmt.exe && tmp\cidaasan.exe && tmp\lnkasan.exe
+pwsh -File tests\run.ps1                    :: 行为门禁（8 个纯函数探针，CI 同命令）
 ```
+
+前两件查「形状」，第三件查「行为」。`tests/` 是入库的门禁集（不碰窗口/键鼠，
+换机器能跑）；`tmp/` 是真机 UI 探针的实验台（键鼠驱动、截图差分），两者不要混。
 
 ## 进行中
 
@@ -44,8 +46,13 @@ tmp\libtest.exe（从仓库根跑） && tmp\fmtfmt.exe && tmp\cidaasan.exe && tm
 
 ## 已完成
 
-## 已完成
-
+- [x] **行为门禁入库：`tests/` + `tests/run.ps1`，CI 同名调用**。此前 8 个纯函数
+      探针（`nametest searchtest cfgtest rdlinetest libtest fmtfmt parsefuzz proptest`）
+      只存在本机 `tmp/`（不入库），换机器/换 agent 就拿不到门禁——「Enforceable
+      Architecture」因此只剩 CI 那半截。现在探针入库，`tests/run.ps1` 负责找 MSVC
+      （PATH 上的 cl → 各盘 `Program Files` 下的 vcvars64/vsdevcmd）并逐个编译跑，
+      失败打印探针输出并 `exit 1`；CI 在 invariants 之后调同一条命令。负向测试：
+      故意把 `nametest` 的比较改成恒 0，门禁如期 `FAIL nametest (rc=1)`。
 - [x] **R11 `SyncAndSave()` 协议：8 处调用点逐个核对**。结论：视图侧
       （`ViewDirty`/`ClampScroll`）无遗漏（粘贴、槽位操作、格子属性、撤销、
       分组重排都先置脏再收尾）。但发现真 bug：**托盘提示是派生视图却没进收尾**——
