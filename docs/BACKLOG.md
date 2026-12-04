@@ -9,7 +9,7 @@
 ```bat
 build.bat                                   :: 体积必须仍 ≤ 100000
 pwsh -File docs\invariants.ps1              :: 架构不变量
-pwsh -File tests\run.ps1                    :: 行为门禁（8 个纯函数探针，CI 同命令）
+pwsh -File tests\run.ps1                    :: 行为门禁（纯函数探针集，CI 同命令）
 ```
 
 前两件查「形状」，第三件查「行为」。`tests/` 是入库的门禁集（不碰窗口/键鼠，
@@ -24,9 +24,6 @@ pwsh -File tests\run.ps1                    :: 行为门禁（8 个纯函数探�
 - [ ] R8 设置页四件套：控件创建（`CreateSettingsPage`）/自绘（`DrawSettingsItem`）/
       命令（`HandleSettingsCommand`）/读数（`RefreshSettings`）靠约定同步，加控件
       要改四处；评估用控件表驱动（高风险，先做只读清单）
-- [ ] 托盘提示的自动化验证缺口：`BuildTrayTip` 现在只靠 `tmp/traytip4.exe`
-      （真鼠标悬停 + 快照差分）覆盖，CI 里跑不了。若后续再改提示内容，
-      先加一个 `#include "../claunch.c"` 的纯函数断言探针
 
 ## 已核实并关闭（不形成重构）
 
@@ -46,6 +43,12 @@ pwsh -File tests\run.ps1                    :: 行为门禁（8 个纯函数探�
 
 ## 已完成
 
+- [x] **托盘提示行为门禁：`tests/traytiptest.c`**。R11 把 `BuildTrayTip` 收成纯函数
+      后它仍只靠真鼠标悬停截图覆盖（`tmp/traytip4.exe`），CI 跑不了。新探针直接摆
+      `g_groups/g_curGroup/g_pinned/g_autostart` 四个输入，断言无组名、组名嵌括号、
+      置顶在前自启在后的固定顺序、越界组下标当空、以及 `cch` 很小时的截断安全
+      （cch 内必留 NUL、cch 外哨兵不动）。负向测试：把分隔符改成 ` — 置顶X`，
+      门禁如期 `FAIL traytiptest (rc=1)`。
 - [x] **行为门禁入库：`tests/` + `tests/run.ps1`，CI 同名调用**。此前 8 个纯函数
       探针（`nametest searchtest cfgtest rdlinetest libtest fmtfmt parsefuzz proptest`）
       只存在本机 `tmp/`（不入库），换机器/换 agent 就拿不到门禁——「Enforceable
