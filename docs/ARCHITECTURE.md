@@ -106,6 +106,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | `g_cfgDirty` | 配置 | 置脏后由 `TIMER_HIDE` 心跳统一 `SaveConfig()`；只有「立即生效」的路径直接写 |
 | `g_undo*` | 撤销 | 变更前 `UndoPush()` |
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
+| `g_nid.szTip` | 托盘 | 派生视图，不单独维护：`SyncAndSave()` 收尾时按 `g_curGroup/g_pinned/g_autostart` 重算（`BuildTrayTip`），文本未变不发 `NIM_MODIFY` |
 | 托盘/热键/自启 | 托盘 / 热键 / 自启 | `TrayAdd/Remove`、`ApplyHotkey`、`SetAutostart` |
 
 ### 3.1 全局状态清单（按声明所在的段）

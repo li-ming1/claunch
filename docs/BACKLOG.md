@@ -22,9 +22,9 @@ tmp\libtest.exe（从仓库根跑） && tmp\fmtfmt.exe && tmp\cidaasan.exe && tm
 - [ ] R8 设置页四件套：控件创建（`CreateSettingsPage`）/自绘（`DrawSettingsItem`）/
       命令（`HandleSettingsCommand`）/读数（`RefreshSettings`）靠约定同步，加控件
       要改四处；评估用控件表驱动（高风险，先做只读清单）
-- [ ] R11 `SyncAndSave()` 协议：条目变更后「同步 + 刷新 + 落盘」是否每次都对
-      （漏 `ViewDirty` 会造成过滤视图陈旧）。已并入 `SyncAndSave` 文档契约，
-      逐调用点核对仍未完成
+- [ ] 托盘提示的自动化验证缺口：`BuildTrayTip` 现在只靠 `tmp/traytip4.exe`
+      （真鼠标悬停 + 快照差分）覆盖，CI 里跑不了。若后续再改提示内容，
+      先加一个 `#include "../claunch.c"` 的纯函数断言探针
 
 ## 已核实并关闭（不形成重构）
 
@@ -44,6 +44,16 @@ tmp\libtest.exe（从仓库根跑） && tmp\fmtfmt.exe && tmp\cidaasan.exe && tm
 
 ## 已完成
 
+## 已完成
+
+- [x] **R11 `SyncAndSave()` 协议：8 处调用点逐个核对**。结论：视图侧
+      （`ViewDirty`/`ClampScroll`）无遗漏（粘贴、槽位操作、格子属性、撤销、
+      分组重排都先置脏再收尾）。但发现真 bug：**托盘提示是派生视图却没进收尾**——
+      `MoveGroup`、分组改名/删组/新建都会改 `g_curGroup` 或组名，悬停提示却
+      还写着旧组名。修法：`UpdateTrayTip()` 并入 `SyncAndSave()`（删掉
+      `UndoPop` 里那行显式调用），并在 `UpdateTrayTip` 里文本未变就提前返回，
+      免得每次粘贴都去敲 shell。`ARCHITECTURE.md` 状态所有权表新增
+      `g_nid.szTip` 行说明它是派生视图。体积 96256B 不变。
 - [x] **R3+R6+R7 绘制/悬停/撤销回执归一**（ADR-007）。悬停刷新收敛到
       `RefreshHoverSpots()`；绘制与菜单各自留下单一入口；`UndoCmd()` 收掉
       格子菜单/标题菜单/Ctrl+Z 三处内联的「UndoPop + FlashMsg」序列。

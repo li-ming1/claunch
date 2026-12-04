@@ -477,6 +477,7 @@ static void SyncAndSave(void)
 {
     UpdateHoverText();
     RefreshCard();
+    UpdateTrayTip();        // 提示文本是状态的派生视图（当前分组名等）：收尾时一并重算
     InvalidateRect(g_hwnd, NULL, FALSE);
     SaveConfig();
 }
@@ -1798,7 +1799,6 @@ static BOOL UndoPop(void)
     ClampScroll();
     ClampGrpScroll();
     SyncAndSave();
-    UpdateTrayTip();        // 当前组可能随快照变化：托盘提示同步
     return TRUE;
 }
 
@@ -4442,11 +4442,16 @@ static void BuildTrayTip(WCHAR *out, int cch)
     wcat(out, cch, L" — 单击显示，右键菜单");
 }
 
-// 开关变化后刷新托盘提示（无托盘图标时是空操作；只改 tip，不动图标/回调）
+// 开关变化后刷新托盘提示（无托盘图标时是空操作；只改 tip，不动图标/回调）。
+// 数据变更走 SyncAndSave 已覆盖；这里剩下置顶/自启两条不经过数据收尾的路径。
+// 文本未变就不打扰 shell——重算比 NIM_MODIFY 便宜得多
 static void UpdateTrayTip(void)
 {
     if (!g_trayIcon) return;
-    BuildTrayTip(g_nid.szTip, 64);
+    WCHAR tip[64];
+    BuildTrayTip(tip, 64);
+    if (!wcmp_(tip, g_nid.szTip)) return;
+    wcpy(g_nid.szTip, 64, tip);
     // NIF_SHOWTIP 不能省：NOTIFYICON_VERSION_4 行为下不带它，shell 存下
     // szTip 却不弹悬停提示——鼠标浮动到托盘图标上什么都没有
     g_nid.uFlags = NIF_TIP | NIF_SHOWTIP;
