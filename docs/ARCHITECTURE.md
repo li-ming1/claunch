@@ -135,7 +135,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 
 1. 导入表恰好 7 个系统 DLL。
 2. ini 读键集 == 写键集（含 `kPalKeys` 表驱动的调色板键）。
-3. 禁用 CRT 拼装原语。
+3. 禁用 CRT 拼装原语；自身 exe 路径只经 `SelfPath()`（唯一实现，统一封 NUL——
+   裸调 `GetModuleFileNameW` 超长时不写结尾 0）。
 4. 编译单元集合 == `{claunch.asm, claunch.c}`。
 5. `claunch.exe` ≤ 100000 字节。
 6. 分段表：`claunch.c` 里每个 `// ---- 段名` 都与本文件第 2 节逐条对应——

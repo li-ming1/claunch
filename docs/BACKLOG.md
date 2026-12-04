@@ -73,6 +73,13 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
 
 ## 已完成
 
+- [x] **自身 exe 路径：`SelfPath()` 归一 + 不变量 3b**。四处各写一遍
+      `GetModuleFileNameW`（`IniPath`、`SetAutostart`、`CheckAutostart`、`CrashFilter`），
+      而且只有两处记得它的坑：超长时 API **不写结尾 0**（另两处置信了）。
+      现归一到 `SelfPath(WCHAR out[MAX_PATH])`，查询 + 封口一处做。
+      防回归：不变量 3b 要求 `GetModuleFileNameW` 全库只出现 1 次（实测再手写一处即红）。
+      这是不变量 3「禁用原语」的同一机制：不仅禁清单里的名字，还禁重复实现一个已有符号。
+
 - [x] **撤销快照：宽度派生 + 不变量 11 + `tests/undotest.c`**（ADR-010）。
       真正的问题不在「重复」而在 SSOT：`UndoPush` 的算长、`UndoPush` 的写、
       `UndoPop` 的读三处各自写死 `96 / MAX_PATH*2 / 192*2 / 96*2`（byte 数），

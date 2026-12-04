@@ -1493,6 +1493,13 @@ static void RefreshVirtualIcons(void)
 }
 
 // ---------------------------------------------------------------- 相对路径
+// 自身 exe 的完整路径。API 在超长时不写结尾 0，这里统一封一下——调用方不必各自记得
+static void SelfPath(WCHAR out[MAX_PATH])
+{
+    GetModuleFileNameW(NULL, out, MAX_PATH);
+    out[MAX_PATH - 1] = 0;
+}
+
 // 相对 → 绝对（以 exe 目录为基准）。盘符/UNC/URL/“::”解析名一律原样返回——
 // 相对路径的定义就是“不含冒号且不以 \\ 开头”。返回值可能指向入参也可能指向
 // out：调用方按只读用，不长期持有
@@ -2030,7 +2037,7 @@ static void OpenLocation(const WCHAR *path)
 // ---------------------------------------------------------------- 配置 I/O
 static void IniPath(void)
 {
-    GetModuleFileNameW(NULL, g_ini, MAX_PATH);
+    SelfPath(g_ini);
     WCHAR *p = wrchr_(g_ini, L'\\');
     if (p) {
         p[1] = 0;
@@ -4399,8 +4406,7 @@ static BOOL SetAutostart(BOOL on)
     LONG r;
     if (on) {
         WCHAR path[MAX_PATH], cmd[MAX_PATH + 4];
-        GetModuleFileNameW(NULL, path, MAX_PATH);
-        path[MAX_PATH - 1] = 0;    // 超长路径时 API 不写结尾 0，显式封口
+        SelfPath(path);
         wfmt(cmd, MAX_PATH + 4, L"\"%s\"", path);   // 路径可能含空格：加引号
         r = RegSetValueExW(k, APPNAME, 0, REG_SZ, (const BYTE *)cmd,
                            (DWORD)(wlen_(cmd) + 1) * sizeof(WCHAR));
@@ -4434,8 +4440,7 @@ static void InitAutostart(void)
     WCHAR *q = runPath;                       // 写入时加了引号，比对前剥掉
     if (*q == L'"') { q++; WCHAR *e = wchr_(q, L'"'); if (e) *e = 0; }
     WCHAR self[MAX_PATH];
-    GetModuleFileNameW(NULL, self, MAX_PATH);
-    self[MAX_PATH - 1] = 0;                  // 超长路径时 API 不写结尾 0
+    SelfPath(self);
     if (wcmp_(q, self) != 0) SetAutostart(TRUE);
 }
 
@@ -6326,7 +6331,7 @@ static int HexA(char *d, unsigned long long v, int width)
 static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
 {
     WCHAR path[MAX_PATH];
-    GetModuleFileNameW(NULL, path, MAX_PATH);
+    SelfPath(path);
     WCHAR *slash = wrchr_(path, L'\\');
     if (slash) slash[1] = 0;
     wcat(path, MAX_PATH, L"claunch_crash.txt");

@@ -76,6 +76,14 @@ foreach ($bad in '\bmalloc\s*\(', '\bsprintf\s*\(', '\bswprintf\s*\(', '\bstrcpy
     if ($src -match $bad) { $fail += "forbidden primitive: $bad" }
 }
 
+# 3b 唯一实现：自身 exe 路径只经 SelfPath()。曾经四个调用点各写一遍
+#    GetModuleFileNameW，只有两个记得超长时 API 不写结尾 0 —— 新增一处漏封口，
+#    就是未终止的路径拼进命令行 / 注册表
+$selfCalls = [regex]::Matches($src, '\bGetModuleFileNameW\s*\(').Count
+if ($selfCalls -ne 1) {
+    $fail += "GetModuleFileNameW 应只出现在 SelfPath 里（实 $selfCalls 处）"
+}
+
 # 4 单一大编译单元：拆文件会掉 /GL /LTCG 的跨函数优化，也动摇「单文件」卖点
 $tu = @(Get-ChildItem *.c, *.asm | ForEach-Object Name | Sort-Object)
 if (($tu -join ',') -ne 'claunch.asm,claunch.c') {
