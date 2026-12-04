@@ -111,6 +111,43 @@ foreach ($dup in ($rows | Group-Object | Where-Object Count -gt 1)) {
 $palDrift = Compare-Object ($fields | Sort-Object) ($rows | Sort-Object)
 if ($palDrift) { $fail += "Palette 字段与 kPalKeys 不一致: $($palDrift | Out-String)" }
 
+# 8 全局状态登记：每个文件级 g_* 都必须在 ARCHITECTURE.md 3.1 节登记（含声明段）。
+#   状态没登记 = 没人知道谁写它、改它该去哪改；反向也查，防止表里留下已删的名字
+$decl = @([regex]::Matches($src, '(?m)^static\s[^;{}]*;\s*(?://.*)?$') |
+        Where-Object { $_.Value -notmatch '\)\s*;' } |
+        ForEach-Object { [regex]::Matches($_.Value, '\b(g_[A-Za-z0-9_]+)') } |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$regBlock = [regex]::Match($arch, '(?s)### 3\.1 .*?(?=\r?\n## )').Value
+$reg = @([regex]::Matches($regBlock, '`([^`]+)`') |
+       ForEach-Object { $_.Groups[1].Value -split '\s+' } |
+       Where-Object { $_ -match '^g_[A-Za-z0-9_]+$' } | Sort-Object -Unique)
+if (-not $decl.Count -or -not $reg.Count) { $fail += '不变量 8/9 解析失败：代码或 3.1 节没抽到名字（格式变了？）' }
+$stDrift = Compare-Object -ReferenceObject $decl -DifferenceObject $reg
+if ($stDrift) {
+    $miss  = @($stDrift | Where-Object SideIndicator -eq '<=' | ForEach-Object InputObject)
+    $stale = @($stDrift | Where-Object SideIndicator -eq '=>' | ForEach-Object InputObject)
+    if ($miss.Count)  { $fail += "全局状态未登记（代码有、3.1 节无）: $($miss -join ' ')" }
+    if ($stale.Count) { $fail += "3.1 节登记了代码里不存在的状态: $($stale -join ' ')" }
+}
+
+# 9 §2 契约名存在性：分段表「对外契约」列里写的每个标识符必须在代码里真存在。
+#   契约名是并行开发的路由表，改名不改表 = 下一个人按图索骥扑空
+$missing = @()
+foreach ($l in ($arch -split "`r?`n")) {
+    if ($l -notmatch '^\|\s*\d+\s*\|') { continue }
+    $cells = $l -split '\|'
+    if ($cells.Count -lt 6) { continue }
+    foreach ($m in [regex]::Matches($cells[5], '`([^`]+)`')) {
+        foreach ($t in ($m.Groups[1].Value -split '\s+')) {
+            if ($t -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+            if ($src -notmatch "\b$([regex]::Escape($t))\b") {
+                $missing += "$t （段$($cells[2].Trim())）"
+            }
+        }
+    }
+}
+if ($missing.Count) { $fail += "契约名在代码里找不到: $($missing -join ' ')" }
+
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

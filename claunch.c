@@ -317,6 +317,7 @@ static BOOL g_viewValid = FALSE;
 
 // ---------------------------------------------------------------- 状态
 static HINSTANCE g_inst;
+static HANDLE    g_once;        // 单实例互斥体：进程生命周期持有，OnDestroy 收
 static HWND      g_hwnd;
 static int       g_dpi = 96;
 
@@ -468,10 +469,9 @@ static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再
 static void ToggleAutostart(void);
 static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
-static void TrayBalloon(const WCHAR *text);
 
 // 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
-// 六处数据变更路径（粘贴×2、槽位操作、分组重排、格子/分组改名）共用同一套收尾
+// 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它
 static void SyncAndSave(void)
 {
     UpdateHoverText();
@@ -494,8 +494,6 @@ static void ExitApp(void)
     SaveConfig();
     DestroyWindow(g_hwnd);
 }
-
-static HANDLE g_once;              // 单实例互斥体：进程生命周期持有，OnDestroy 收
 
 
 // ---------------------------------------------------------------- 工具
