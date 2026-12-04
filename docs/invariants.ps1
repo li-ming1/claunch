@@ -183,6 +183,38 @@ if ($mk -lt 0 -or $hm -lt 0 -or $he -lt $hm) {
     }
 }
 
+# 11 撤销快照的读写同构：UndoPush 写进去的字段顺序与宽度，必须与 UndoPop 读回来
+#    的一一对应。两边都是手写字节流，改一边忘了另一边编译器不报——读短了是静默
+#    截断，读长了是堆越界。宽度名字由 sizeof 派生（SZ_*），这里只比两侧用到的
+#    名字序列（含 memcpy 与指针推进），顺序或宽度不一致当场红。
+$up0 = $src.IndexOf('static void UndoPush(void)')
+$up1 = $src.IndexOf('static BOOL UndoPop(void)')
+$up2 = $src.IndexOf('static void UndoCmd(void)')
+if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1) {
+    $fail += '撤销函数找不到（UndoPush / UndoPop / UndoCmd 改名？）'
+} else {
+    $tok = { param($t) @([regex]::Matches($t, '\bSZ_[A-Z_]+\b|\bMAX_PATH\b') |
+                        ForEach-Object { $_.Value }) }
+    $wb = $src.Substring($up0, $up1 - $up0)
+    $rb = $src.Substring($up1, $up2 - $up1)
+    $wi = $wb.IndexOf('memcpy'); $ri = $rb.IndexOf('memcpy')
+    if ($wi -lt 0 -or $ri -lt 0) {
+        $fail += '撤销快照扫描不到 memcpy（结构变了？）'
+    } else {
+        # 只比 memcpy 之后的宽度名序列（前面的算长表达式是同一个列表的另一遍）
+        $w = & $tok $wb.Substring($wi)
+        $r = & $tok $rb.Substring($ri)
+        if (($w -join ' ') -ne ($r -join ' ')) {
+            $fail += "撤销快照读写不同构：写[$($w -join ' ')] 读[$($r -join ' ')]"
+        }
+        # 算长表达式必须把写进快照的每种宽度都算上，否则分配短一截 = 堆越界
+        $sizeLine = [regex]::Match($wb, 'int size = [^;]+;').Value
+        foreach ($n in @($w | Sort-Object -Unique)) {
+            if ($sizeLine -notmatch "\b$n\b") { $fail += "撤销快照算长表达式漏了 $n（分配会短一截）" }
+        }
+    }
+}
+
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

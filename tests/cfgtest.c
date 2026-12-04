@@ -62,9 +62,9 @@ int main(void)
     wcpy(g_ini, MAX_PATH, L"cft\\claunch.ini");
     DeleteFileW(g_ini);
     g_nGroups = 1;
-    wcpy(g_groups[0].name, 96, L"主组");
+    wcpy(g_groups[0].name, 48, L"主组");
     g_nItems = 1;
-    wcpy(g_items[0].name, 96, L"记事本");
+    wcpy(g_items[0].name, 48, L"记事本");
     wcpy(g_items[0].path, MAX_PATH, L"C:\\Windows\\notepad.exe");
     g_items[0].group = 0;
     g_curGroup = 0;

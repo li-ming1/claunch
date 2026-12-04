@@ -8,7 +8,7 @@
 
 ```bat
 build.bat                                   :: 体积红线 ≤ 100000（当前 95744）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–10
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–11
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
 
@@ -72,6 +72,22 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
 - [ ] 是否对外提供「导出/导入配置」？（会引入新的文件契约与校验面）
 
 ## 已完成
+
+- [x] **撤销快照：宽度派生 + 不变量 11 + `tests/undotest.c`**（ADR-010）。
+      真正的问题不在「重复」而在 SSOT：`UndoPush` 的算长、`UndoPush` 的写、
+      `UndoPop` 的读三处各自写死 `96 / MAX_PATH*2 / 192*2 / 96*2`（byte 数），
+      而字宽的真源头是 `Item`/`Group` 的字段声明。谁改一次字段尺寸，三处不报错、
+      静静错位；而且 `UndoSnap.size` 写了从来没人读（死状态）。
+      改法：`SZ_ITEM_NAME/PATH/ARGS/TIP`、`SZ_GROUP_NAME` 全部 `(int)sizeof(...)`
+      派生，三处共用；删掉死字段。
+      防回归分两层：不变量 11 静态比对两侧的宽度名序列（含算长表达式是否覆盖每种
+      宽度——分配短一截就是堆越界）；`tests/undotest.c` 管字段级往返保真（满宽文本、
+      空槽 `has=0` 分支、LIFO 两层、深度上限）。四个负向测试实测：读侧宽度错位→不变量红，
+      算长漏字段→不变量红，读侧写错槽→探针红并报「参数没还原 / 提示没还原」。
+      已知拓不到的一类：单侧宽度写**小**时 UndoPop 的 `ZeroMemory` 会把尾巴补 0，
+      往返仍然正确——真正危险的是写大（堆越界），靠不变量 11 卡。已写进探针头。
+      顺带修 `tests/cfgtest.c` 两处 `wcpy(name, 96, ...)`：`name` 是 `WCHAR[48]`，
+      cch 应为 48。现在是短文本才没出事，而探针是 agent 拄的模板，错模板会被照拄。
 
 - [x] **启动冒烟入库**（`tests/smoke.ps1`）。`AppMain` 是唯一没有探针覆盖的可执行路径，
       而它刚被 `WakeExistingInstance` 合并改过。脚本把 exe 复制到临时目录再跑（配置写在

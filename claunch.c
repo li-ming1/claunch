@@ -1726,9 +1726,18 @@ static void EnsureSlot(int slot)
 // 分配、上限 5 层、满则丢最旧。快照语义是“回到这次破坏之前”：期间夹着的
 // 非破坏性改动（改名/拖拽互换）会被一并还原——快照 undo 的已知取舍
 #define UNDO_MAX 5
-typedef struct { BYTE *data; int size; } UndoSnap;
+typedef struct { BYTE *data; } UndoSnap;
 static UndoSnap g_undo[UNDO_MAX];
 static int g_undoN = 0;
+
+// 快照里每段文本的字节数：字段宽只在 Item/Group 里声明一次，这里全部派生。
+// 三处布局算式（算长 / 写 / 读）共用这些名字，改字段尺寸时不会再有哪一处错位
+//（错位的后果不是报错：读短了就截断，读长了就堆越界）
+#define SZ_ITEM_NAME  ((int)sizeof(((Item *)0)->name))
+#define SZ_ITEM_PATH  ((int)sizeof(((Item *)0)->path))
+#define SZ_ITEM_ARGS  ((int)sizeof(((Item *)0)->args))
+#define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
+#define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
 
 static void UndoPush(void)
 {
@@ -1736,23 +1745,23 @@ static void UndoPush(void)
     for (int i = 0; i < g_nItems; i++) if (g_items[i].path[0]) nb++;
     // 布局：3 个 int（nItems/nGroups/curGroup）+ 组名数组 + 每条目 2 字节头
     //（内容标志+组号），非空条目再带 name/path/args/tip 全部文本
-    int size = 12 + g_nGroups * 96 + g_nItems * 2
-             + nb * (96 + MAX_PATH * 2 + 192 * 2 + 96 * 2);
+    int size = 12 + g_nGroups * SZ_GROUP_NAME + g_nItems * 2
+             + nb * (SZ_ITEM_NAME + SZ_ITEM_PATH + SZ_ITEM_ARGS + SZ_ITEM_TIP);
     BYTE *base = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size);
     if (!base) return;                  // 分配失败：本次操作不进撤销，功能降级不影响主流程
     BYTE *w = base;
     *(int *)w = g_nItems;   w += 4;
     *(int *)w = g_nGroups;  w += 4;
     *(int *)w = g_curGroup; w += 4;
-    for (int i = 0; i < g_nGroups; i++) { memcpy(w, g_groups[i].name, 96); w += 96; }
+    for (int i = 0; i < g_nGroups; i++) { memcpy(w, g_groups[i].name, SZ_GROUP_NAME); w += SZ_GROUP_NAME; }
     for (int i = 0; i < g_nItems; i++) {
         *w++ = g_items[i].path[0] ? 1 : 0;
         *w++ = (BYTE)g_items[i].group;
         if (g_items[i].path[0]) {
-            memcpy(w, g_items[i].name, 96);           w += 96;
-            memcpy(w, g_items[i].path, MAX_PATH * 2); w += MAX_PATH * 2;
-            memcpy(w, g_items[i].args, 192 * 2);      w += 192 * 2;
-            memcpy(w, g_items[i].tip, 96 * 2);        w += 96 * 2;
+            memcpy(w, g_items[i].name, SZ_ITEM_NAME); w += SZ_ITEM_NAME;
+            memcpy(w, g_items[i].path, SZ_ITEM_PATH); w += SZ_ITEM_PATH;
+            memcpy(w, g_items[i].args, SZ_ITEM_ARGS); w += SZ_ITEM_ARGS;
+            memcpy(w, g_items[i].tip, SZ_ITEM_TIP);   w += SZ_ITEM_TIP;
         }
     }
     if (g_undoN == UNDO_MAX) {          // 满：丢最旧
@@ -1761,7 +1770,6 @@ static void UndoPush(void)
         g_undoN--;
     }
     g_undo[g_undoN].data = base;
-    g_undo[g_undoN].size = size;
     g_undoN++;
 }
 
@@ -1781,7 +1789,7 @@ static BOOL UndoPop(void)
         g_nGroups = 0;
         g_curGroup = 0;
     }
-    for (int i = 0; i < g_nGroups; i++) { memcpy(g_groups[i].name, r, 96); r += 96; }
+    for (int i = 0; i < g_nGroups; i++) { memcpy(g_groups[i].name, r, SZ_GROUP_NAME); r += SZ_GROUP_NAME; }
     for (int i = 0; i < g_nItems; i++) {
         BOOL has = *r++ != 0;
         int grp = *r++;
@@ -1789,10 +1797,10 @@ static BOOL UndoPop(void)
         ZeroMemory(it, sizeof *it);
         it->group = grp;
         if (has) {
-            memcpy(it->name, r, 96);           r += 96;
-            memcpy(it->path, r, MAX_PATH * 2); r += MAX_PATH * 2;
-            memcpy(it->args, r, 192 * 2);      r += 192 * 2;
-            memcpy(it->tip, r, 96 * 2);        r += 96 * 2;
+            memcpy(it->name, r, SZ_ITEM_NAME); r += SZ_ITEM_NAME;
+            memcpy(it->path, r, SZ_ITEM_PATH); r += SZ_ITEM_PATH;
+            memcpy(it->args, r, SZ_ITEM_ARGS); r += SZ_ITEM_ARGS;
+            memcpy(it->tip, r, SZ_ITEM_TIP);   r += SZ_ITEM_TIP;
         }
     }
     HeapFree(GetProcessHeap(), 0, s->data);

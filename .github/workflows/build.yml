@@ -45,7 +45,7 @@ jobs:
         shell: pwsh
         run: ./docs/invariants.ps1
 
-      # 行为门禁：8 个 `#include "../claunch.c"` 的纯函数探针（不建窗口、不碰键鼠）。
+      # 行为门禁：`#include "../claunch.c"` 的纯函数探针（不建窗口、不碰键鼠，换机器能跑）。
       # 与 invariants 分工：那边查「形状」（分段表/契约/状态归属），这边查「行为」
       # （名字推导、搜索打分、配置读写、行缓冲、格式化、解析器对抗）。同一条命令
       # 本地也能跑：`pwsh -File tests\run.ps1`。
