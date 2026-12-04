@@ -2512,6 +2512,9 @@ static void ForceForeground(HWND h)
 // 淡入就位（唤醒与首启共用）：透明度从 0 起、淡入定时器启动、移出宽限清零
 static void StartFadeIn(void)
 {
+    // 已完整显示（淡入已走完：g_fadeDir==0 且可见）时再唤一次不该回到全透明重淡一遗——
+    // 托盘左键连点/二次启动都会打到这里，看得见地闪一下
+    if (IsWindowVisible(g_hwnd) && g_fadeDir == 0) return;
     g_outSince = 0;
     g_wakeAt = GetTickCount64();
     // 宽限只保护"唤醒后光标从未进过面板"的误唤醒；唤醒时光标已在面板上就免宽限，
@@ -6187,6 +6190,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SIZING:            g_dockDrag = TRUE;                        break;
     case WM_EXITSIZEMOVE:      SettleDocked();                           return 0;
     case WM_DPICHANGED:        OnDpiChanged(h, w, l);                    return 0;
+    // 拔副屏/改分辨率/任务栏挪位：可见面板就地钳回工作区（唤醒路径也会钳，这里补上可见的那段）
+    case WM_DISPLAYCHANGE:     if (IsWindowVisible(h)) ClampToWorkArea(); return 0;
+    case WM_SETTINGCHANGE:     if (w == SPI_SETWORKAREA && IsWindowVisible(h)) ClampToWorkArea(); return 0;
     case WM_PAINT:             OnPaint(h);                               return 0;
     case WM_ERASEBKGND:                                                  return 1;
     case WM_MOUSEMOVE:         OnMouseMove(h, l);                        return 0;
@@ -6215,7 +6221,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_TIMER:             OnTimer(h, w);                            return 0;
     // 淡出途中面板仍“可见”（IsWindowVisible 为真）：这时热键是唤回不是再隐藏，
     // 按可见与否判断会把这一按吞掉——面板正在消失，用户感知“按了不显示”
-    case WM_HOTKEY:            if (IsWindowVisible(h) && g_fadeDir >= 0) BeginHide(TRUE);
+    case WM_HOTKEY:            if (g_dlgOpen) return 0;               // 模态在开：见 RunModal 的 WM_QUIT 注
+                               if (IsWindowVisible(h) && g_fadeDir >= 0) BeginHide(TRUE);
                                else ShowLauncher();                      return 0;
     // 托盘图标：左键单击显示面板，右键弹菜单
     case WM_TRAY:            { UINT ev = LOWORD(l);   // NOTIFYICON_VERSION_4：事件在 lParam 低字
@@ -6349,7 +6356,10 @@ static int AppMain(HINSTANCE inst)
     g_once = CreateMutexW(NULL, TRUE, L"claunch_single_instance");
     if (g_once && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND exist = FindLauncherWindow();
-        if (exist) PostMessageW(exist, WM_APP_WAKE, 0, 0);   // 已有实例：转唤醒
+        if (exist) {
+            AllowSetForegroundWindow(ASFW_ANY);          // 本进程握有前台权，转给已有实例
+            PostMessageW(exist, WM_APP_WAKE, 0, 0);   // 已有实例：转唤醒
+        }
         CloseHandle(g_once);
         g_once = NULL;
         return 0;
@@ -6357,6 +6367,7 @@ static int AppMain(HINSTANCE inst)
 
     HWND exist = FindLauncherWindow();
     if (exist) {
+        AllowSetForegroundWindow(ASFW_ANY);
         PostMessageW(exist, WM_APP_WAKE, 0, 0);
         return 0;
     }
