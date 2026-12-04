@@ -1,0 +1,118 @@
+# 架构不变量（Enforceable Architecture）
+#
+# 这里每一条都来自一次真实教训。CI 与本机跑同一份脚本：
+#   pwsh -File docs\invariants.ps1                 # 需先 build.bat（要 claunch.exe）
+#   pwsh -File docs\invariants.ps1 -SkipBinary     # 只做源码级检查
+#
+# 判据的唯一事实源在 docs/ARCHITECTURE.md（分段表、扩展手册）。本文件只是把
+# 它变成机器可执行的断言；两边冲突时先改文档再改这里。
+#
+# 新增规范的姿势：先写断言让它红，再改代码让它绿。断言必须能指出「哪个名字、
+# 哪个文件」，否则下一个人只会看到一条无信息量的失败。
+
+param(
+    [string]$Exe = "claunch.exe",
+    [switch]$SkipBinary
+)
+
+$ErrorActionPreference = "Stop"
+$fail = @()
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Set-Location $root
+$src = Get-Content claunch.c -Raw
+
+function Find-Dumpbin {
+    $c = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    $cand = Get-ChildItem "D:/Program Files/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" `
+                          -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cand) { return $cand.FullName }
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vs = & $vswhere -latest -products * -property installationPath
+        $cand = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" `
+                              -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cand) { return $cand.FullName }
+    }
+    return $null
+}
+
+if (-not $SkipBinary) {
+    if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 build.bat" }
+
+    # 1 导入表恰好是这 7 个系统 DLL：多一个就是拖进了新的运行时
+    $want = @('kernel32.dll', 'user32.dll', 'shell32.dll', 'gdi32.dll', 'imm32.dll',
+              'advapi32.dll', 'ole32.dll')
+    $dumpbin = Find-Dumpbin
+    if (-not $dumpbin) { $fail += "import table: 找不到 dumpbin，无法检查（装 MSVC 或传 -SkipBinary）" }
+    else {
+        $got = [regex]::Matches((& $dumpbin /nologo /dependents $Exe | Out-String),
+                                '(?im)^\s+(\w+\.dll)\s*$') |
+               ForEach-Object { $_.Groups[1].Value.ToLower() } | Sort-Object -Unique
+        $diff = Compare-Object $want $got
+        if ($diff) { $fail += "import table drift: $($diff | Out-String)" }
+    }
+
+    # 5 体积预算：整程序小是卖点，慢一点漫涨看不出来，硬卡住
+    $sz = (Get-Item $Exe).Length
+    Write-Host "claunch.exe = $sz bytes"
+    if ($sz -gt 100000) { $fail += "size budget exceeded: $sz > 100000" }
+}
+
+# 2 配置读写必须一一对称（单一只为派生状态：曾经写过一个没人读的 Count）。
+#   调色板键现在由 kPalKeys 一张表同时驱动读写，故先并入表里的键再比对。
+$table = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette,') |
+         ForEach-Object { $_.Groups[1].Value }
+$r = @([regex]::Matches($src, 'wcmp_\(key, L"([A-Za-z0-9_]+)"\)') |
+       ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
+$w = @([regex]::Matches($src, 'FmtLine\(L"([A-Za-z0-9_]+)=') |
+       ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
+$drift = Compare-Object $r $w
+if ($drift) { $fail += "ini key drift (read vs written): $($drift | Out-String)" }
+
+# 3 禁 CRT 拼装原语：项目自带 wcpy/wcat/wfmt 与有界版本，混用会拖回 CRT 或漏 NUL
+foreach ($bad in '\bmalloc\s*\(', '\bsprintf\s*\(', '\bswprintf\s*\(', '\bstrcpy\s*\(',
+                 '\bwcscpy\s*\(', '\bstrcat\s*\(', '\bwcscat\s*\(') {
+    if ($src -match $bad) { $fail += "forbidden primitive: $bad" }
+}
+
+# 4 单一大编译单元：拆文件会掉 /GL /LTCG 的跨函数优化，也动摇「单文件」卖点
+$tu = @(Get-ChildItem *.c, *.asm | ForEach-Object Name | Sort-Object)
+if (($tu -join ',') -ne 'claunch.asm,claunch.c') {
+    $fail += "translation units changed: $($tu -join ',')"
+}
+
+# 6 分段表：代码里的段标记必须与 docs/ARCHITECTURE.md 第 2 节逐条对应。
+#   段名是并行开发的地图：多一个未登记的段，下一个人就多一处「该放哪」的猜测
+$arch = Get-Content docs/ARCHITECTURE.md -Raw
+$wantSec = [regex]::Matches($arch, '(?m)^\| \d+ \| ([^|]+?) \| L\d') |
+           ForEach-Object { $_.Groups[1].Value.Trim() }
+$gotSec  = [regex]::Matches($src, '(?m)^// -{4,} (.+?)\s*$') |
+           ForEach-Object { $_.Groups[1].Value }
+if ($wantSec.Count -ne $gotSec.Count) {
+    $fail += "分段数量: 代码 $($gotSec.Count) 段 / 文档 $($wantSec.Count) 段"
+}
+for ($i = 0; $i -lt [Math]::Min($wantSec.Count, $gotSec.Count); $i++) {
+    if ($wantSec[$i] -ne $gotSec[$i]) {
+        $fail += "第 $($i+1) 段对不上：代码 '$($gotSec[$i])' / 文档 '$($wantSec[$i])'"
+        break
+    }
+}
+
+# 7 调色板 SSOT：Palette 的每个字段必须在 kPalKeys 里恰好出现一次（反之亦然）。
+#   漏一行 = 这个颜色不落盘，重启就回到预设值——肉眼看代码看不出来
+$palBody = [regex]::Match($src, '(?s)typedef struct \{\s*(.*?)\} Palette;').Groups[1].Value
+$fields  = [regex]::Matches($palBody, 'COLORREF (\w+);') | ForEach-Object { $_.Groups[1].Value }
+$rows    = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette, (\w+)\),') |
+           ForEach-Object { $_.Groups[2].Value }
+foreach ($dup in ($rows | Group-Object | Where-Object Count -gt 1)) {
+    $fail += "kPalKeys 重复行: $($dup.Name)"
+}
+$palDrift = Compare-Object ($fields | Sort-Object) ($rows | Sort-Object)
+if ($palDrift) { $fail += "Palette 字段与 kPalKeys 不一致: $($palDrift | Out-String)" }
+
+if ($fail) {
+    $fail | ForEach-Object { Write-Host "FAIL: $_" }
+    throw 'architecture invariants violated'
+}
+Write-Host 'architecture invariants: all hold'
