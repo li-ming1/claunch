@@ -524,12 +524,16 @@ static void wcat(WCHAR *d, int cch, const WCHAR *s)
 
 // 大小写不敏感的整串比较，只折叠 ASCII。替代 _wcsicmp——后者走 locale 表
 //（nlsdata/lcidtoname 一整条链，几十 KB），而这里的用途只有扩展名比对
+// ASCII 大写转小写（只用于比较/匹配）：三个比较器同款，免得三份字符表各自腐烂
+static WCHAR LowW(WCHAR c)
+{
+    return (c >= L'A' && c <= L'Z') ? (WCHAR)(c + 32) : c;
+}
+
 static BOOL SameTextI(const WCHAR *a, const WCHAR *b)
 {
     for (;; a++, b++) {
-        WCHAR ca = *a, cb = *b;
-        if (ca >= L'A' && ca <= L'Z') ca += 32;
-        if (cb >= L'A' && cb <= L'Z') cb += 32;
+        WCHAR ca = LowW(*a), cb = LowW(*b);
         if (ca != cb) return FALSE;
         if (!ca) return TRUE;
     }
@@ -680,10 +684,7 @@ static int FindTextI(const WCHAR *hay, const WCHAR *needle)
     for (const WCHAR *p = hay; *p; p++) {
         const WCHAR *a = p, *b = needle;
         while (*b) {
-            WCHAR ca = *a, cb = *b;
-            if (ca >= L'A' && ca <= L'Z') ca += 32;
-            if (cb >= L'A' && cb <= L'Z') cb += 32;
-            if (ca != cb) break;
+            if (LowW(*a) != LowW(*b)) break;
             a++; b++;
         }
         if (!*b) return (int)(p - hay);
@@ -1516,10 +1517,7 @@ static void MakeRelative(WCHAR *path)
     if (!g_exeDir[0]) return;
     const WCHAR *a = path, *b = g_exeDir;
     while (*b) {                                             // 前缀比较：忽略大小写（FindTextI 同款）
-        WCHAR ca = *a, cb = *b;
-        if (ca >= L'A' && ca <= L'Z') ca += 32;
-        if (cb >= L'A' && cb <= L'Z') cb += 32;
-        if (ca != cb) return;
+        if (LowW(*a) != LowW(*b)) return;
         a++; b++;
     }
     if (!*a) return;                                         // 路径就是 exe 目录本身：不动
@@ -2613,19 +2611,28 @@ static void ShowLauncher(void)
 // 贴边停靠弹出（issue #1）：面板在触发沿口所在屏滑出，沿边落位在用户拖定的地方
 // （g_dockPos，-1=未拖过则居中）、不跟光标、不抢前台（SW_SHOWNA：鼠标唤出，点下
 // 哪格哪格自然激活）。隐藏与自动隐藏仍走 TIMER_HIDE 心跳，收尾与热键呼出共用同一套
+// 点所在显示器的工作区（已去掉任务栏）。flags 用 MONITOR_DEFAULT*；取不到返回 FALSE。
+// MONITORINFO 的填法全文件只在这里写一遍——曾有五处各填一次，改一处就漏掉其余
+static BOOL WorkAreaAt(POINT pt, DWORD flags, RECT *out)
+{
+    MONITORINFO mi;
+    ZeroMemory(&mi, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromPoint(pt, flags), &mi)) return FALSE;
+    *out = mi.rcWork;
+    return TRUE;
+}
+
 static void ShowDocked(POINT pt)
 {
     HotkeyRetry();
     WakePrune();
     InitOleDrop(g_hwnd);
-    MONITORINFO mi;
-    ZeroMemory(&mi, sizeof mi);
-    mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT wa;
+    if (!WorkAreaAt(pt, MONITOR_DEFAULTTONEAREST, &wa)) return;
     RECT wr;
     GetWindowRect(g_hwnd, &wr);
     int w = wr.right - wr.left, h = wr.bottom - wr.top;
-    RECT wa = mi.rcWork;
     int off = g_dockPos;                       // 跨屏共用一个偏移：小屏上越界由收底钳回
     if (g_dock == DOCK_TOP) {
         wr.left = off >= 0 ? wa.left + off
@@ -2646,7 +2653,7 @@ static void ShowDocked(POINT pt)
     }
     wr.right = wr.left + w;
     wr.bottom = wr.top + h;
-    FitRectToWorkArea(&wr, &mi.rcWork);        // 兜底：面板不小于工作区时收进来
+    FitRectToWorkArea(&wr, &wa);               // 兜底：面板不小于工作区时收进来
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
     StartFadeIn();
@@ -2718,22 +2725,18 @@ static void ClampToWorkArea(void)
     // 收进"窗口中心所在显示器"的工作区（多显示器：副屏上的面板不该被
     // 钳回主屏——SPI_GETWORKAREA 只报主屏）。中心点不在任何显示器上
     // （窗口被拖到屏外）时 MONITOR_DEFAULTTONEAREST 取最近的那个
-    MONITORINFO mi;
-    ZeroMemory(&mi, sizeof mi);
-    mi.cbSize = sizeof mi;
     POINT c = { (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
-    if (!GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi)) return;
-    FitRectToWorkArea(&wr, &mi.rcWork);
+    RECT wa;
+    if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
+    FitRectToWorkArea(&wr, &wa);
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top,
                  wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static void MoveToPoint(POINT pt)
 {
-    MONITORINFO mi;
-    ZeroMemory(&mi, sizeof mi);
-    mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+    RECT wa;
+    if (!WorkAreaAt(pt, MONITOR_DEFAULTTOPRIMARY, &wa)) return;
     RECT wr;
     GetWindowRect(g_hwnd, &wr);
     int w = wr.right - wr.left, h = wr.bottom - wr.top;
@@ -2741,7 +2744,7 @@ static void MoveToPoint(POINT pt)
     wr.top  = pt.y - h / 2;
     wr.right = wr.left + w;
     wr.bottom = wr.top + h;
-    FitRectToWorkArea(&wr, &mi.rcWork);
+    FitRectToWorkArea(&wr, &wa);
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
@@ -2754,12 +2757,9 @@ static void SettleDocked(void)
     if (!g_dock || !g_dockDrag || !IsWindowVisible(g_hwnd)) return;
     RECT wr;
     GetWindowRect(g_hwnd, &wr);
-    MONITORINFO mi;
-    ZeroMemory(&mi, sizeof mi);
-    mi.cbSize = sizeof mi;
     POINT c = { (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
-    if (!GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi)) return;
-    RECT wa = mi.rcWork;
+    RECT wa;
+    if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
     int w = wr.right - wr.left, h = wr.bottom - wr.top;
     wr.right  = wr.left + w;                   // 宽度归一：下面只挪 left/top，右边不能跟旧 right 飘
     wr.bottom = wr.top + h;
@@ -4914,11 +4914,8 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
             // 换成跨屏/任务栏高度变化时的一块缓存失效逻辑，亏
             if (g_dock && !s_lbtnDown && !g_dlgOpen && !IsWindowVisible(g_hwnd)) {
                 MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
-                MONITORINFO mi;
-                ZeroMemory(&mi, sizeof mi);
-                mi.cbSize = sizeof mi;
-                if (GetMonitorInfoW(MonitorFromPoint(p->pt, MONITOR_DEFAULTTONEAREST), &mi)) {
-                    RECT wa = mi.rcWork;
+                RECT wa;
+                if (WorkAreaAt(p->pt, MONITOR_DEFAULTTONEAREST, &wa)) {
                     BOOL in = FALSE, out = FALSE;
                     if (g_dock == DOCK_TOP) {
                         in  = p->pt.y <= wa.top + EDGE_TOUCH
@@ -6374,6 +6371,17 @@ static ATOM RegClass(const WCHAR *name, WNDPROC proc)
     return RegisterClassExW(&wc);
 }
 
+// 已有实例接到唤醒：把前台权转给它再发消息（否则它起来也是后台窗口）。
+// 启动路径有两处判定要转唤醒，这里只写一遍
+static BOOL WakeExistingInstance(void)
+{
+    HWND exist = FindLauncherWindow();
+    if (!exist) return FALSE;
+    AllowSetForegroundWindow(ASFW_ANY);          // 本进程握有前台权，转给已有实例
+    PostMessageW(exist, WM_APP_WAKE, 0, 0);      // 已有实例：转唤醒
+    return TRUE;
+}
+
 static int AppMain(HINSTANCE inst)
 {
     g_inst = inst;
@@ -6382,22 +6390,14 @@ static int AppMain(HINSTANCE inst)
     // 的窗会双开）。内核保证原子、进程被杀自动释放；Local\ 每会话一个
     g_once = CreateMutexW(NULL, TRUE, L"claunch_single_instance");
     if (g_once && GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND exist = FindLauncherWindow();
-        if (exist) {
-            AllowSetForegroundWindow(ASFW_ANY);          // 本进程握有前台权，转给已有实例
-            PostMessageW(exist, WM_APP_WAKE, 0, 0);   // 已有实例：转唤醒
-        }
+        WakeExistingInstance();
         CloseHandle(g_once);
         g_once = NULL;
         return 0;
     }
 
-    HWND exist = FindLauncherWindow();
-    if (exist) {
-        AllowSetForegroundWindow(ASFW_ANY);
-        PostMessageW(exist, WM_APP_WAKE, 0, 0);
-        return 0;
-    }
+    // 兜底：手上没被抢的互斥体，但已有窗（无互斥体的旧版本进程）——不能再起一份
+    if (WakeExistingInstance()) return 0;
 
     // 两个导出都取自 user32；取不到模块（不可能发生）则指针留空——
     // 下游全有 NULL 路径（DPI 走默认、图标链跳过 PrivateExtractIconsW）
