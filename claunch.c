@@ -451,7 +451,6 @@ static void SaveConfig(void);
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
-static int  PopupAt(HMENU m);
 static int  Rows(void);
 static int  DefaultGroup(void);
 static int  TargetGroup(void);
@@ -1799,10 +1798,7 @@ static BOOL UndoPop(void)
     ViewDirty();
     ClampScroll();
     ClampGrpScroll();
-    UpdateHoverText();
-    RefreshCard();
-    InvalidateRect(g_hwnd, NULL, FALSE);
-    SaveConfig();
+    SyncAndSave();
     UpdateTrayTip();        // 当前组可能随快照变化：托盘提示同步
     return TRUE;
 }
@@ -3691,9 +3687,10 @@ static WCHAR *SplitHint(WCHAR *s)
     return b + 1;
 }
 
-static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen)
+// 圆角填充+描边：rad<=0 表示全胶囊（半高半径），否则按给定像素半径
+static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen, int rad)
 {
-    int rad = r.bottom - r.top;      // 半高半径 = 全胶囊
+    if (rad <= 0) rad = r.bottom - r.top;      // 半高半径 = 全胶囊
     HPEN op = (HPEN)SelectObject(dc, pen);
     HBRUSH ob = (HBRUSH)SelectObject(dc, bg);
     RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
@@ -3732,7 +3729,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         else
             on = g_dock == id - IDS_DOCK_OFF;
         DrawRoundFill(dc, r, on ? g_brAccent : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
-                      on ? g_penAccent : g_penLine);
+                      on ? g_penAccent : g_penLine, 0);
         DrawCenteredText(dc, r, txt, on ? C_ON_ACCENT : hov ? C_TEXT : C_DIM);
         break;
     }
@@ -3744,7 +3741,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         int top = r.top + (r.bottom - r.top - sh) / 2;
         RECT tr = { r.left, top, r.left + sw, top + sh };
         DrawRoundFill(dc, tr, on ? g_brAccent : hov ? g_brCellHi : g_brLine,
-                      on ? g_penAccent : g_penLine);
+                      on ? g_penAccent : g_penLine, 0);
         int kr = sh / 2 - S_(2);
         int kx = on ? tr.right - sh / 2 : tr.left + sh / 2;
         HBRUSH ob = (HBRUSH)SelectObject(dc, on ? g_brWhite : g_brPinOff);
@@ -3770,12 +3767,12 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         break;
     }
     case DLG_CANCEL:                  // 关闭 = 主按钮，强调色底
-        DrawRoundFill(dc, r, g_brAccent, g_penAccent);
+        DrawRoundFill(dc, r, g_brAccent, g_penAccent, 0);
         DrawCenteredText(dc, r, txt, C_ON_ACCENT);
         break;
     case IDS_HOTKEY: {                // 键名左对齐 + 右侧提示
         DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
-                      hov ? g_penAccent : g_penLine);
+                      hov ? g_penAccent : g_penLine, 0);
         WCHAR *hint = SplitHint(txt);
         RECT lr = r;
         InflateRect(&lr, -S_(12), 0);
@@ -3796,7 +3793,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         BOOL off = (di->itemState & ODS_DISABLED) != 0;   // 数值行碰边界：按钮看起来就该点不动
         // 禁用 = 面板色无边框：比格子色凹一档，且少了描边，两套主题下都读得出“点不动”
         HPEN bp = off ? (HPEN)GetStockObject(NULL_PEN) : (on || hov) ? g_penAccent : g_penLine;
-        DrawRoundFill(dc, r, off ? g_brPanel : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell, bp);
+        DrawRoundFill(dc, r, off ? g_brPanel : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell, bp, 0);
         DrawCenteredText(dc, r, txt, off ? C_DIM : on ? C_ACCEL : C_TEXT);
         break;
     }
@@ -4064,28 +4061,21 @@ static void DlgResetColors(DlgCtx *c)
     if (k < c->n) SetWindowTextW(c->ed[k], L"100");   // 第 8 栏：不透明度归 100
 }
 
-// 自绘按钮：暗色圆角，与主窗同一视觉语言。默认钮（确定）强调色底，
-// 其余格色；按下深一档，焦点 accent 边。文字从控件取（owner-draw 不带文本）
+// 通用对话框（属性/重命名/外观）的自绘按钮：与设置页同一套“圆角底 + 居中文字”，
+// 只有半径不同（对话框按钮是 6px 圆角，不是胶囊）
 static void OnDlgDrawItem(const DRAWITEMSTRUCT *di)
 {
     if (DlgCtxOf(GetParent(di->hwndItem))->settings) { DrawSettingsItem(di); return; }
-    HDC dc = di->hDC;
-    RECT r = di->rcItem;
     BOOL sel   = (di->itemState & ODS_SELECTED) != 0;
     BOOL def   = (di->CtlID == DLG_OK);   // 主按钮恒为确定：ODS_DEFAULT 对纯 owner-draw 不一定置位
     BOOL focus = (di->itemState & ODS_FOCUS) != 0;
-    HPEN   op = (HPEN)SelectObject(dc, focus ? g_penAccent : g_penLine);
-    HBRUSH ob = (HBRUSH)SelectObject(dc, sel ? g_brBtnPress : (def ? g_brAccent : g_brCell));
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, S_(6), S_(6));
-    SelectObject(dc, op); SelectObject(dc, ob);
+    DrawRoundFill(di->hDC, di->rcItem, sel ? g_brBtnPress : (def ? g_brAccent : g_brCell),
+                  focus ? g_penAccent : g_penLine, S_(6));
     WCHAR txt[64];
     GetWindowTextW(di->hwndItem, txt, 64);
-    HFONT old = (HFONT)SelectObject(dc, g_font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, C_TEXT);
-    InflateRect(&r, -S_(4), 0);
-    DrawTextW(dc, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
+    RECT r = di->rcItem;
+    InflateRect(&r, -S_(4), 0);           // 左右留白：文字贴边不好看
+    DrawCenteredText(di->hDC, r, txt, C_TEXT);
 }
 
 static void OnDlgCommand(HWND h, WPARAM w)
@@ -4633,20 +4623,6 @@ static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk)
     return g_capOk;
 }
 
-// 托盘菜单只留入口与退出：开关类设置统一收敛到设置页（标题栏齿轮 /「设置...」）
-static void TrayShowMenu(void)
-{
-    HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW, L"显示主面板");
-    AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
-    int cmd = PopupAt(m);
-    if (cmd == IDM_TRAY_SHOW)     ShowLauncher();
-    else if (cmd == IDM_SETTINGS) ShowSettingsDialog();
-    else if (cmd == IDM_EXIT)     ExitApp();
-}
-
 // ---------------------------------------------------------------- 菜单
 // 四个菜单弹出前的动作完全一样，收拢一处。用 ForceForeground 而非裸
 // SetForegroundWindow——输入队列没挂反时菜单会秒关，像没反应
@@ -4660,6 +4636,20 @@ static int PopupAt(HMENU m)
     g_menuOpen = FALSE;
     DestroyMenu(m);
     return cmd;
+}
+
+// 托盘菜单只留入口与退出：开关类设置统一收敛到设置页（标题栏齿轮 /「设置...」）
+static void TrayShowMenu(void)
+{
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW, L"显示主面板");
+    AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
+    int cmd = PopupAt(m);
+    if (cmd == IDM_TRAY_SHOW)     ShowLauncher();
+    else if (cmd == IDM_SETTINGS) ShowSettingsDialog();
+    else if (cmd == IDM_EXIT)     ExitApp();
 }
 
 // 格子右键菜单：有程序的格子给启动/属性等；空格也给槽位菜单（插入/删除）。
@@ -5300,14 +5290,10 @@ static void OnMouseLeave(void)
     g_tracking = FALSE;
     g_outSince = GetTickCount64();   // 精确移出时刻：下一拍心跳即可触发隐藏
     g_pressBtn = 0;     // 光标离开：按压态作废（按下中移出窗口很常见）
-    int oc = g_hoverCell;
+    int oc = g_hoverCell, og = g_hoverGroup;
     g_hoverCell = g_hoverGroup = -1;
     g_hoverBtn = 0;
-    UpdateHoverText();
-    InvalidateCell(oc);
-    InvalidateSidebar();
-    InvalidateTitle();
-    RefreshCard();                   // 鼠标离开：收起小卡片
+    RefreshHoverSpots(oc, og, UpdateHoverText());   // 收起小卡片、擦旧格/侧栏/标题
 }
 
 static void OnLButtonDown(HWND h, LPARAM l)
@@ -5580,8 +5566,7 @@ static void OnKeyDown(WPARAM w)
         int og = g_hoverGroup;
         BOOL moved = ScrollCellIntoView(nc);
         g_hoverCell = nc; g_hoverGroup = -1; g_hoverBtn = 0;
-        UpdateHoverText();
-        RefreshHoverSpots(c, og, TRUE);
+        RefreshHoverSpots(c, og, UpdateHoverText());
         if (moved) InvalidateRect(g_hwnd, NULL, FALSE);   // 滚动量变了才整窗重绘
         return;
     }
@@ -5596,8 +5581,7 @@ static void OnKeyDown(WPARAM w)
     if (nc < 0 || nc > navMax) return;
     int og = g_hoverGroup;
     g_hoverCell = nc; g_hoverGroup = -1; g_hoverBtn = 0;
-    UpdateHoverText();
-    RefreshHoverSpots(c, og, TRUE);
+    RefreshHoverSpots(c, og, UpdateHoverText());
 }
 
 // 可打印字符 → 搜索过滤（退格删字符，Esc 清空）。主窗 IME 已断开，
