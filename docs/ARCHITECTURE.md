@@ -56,7 +56,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 最小实现：只取 target/iconLoc/args | `LnkInfo ParseLnk ParseLnkBuf` |
 | 11 | 相对路径 | L2 | U 盘便携：绝对 ↔ 相对存储 | `AbsPath MakeRelative` |
 | 12 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw AddItemByPath AddNamedItem SetItemTarget RemoveItemAt MoveGroup` |
-| 13 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoPush UndoPop` |
+| 13 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |
 | 14 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
 | 15 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
 | 16 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存） | `RdLine OutLine FmtLine IniPath` |

@@ -449,6 +449,7 @@ static BOOL ApplyHotkey(HWND h);                  // 注册/更换唤醒快捷�
 static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定义在托盘区）
 static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
+static void FlashMsg(const WCHAR *text);           // 底部一闪回执（UndoCmd 在它定义前用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
@@ -1799,6 +1800,13 @@ static BOOL UndoPop(void)
     SyncAndSave();
     UpdateTrayTip();        // 当前组可能随快照变化：托盘提示同步
     return TRUE;
+}
+
+// 撤销的对外唯一入口：回退快照并给一个可见回执。格子菜单 / 标题菜单 / Ctrl+Z
+// 三处共用——回执文案与“只在真撤了才提示”的语义只在这里
+static void UndoCmd(void)
+{
+    if (UndoPop()) FlashMsg(L"已撤销");
 }
 
 // ---------------------------------------------------------------- 槽位操作
@@ -4687,7 +4695,7 @@ static void ShowCellMenu(int vi)
     case IDM_INS_SLOT: InsertSlotAt(vi); break;
     case IDM_DEL_SLOT: DeleteSlotAt(vi); break;
     case IDM_CLR_SLOT: ClearSlotAt(vi); break;
-    case IDM_UNDO:     if (UndoPop()) FlashMsg(L"已撤销"); break;
+    case IDM_UNDO:     UndoCmd(); break;
     case IDM_PROPS: if (it) {
         WCHAR oldPath[MAX_PATH];
         wcpy(oldPath, MAX_PATH, it->path);
@@ -4747,7 +4755,7 @@ static void ShowTitleMenu(void)
     }
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
     int cmd = PopupAt(m);
-    if (cmd == IDM_UNDO) { if (UndoPop()) FlashMsg(L"已撤销"); }
+    if (cmd == IDM_UNDO) { UndoCmd(); }
     else if (cmd == IDM_EXIT) ExitApp();
 }
 
@@ -5517,7 +5525,7 @@ static void OnKeyDown(WPARAM w)
         return;
     }
     if (w == 'Z' && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {   // Ctrl+Z：撤销上次破坏性操作
-        if (UndoPop()) FlashMsg(L"已撤销");
+        UndoCmd();
         return;
     }
     if (w >= '1' && w <= '9' && !g_filter[0] &&

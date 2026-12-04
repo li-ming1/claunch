@@ -15,26 +15,27 @@ tmp\libtest.exe（从仓库根跑） && tmp\fmtfmt.exe && tmp\cidaasan.exe && tm
 
 ## 进行中
 
-- [ ] R3 自绘按钮归一：`DrawRoundFill` 收半径参数，删 `OnDlgDrawItem` 里的平行实现；
-      `C_ON_ACCENT` 取代散落的 `RGB(255,255,255)`
-- [ ] R6 悬停刷新协议：4+ 处手写「UpdateHoverText + InvalidateCell +
-      InvalidateSidebar + InvalidateTitle + RefreshCard」，应收敛为 `RefreshHoverSpots()`
+（无）
 
 ## 待办（按价值排序，均已核实存在）
 
-- [ ] R6 悬停刷新协议：`OnMouseLeave` / 鼠标抬起 / 拖放落点等 4+ 处手写
-      「UpdateHoverText + InvalidateCell + InvalidateSidebar + InvalidateTitle +
-      RefreshCard」，应收敛为 `RefreshHoverSpots()`（已存在于 claunch.c:2953）
-- [ ] R7 菜单减重：`IDM_UNDO`+`FlashMsg(L"已撤销")` 三处重复、`IDM_EXIT` 两处
 - [ ] R8 设置页四件套：控件创建（`CreateSettingsPage`）/自绘（`DrawSettingsItem`）/
       命令（`HandleSettingsCommand`）/读数（`RefreshSettings`）靠约定同步，加控件
       要改四处；评估用控件表驱动（高风险，先做只读清单）
-- [ ] R9 图标解析链：`IconFor` 的分支（shell 虚拟项/命名空间/关联图标/文件夹/
-      默认键）与 `IconFromDefaultKey` 的兜底是否重叠
-- [ ] R10 仓库卫生：`tmp_build.log` 是误入库的构建日志；README 里的体积/行数
-      声明是否与实际一致
 - [ ] R11 `SyncAndSave()` 协议：条目变更后「同步 + 刷新 + 落盘」是否每次都对
-      （漏 `ViewDirty` 会造成过滤视图陈旧）
+      （漏 `ViewDirty` 会造成过滤视图陈旧）。已并入 `SyncAndSave` 文档契约，
+      逐调用点核对仍未完成
+
+## 已核实并关闭（不形成重构）
+
+- R9 图标解析链：`IconFor` 是决策树（虚拟项/网络/目录/lnk/普通文件），
+  `IconFromDefaultKey` 是供 `AssocIcon`/`FolderIcon` 复用的注册表取图子程序，
+  两者是上下层调用不是平行实现——没有可删的重复逻辑
+- R10 仓库卫生：`tmp_build.log` 已删；README 体积/行数声明待随下次发布核对
+- `g_*` 写侧归属：Ponytail 视角下没有对应缺陷。真实缺口是「谁写它/改它去哪改」，
+  已由 `ARCHITECTURE.md` 3.1 节 + 不变量 8 覆盖；写入方逐条建表只有审计价值，
+  改动成本与漂移风险大于收益
+- `s_*` 段私有的机器校验：需要逐函数解析作用域，成本高且与 3.1 节重叠，不做
 
 ## 待确认（需产品决策，先记录不动）
 
@@ -43,6 +44,15 @@ tmp\libtest.exe（从仓库根跑） && tmp\fmtfmt.exe && tmp\cidaasan.exe && tm
 
 ## 已完成
 
+- [x] **R3+R6+R7 绘制/悬停/撤销回执归一**（ADR-007）。悬停刷新收敛到
+      `RefreshHoverSpots()`；绘制与菜单各自留下单一入口；`UndoCmd()` 收掉
+      格子菜单/标题菜单/Ctrl+Z 三处内联的「UndoPop + FlashMsg」序列。
+      体积 96256B 不变；invariants 1–9 全绿。
+- [x] **状态清单与契约名入机器校验**（本轮）。`ARCHITECTURE.md` 3.1 节列出
+      全部 116 个跨段 `g_*` 及其声明段；不变量 8 双向比对代码与表（未登记 /
+      已删名字都会红），不变量 9 校验 §2 契约列里每个名字真实存在。两条均已
+      用改坏副本实测能报出具体名字。同时收口声明段：`g_once` 移入状态段、
+      删 `TrayBalloon` 重复前置声明、`SyncAndSave` 去掉会腐烂的「六处」计数。
 - [x] **R1+R2 调色板/主题 SSOT**（ADR-002/003）。删掉的平行实现：`PaletteField()`
       的 16 支 if 链、`SaveConfig()` 的 16 行 `FmtLine`、`DlgResetColors()` 的 7 色
       数组、`ShowAppearanceDialog()` 的 8 个 `DlgField`+8 支解析链+9 行派生色赋值、
