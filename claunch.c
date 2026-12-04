@@ -3414,7 +3414,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     RECT hit;
-    for (int row = 0; row * g_cols < limit; row++) {
+    for (int row = 0; row * g_cols < limit && row * g_cols < g_slots; row++) {   // 不画越过 g_slots 的半行：那里没有命中区，看着能点实际是死区
         int y = g_titleH + row * step - g_scroll;
         if (y >= g_ch) break;                       // 整行在可视区下方
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
@@ -4165,6 +4165,12 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
     EnableWindow(owner, FALSE);          // 等价于 DisableWindow（SDK 未声明后者）
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
+        // 模态期间主窗被销毁（托盘「退出」）→ 这条 WM_QUIT 属于进程，转发出去再退。
+        // 不转发则外层循环永远等不到退出消息，留下无窗无托盘的僵尸进程
+        if (msg.message == WM_QUIT) {
+            if (!IsWindow(g_hwnd)) PostQuitMessage((int)msg.wParam);
+            break;
+        }
         if (!tabNav || !IsDialogMessageW(dlg, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -4203,6 +4209,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
 // 非模态：打开期间主面板照常可用（点格子启动/切组/拖放），设置页只是同屏常驻
 static void ShowSettingsDialog(void)
 {
+    if (g_dlgOpen) return;                     // 模态在开：不在模态循环里再开一个设置页
     if (g_set.hwnd && IsWindow(g_set.hwnd)) {   // 已开着：抬到前面即可
         SetForegroundWindow(g_set.hwnd);
         return;
@@ -5098,6 +5105,9 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
     g_dpi = LOWORD(w);
     ScaleMetrics();
     MakeFontsAndBrushes();
+    // 列数/格宽/标题按钮矩形只在 WM_SIZE 里算：跨屏后像素尺寸不变的 DPI 切换
+    // 不会发 WM_SIZE，栅格就会用旧间距排到底、右侧对不齐
+    UpdateCell();
     // 图标尺寸 = S_(格基)×3/7 随 DPI 变：缓存图标不丢就会被拉伸到新尺寸（发虚），
     // 与 ApplyCellBase 同一处理——丢掉，随后那次绘制按新 DPI 重载
     for (int i = 0; i < g_nItems; i++) DropIcon(i);
