@@ -148,6 +148,41 @@ foreach ($l in ($arch -split "`r?`n")) {
 }
 if ($missing.Count) { $fail += "契约名在代码里找不到: $($missing -join ' ')" }
 
+# 10 设置页四条路径同步：自绘控件是在 CreateSettingsPage 里逐个建的，行为在
+#    HandleSettingsCommand 的 switch 里分派。漏一个 case = 点了没反应的死按钮，
+#    而编译器不报。两个方向都查：建了没处理、处理了没建。
+#    动态 id（`IDS_DOCK_OFF + i`）由下面的循环展开成五个 id；DLG_CANCEL 是对话框
+#    自己的「关闭」，走通用命令处理，不算设置项，两边都不计。
+$mk = $src.IndexOf("static void CreateSettingsPage(HWND h)")
+$hm = $src.IndexOf("static void HandleSettingsCommand(HWND h, int id, int code)")
+$he = $src.IndexOf("// ---------------------------------------------------------------- 对话框：消息处理")
+if ($mk -lt 0 -or $hm -lt 0 -or $he -lt $hm) {
+    $fail += "设置页函数找不到（CreateSettingsPage / HandleSettingsCommand 改名？）"
+} else {
+    $mkEnd = $src.IndexOf("static void InvalidateDlgChildren", $mk)
+    if ($mkEnd -lt 0) { $mkEnd = $hm }
+    $built = @([regex]::Matches($src.Substring($mk, $mkEnd - $mk),
+                 'SettingsBtn\([^;\r\n]*?,\s*(IDS_[A-Z0-9_]+)\s*\)') |
+               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    # 五枚贴边胶囊是循环建的（`IDS_DOCK_OFF + i`），正则只能看到基址，手工展开
+    if ($src.Substring($mk, $mkEnd - $mk) -match 'IDS_DOCK_OFF \+ i') {
+        $built += @('IDS_DOCK_OFF', 'IDS_DOCK_TOP', 'IDS_DOCK_LEFT',
+                    'IDS_DOCK_RIGHT', 'IDS_DOCK_BOTTOM')
+        $built = @($built | Sort-Object -Unique)
+    }
+    $done  = @([regex]::Matches($src.Substring($hm, $he - $hm),
+                 'case\s+(IDS_[A-Z0-9_]+)\s*:') |
+               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if (-not $built.Count -or -not $done.Count) {
+        $fail += "设置页扫描不到控件 id（建 $($built.Count) 个 / 处理 $($done.Count) 个）"
+    } else {
+        $noh = @($built | Where-Object { $done -notcontains $_ })
+        $nob = @($done  | Where-Object { $built -notcontains $_ })
+        if ($noh.Count) { $fail += "设置页控件建了但没行为（漏 case）: $($noh -join ' ')" }
+        if ($nob.Count) { $fail += "设置页有 case 但控件不存在（陈旧 id）: $($nob -join ' ')" }
+    }
+}
+
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

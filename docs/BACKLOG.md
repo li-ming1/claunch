@@ -21,9 +21,10 @@ pwsh -File tests\run.ps1                    :: 行为门禁（纯函数探针集
 
 ## 待办（按价值排序，均已核实存在）
 
-- [ ] R8 设置页四件套：控件创建（`CreateSettingsPage`）/自绘（`DrawSettingsItem`）/
-      命令（`HandleSettingsCommand`）/读数（`RefreshSettings`）靠约定同步，加控件
-      要改四处；评估用控件表驱动（高风险，先做只读清单）
+- [ ] R8 设置页四件套：**已评估，结论是不做表驱动**（ADR-008）——七个控件异构，
+      表只会把 `switch` 变「表 + 解释器 + 函数指针」。已落地可执行的那半：不变量 10
+      双向卡「建了没行为 / 行为没控件」，漏 `case` 当场红。剩`DrawSettingsItem`
+      与 `RefreshSettings` 的人工对齐（无非同构关系可推，参见 ADR-008）
 
 ## 已核实并关闭（不形成重构）
 
@@ -43,6 +44,16 @@ pwsh -File tests\run.ps1                    :: 行为门禁（纯函数探针集
 
 ## 已完成
 
+- [x] **R8 评估 + 不变量 10**（ADR-008）。扫描设置页四条路径的 13 个自绘控件：
+      建/画/行为/读数各一套，但七行语义各异（预设重绘、模态取色、系统状态、
+      ±5 钳制、±4 与滚轮同路径、五选一、热键回滚），表驱动不减少总复杂度 →
+      不抽表，改为机器校验：`CreateSettingsPage` 的 `SettingsBtn` id 集 ==
+      `HandleSettingsCommand` 的 `case` 集（双向，`IDS_DOCK_OFF + i` 展开五个，
+      `DLG_CANCEL` 是对话框自己的关闭不算设置项）。负向测试：删一行
+      `case IDS_GRIDLINES:`，立即报「建了但没行为」。
+- [x] **ADR 断链修复**：BACKLOG 引用了 ADR-007，而 `DECISIONS.md` 只有 001–006。
+      补齐 ADR-007（绘制/悬停/撤销归一，从 `ead4e37` 回推）、ADR-008（本轮）、
+      ADR-009（行为门禁入库）。决策记录被引用却不存在 = SSOT 漏洞。
 - [x] **托盘提示行为门禁：`tests/traytiptest.c`**。R11 把 `BuildTrayTip` 收成纯函数
       后它仍只靠真鼠标悬停截图覆盖（`tmp/traytip4.exe`），CI 跑不了。新探针直接摆
       `g_groups/g_curGroup/g_pinned/g_autostart` 四个输入，断言无组名、组名嵌括号、
