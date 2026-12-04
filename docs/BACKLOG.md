@@ -73,6 +73,16 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
 
 ## 已完成
 
+- [x] **注册表 Run 值：信任边界上解析成纯函数 `RegValueToPath()`**（ADR-011）。
+      `QueryAutostart` 原先直接信任 `RegQueryValueExW`：类型不看、长度不看、
+      没带结尾 0 也不看，只看 `pathOut[0]` 非零。Run 键是任何程序都能写的
+      外来输入，于是一个 `REG_DWORD` 或半截 `REG_SZ` 会变成「读到了路径」，
+      被拿去跟自身 exe 比对、甚至进命令行。
+      改法：把「不可信字节 → 已校验路径」抽成纯函数（认 `REG_SZ`/`REG_EXPAND_SZ`、
+      认整数字节、缺 NUL 就补、装不下就不猜），注册表管道只剩六行；
+      边界全部可测——`tests/regpathtest.c` 十个案例（含同一缓冲柱、偶字节、
+      完整不带 0、越界不猜）。负向实测：抹掉类型检查即红。
+
 - [x] **自身 exe 路径：`SelfPath()` 归一 + 不变量 3b**。四处各写一遍
       `GetModuleFileNameW`（`IniPath`、`SetAutostart`、`CheckAutostart`、`CrashFilter`），
       而且只有两处记得它的坑：超长时 API **不写结尾 0**（另两处置信了）。

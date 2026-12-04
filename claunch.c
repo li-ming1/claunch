@@ -4384,17 +4384,35 @@ static void ShowAppearanceDialog(HWND owner)
 // 不镜像进 claunch.ini——避免两处状态互相不一致。HKCU 无需管理员权限
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 
+// 注册表里的值是不可信输入（别的程序也会写 Run 键）：认类型、认长度、缺 NUL 就补。
+// 不做这些时，一个 REG_DWORD 或没带结尾 0 的旧项会变成「看起来读到了路径」。
+static BOOL RegValueToPath(const void *data, DWORD cb, DWORD type, WCHAR *out, int cch)
+{
+    if (!data || cch < 1) return FALSE;
+    if (type != REG_SZ && type != REG_EXPAND_SZ) return FALSE;   // 不认识的类型一律不信
+    if (cb % sizeof(WCHAR) || cb < sizeof(WCHAR)) return FALSE;  // 长度不是整字数
+    int n = (int)(cb / sizeof(WCHAR));
+    if (n > cch) return FALSE;                                  // 装不下就不猜
+    for (int i = 0; i < n; i++) out[i] = ((const WCHAR *)data)[i];
+    if (out[n - 1] != 0) {                                       // 存的时候没带结尾 0
+        if (n >= cch) return FALSE;                              // 补不进去就当无效
+        out[n] = 0;
+    }
+    return out[0] != 0;
+}
+
 // 读出自启项登记的路径（无该项返回 FALSE）。容量按写入上限（引号+全路径+NUL）给足
 static BOOL QueryAutostart(WCHAR *pathOut, int cch)
 {
     if (!pathOut || cch <= 0) return FALSE;      // 防御：NULL 目标在 RegQueryValueExW 之后必崩
+    pathOut[0] = 0;
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &k) != ERROR_SUCCESS)
         return FALSE;
-    DWORD cb = (DWORD)cch * sizeof(WCHAR);
-    LONG r = RegQueryValueExW(k, APPNAME, NULL, NULL, (BYTE *)pathOut, &cb);
+    DWORD cb = (DWORD)cch * sizeof(WCHAR), type = 0;
+    LONG r = RegQueryValueExW(k, APPNAME, NULL, &type, (BYTE *)pathOut, &cb);
     RegCloseKey(k);
-    return r == ERROR_SUCCESS && pathOut[0];
+    return r == ERROR_SUCCESS && RegValueToPath(pathOut, cb, type, pathOut, cch);
 }
 
 // 返回是否切换成功（失败时菜单勾选保持不变）
