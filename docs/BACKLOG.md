@@ -15,6 +15,9 @@ pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯�
 前两件查「形状」，第三件查「行为」。`tests/` 是入库的门禁集（不碰窗口/键鼠，
 换机器能跑）；`tmp/` 是真机 UI 探针的实验台（键鼠驱动、截图差分），两者不要混。
 
+找「重复逻辑」用 `pwsh -File docs\seqdup.ps1`（发现工具，不是门禁）：报 3 语句序列
+在 ≥3 个函数里重现的地方，命中后每个都要过 Deletion Test 再决定是否归一。
+
 ## 进行中
 
 （无。本文件末尾「收敛结论」记了稳态：高价值项已全部完成，再往下只剩需产品决策
@@ -46,6 +49,21 @@ pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯�
 
 ## 已完成
 
+- [x] **小段重复四归一**（本轮，`f8eb3af`/`3986370`/`c96ba2f`）。用新工具
+      `docs/seqdup.ps1`（3 语句序列在 >=3 个函数里重现）扫全文件，四例全部收掉：
+      - `CreateCenteredPopup`：模态小窗（`RunModal`）与常驻设置页各写一遍「宿主居中
+        建窗 + 14px 圆角裁剪」，现在只写一遍，两处只差建完做什么；
+      - `WakeExistingInstance`：启动路径两处「找旧窗 + 转前台权 + 发唤醒」；
+        顺带把「为何两道单实例判定」写清（互斥体权威，窗口搜索兜底旧版本进程）；
+      - `WorkAreaAt`：五处手填 `MONITORINFO` + `GetMonitorInfoW` + 取 `rcWork`
+        （含 LL 鼠标钩子里的触边唤出）；
+      - `LowW`：三处 ASCII 大小写折叠拷贝（`SameTextI`/`FindTextI`/`MakeRelative`）；
+      - `DropAllIcons`：四处「遍历丢图标缓存」。体积 96256 → 95744 B。
+      两例看过但**不归一**（Deletion Test 不通过）：
+      `wr.right = wr.left + w; wr.bottom = wr.top + h; FitRectToWorkArea(...)` 三处——
+      抽出来只是重命名两行赋值，不封装任何复杂性；
+      `g_dragging=FALSE; g_dropCell=-1; g_dropIn=FALSE` 两处——两处的 `g_pressCell`
+      处置不同（一处在 `UndoPop` 前后须保存/恢复），合一个入口反而遮住差异。
 - [x] **R8 评估 + 不变量 10**（ADR-008）。扫描设置页四条路径的 13 个自绘控件：
       建/画/行为/读数各一套，但七行语义各异（预设重绘、模态取色、系统状态、
       ±5 钳制、±4 与滚轮同路径、五选一、热键回滚），表驱动不减少总复杂度 →

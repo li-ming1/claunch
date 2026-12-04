@@ -1584,6 +1584,11 @@ static void DropIcon(int i)
     g_items[i].iconTried = FALSE;
 }
 
+static void DropAllIcons(void)
+{
+    for (int i = 0; i < g_nItems; i++) DropIcon(i);
+}
+
 static void EnsureIcon(int i)
 {
     if (g_items[i].iconTried) return;
@@ -1766,7 +1771,7 @@ static BOOL UndoPop(void)
     UndoSnap *s = &g_undo[--g_undoN];
     const BYTE *r = s->data;
     // 现存图标先销毁：快照恢复会整槽覆写，挂着不放就漏了
-    for (int i = 0; i < g_nItems; i++) DropIcon(i);
+    DropAllIcons();
     g_nItems   = *(const int *)r; r += 4;
     g_nGroups  = *(const int *)r; r += 4;
     g_curGroup = *(const int *)r; r += 4;
@@ -5143,7 +5148,7 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
     UpdateCell();
     // 图标尺寸 = S_(格基)×3/7 随 DPI 变：缓存图标不丢就会被拉伸到新尺寸（发虚），
     // 与 ApplyCellBase 同一处理——丢掉，随后那次绘制按新 DPI 重载
-    for (int i = 0; i < g_nItems; i++) DropIcon(i);
+    DropAllIcons();
     // 托盘图标同理：shell 按任务栏所在显示器的 DPI 要图标，尺寸变了不重建
     // 就被拉伸发虚（多显示器跨屏场景）
     if (g_trayIcon) {
@@ -6125,7 +6130,7 @@ static void OnTimer(HWND h, WPARAM w)
     } else if (w == TIMER_ICONS) {
         // 缩放手势停稳：图标尺寸已定，丢掉旧图标，下次绘制按新尺寸重解析
         KillTimer(h, TIMER_ICONS);
-        for (int i = 0; i < g_nItems; i++) DropIcon(i);
+        DropAllIcons();
         InvalidateRect(h, NULL, FALSE);
     } else if (w == TIMER_DRAGDWELL) {
         // 静置到点：确认仍在拖放（左键仍按下）、光标仍在静置区内，再就地弹回面板。
@@ -6168,7 +6173,7 @@ static void OnDestroy(HWND h)
         g_hookH = NULL;
     }
     UnregisterHotKey(h, HOTKEY_ID);
-    for (int i = 0; i < g_nItems; i++) DropIcon(i);
+    DropAllIcons();
     // GDI 对象收尾：数组一遍过
     HGDIOBJ objs[] = {
         g_font, g_fontT, g_fontIcon,
