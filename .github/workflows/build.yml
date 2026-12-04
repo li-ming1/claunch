@@ -38,6 +38,45 @@ jobs:
           Write-Host $deps
           if ($deps -match 'VCRUNTIME|ucrtbase|msvcp') { throw 'CRT dll is still imported' }
 
+      # 架构护栏：把已经跑通、靠人工维护了 100+ commit 的项目事实变成可执行断言。
+      # 这些不变量都来自真实教训（CRT 地板 / 平行实现 / 派生状态 / 体积漫涨），
+      # 写成断言后没人能靠“顺手改一下”把它们默默破掉。
+      - name: Assert architecture invariants
+        shell: pwsh
+        run: |
+          $fail = @()
+          $src = Get-Content claunch.c -Raw
+
+          # 1 导入表恰好是这 7 个系统 DLL：多一个就是拖进了新的运行时
+          $want = @('kernel32.dll','user32.dll','shell32.dll','gdi32.dll','imm32.dll','advapi32.dll','ole32.dll')
+          $got = [regex]::Matches((dumpbin /dependents claunch.exe | Out-String), '(?im)^\s+(\w+\.dll)\s*$') |
+                 ForEach-Object { $_.Groups[1].Value.ToLower() } | Sort-Object -Unique
+          $diff = Compare-Object $want $got
+          if ($diff) { $fail += "import table drift: $($diff | Out-String)" }
+
+          # 2 配置读写必须一一对称（单一只为派生状态：曾经写过一个没人读的 Count）
+          $r = [regex]::Matches($src, 'wcmp_\(key, L"([A-Za-z0-9_]+)"\)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          $w = [regex]::Matches($src, 'FmtLine\(L"([A-Za-z0-9_]+)=') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+          $drift = Compare-Object $r $w
+          if ($drift) { $fail += "ini key drift (read vs written): $($drift | Out-String)" }
+
+          # 3 禁 CRT 拼装原语：项目自带 wcpy/wcat/wfmt 与有界版本，混用会拖回 CRT 或漏 NUL
+          foreach ($bad in '\bmalloc\s*\(', '\bsprintf\s*\(', '\bswprintf\s*\(', '\bstrcpy\s*\(', '\bwcscpy\s*\(', '\bstrcat\s*\(', '\bwcscat\s*\(') {
+            if ($src -match $bad) { $fail += "forbidden primitive: $bad" }
+          }
+
+          # 4 单一大编译单元：拆文件会掉 /GL /LTCG 的跨函数优化，也动摇“单文件”卖点
+          $tu = @(Get-ChildItem *.c, *.asm | ForEach-Object Name | Sort-Object)
+          if (($tu -join ',') -ne 'claunch.asm,claunch.c') { $fail += "translation units changed: $($tu -join ',')" }
+
+          # 5 体积预算：整程序是卖点，慢一点漫涨看不出来，硬卡住
+          $sz = (Get-Item claunch.exe).Length
+          Write-Host "claunch.exe = $sz bytes"
+          if ($sz -gt 100000) { $fail += "size budget exceeded: $sz > 100000" }
+
+          if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; throw 'architecture invariants violated' }
+          Write-Host 'architecture invariants: all hold'
+
       - uses: actions/upload-artifact@v4
         with:
           name: claunch-x64
@@ -60,7 +99,7 @@ jobs:
           body: |
             Windows x64 build. See the README for build flags and usage.
 
-            - `claunch.exe` — the launcher binary (~90 KB, no CRT dependency)
+            - `claunch.exe` — the launcher binary (~95 KB, no CRT dependency)
 
             Verify: `dumpbin /dependents claunch.exe` must list only system DLLs
             (kernel32, user32, shell32, gdi32, imm32, advapi32, ole32).

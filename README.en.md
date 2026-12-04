@@ -4,7 +4,7 @@
 
 A single-file, zero third-party-dependency, zero C-runtime Windows desktop grid launcher (x64 / Windows 10, 11).
 
-One ~6,100-line `claunch.c` plus an assembly stub compiles to roughly 90 KB,
+One ~6,300-line `claunch.c` plus an assembly stub compiles to roughly 95 KB,
 with only 7 system DLLs in the import table. It does one thing — a desktop grid launcher —
 and adds no runtime dependency beyond that.
 
@@ -41,7 +41,7 @@ This is what the project actually optimizes for. All figures are measured:
 | Tray (silent) | 23 | 0.37 MB | 1.75 MB |
 | Panel visible | 31–33 | ~11 MB | 2.5 MB |
 
-Image size: ~90 KB; `dumpbin /dependents` shows no CRT DLL.
+Image size: ~95 KB; `dumpbin /dependents` shows no CRT DLL.
 
 > Note: `Total WS` includes shared image pages (the shared pages of system DLLs pulled in on
 > wake); Task Manager's "Memory" column shows the **private working set**, which excludes them.
@@ -87,7 +87,7 @@ build from the clean source and attach `claunch.exe` to the matching release. As
 
 | Asset | Contents |
 |---|---|
-| `claunch.exe` | x64 executable (~70 KB, no CRT dependency), built by tag-triggered CI from clean sources |
+| `claunch.exe` | x64 executable (~95 KB, no CRT dependency), built by tag-triggered CI from clean sources |
 | Source code (zip / tar.gz) | Source archives attached automatically by GitHub |
 
 Everyday builds (pushes / PRs without a tag) are available as the `claunch-x64` artifact of the

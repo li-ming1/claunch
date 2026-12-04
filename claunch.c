@@ -106,6 +106,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define WM_APP_WAKE_CAND (WM_APP + 4)  // 钩子转发的“疑似桌面双击”候选，UI 线程确认后再唤醒
 #define WM_APP_DRAGWAKE  (WM_APP + 5)  // 钩子转发的“拖动进入面板静置区”：面板就地弹回（不抢前台）
 #define WM_APP_EDGEEWAKE (WM_APP + 6)  // 钩子转发的“光标贴上停靠边”：UI 线程确认后停靠弹出
+#define WM_APP_PRELOAD   (WM_APP + 7)  // 静默驻留时逐项预热图标（wParam=下一个条目下标）
 #define TIMER_HIDE      1
 #define TIMER_FADE      2
 #define TIMER_DRAGSCROLL 3   // 拖放悬停网格边缘的自动滚动
@@ -129,6 +130,8 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define DOCK_TOP        1
 #define DOCK_LEFT       2
 #define DOCK_RIGHT      3
+#define DOCK_BOTTOM     4      // 下沿：与左/右同属“垂直于边的一侧贴齐”的第四种
+#define DOCK_SNAP       48     // 拖动落定：松手时面板离哪条工作区边最近就贴哪条（阈值 px）
 
 // 标题栏按钮编码（同 g_hoverBtn / g_pressBtn）：1=钉住 2=关闭 3=设置
 #define BTN_PIN         1
@@ -173,11 +176,20 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDS_DOCK_TOP        3021
 #define IDS_DOCK_LEFT       3022
 #define IDS_DOCK_RIGHT      3023
+#define IDS_DOCK_BOTTOM     3024
 #define IDS_HOTKEY          3030
 #define IDS_GRIDLINES       3012
+#define IDS_OPACITY_DEC     3040     // 数值行：− 值 ＋（页内微调，不用记取值范围）
+#define IDS_OPACITY_VAL     3041
+#define IDS_OPACITY_INC     3042
+#define IDS_CELL_DEC        3043
+#define IDS_CELL_VAL        3044
+#define IDS_CELL_INC        3045
+#define SET_ROWS            8        // 设置页行数：CreateSettingsPage 与页高必须同步
 
 #define DLG_OK          1
 #define DLG_CANCEL      2
+#define DLG_RESET       3        // 「恢复默认」：只有带颜色字段的框（外观设置）才建
 #define DLG_BROWSE      100      // 浏览按钮：100 + 字段序号
 #define ID_EDIT_BASE    1000     // 输入框：1000 + 字段序号
 // 注意：输入框与浏览按钮的 ID 段必须分开。输入框会发 EN_* 通知，
@@ -326,6 +338,7 @@ static BOOL g_firstRun;          // 无配置文件：首跑给一条引导气�
 // mods 位：1=Shift 2=Ctrl 4=Alt。Win 组合不提供——那是系统的地盘
 static UINT g_hotMods = MOD_CONTROL | MOD_ALT;
 static UINT g_hotVk = 'K';
+static BOOL g_hotOk = FALSE;     // 唤醒热键是否在手：占用者退出后靠唤醒时机补注册
 static BOOL g_autostart = FALSE; // 开机自启：以 HKCU Run 键为准，启动时读入（不进配置）
 static UINT g_clipFmt = 0;       // 私有剪贴板格式原子（Ctrl+C/V；注册失败则只用纯文本）
 static BOOL g_cfgDirty = FALSE;  // 配置有待落盘：缩放等连续操作防抖，避免每格滚轮都写文件
@@ -403,7 +416,7 @@ typedef struct {
     const WCHAR *label;
     WCHAR *buf;
     int    cch;
-    int    mode;      // 0 文本 / 1 带“浏览”按钮
+    int    mode;      // 0 文本 / 1 带"浏览"按钮 / 2 带"选色"按钮
 } DlgField;
 
 // 前向声明：只保留使用点早于定义的函数
@@ -416,6 +429,8 @@ static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
 static void ModsName(WCHAR *out, int cch, UINT mods);   // 仅修饰键部分（捕获框预览用）
 static BOOL ApplyHotkey(HWND h);                  // 注册/更换唤醒快捷键（原子替换语义）
+static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定义在托盘区）
+static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
@@ -2141,7 +2156,7 @@ static void LoadConfig(void)
 
         if (!wcmp_(section, L"Main")) {
             if (!wcmp_(key, L"Pinned"))  g_pinned = wToI(val) ? TRUE : FALSE;
-            else if (!wcmp_(key, L"Dock"))   { int v = wToI(val); g_dock = (v >= DOCK_TOP && v <= DOCK_RIGHT) ? v : DOCK_OFF; }
+            else if (!wcmp_(key, L"Dock"))   { int v = wToI(val); g_dock = (v >= DOCK_TOP && v <= DOCK_BOTTOM) ? v : DOCK_OFF; }
             else if (!wcmp_(key, L"DockPos")){ int v = wToI(val); g_dockPos = v >= 0 ? v : -1; }
             else if (!wcmp_(key, L"Hotkey")) {           // Hotkey=<mods> <vk>
                 unsigned mm = 0, vv = 0;
@@ -2265,13 +2280,11 @@ static void SaveConfig(void)
     FmtLine(L"Alpha=%d\r\n", g_opacity);
     FmtLine(L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
     FmtLine(L"[Groups]\r\n");
-    FmtLine(L"Count=%d\r\n", g_nGroups);
     for (int i = 0; i < g_nGroups; i++) {
         WCHAR nm[96];
         FmtLine(L"G%d=%s\r\n", i, SafeField(nm, 96, g_groups[i].name));
     }
     FmtLine(L"[Items]\r\n");
-    FmtLine(L"Count=%d\r\n", g_nItems);
     // 条目行五字段：名|路径|组|参数|提示。四个字段必须各有各的缓冲——参数求值
     // 顺序不确定，共用一块就会互相覆盖；用栈上的局部量而非函数静态，省 BSS
     for (int i = 0; i < g_nItems; i++) {
@@ -2287,13 +2300,16 @@ static void SaveConfig(void)
     CloseHandle(f);
     // 替换失败（极少：旧 ini 被外部短暂独占）→ 删临时件、旧配置原封不动、
     // 保留 dirty 让下个心跳重试
-    if (bad || !MoveFileExW(tmp, g_ini, MOVEFILE_REPLACE_EXISTING)) {
+    // 替换也要求落到盘：WRITE_THROUGH 让目录项同步完成，断电不会停在“旧的没新、新的没名”
+    if (bad || !MoveFileExW(tmp, g_ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp);
         g_cfgDirty = TRUE;   // 落盘失败：置脏让心跳重试，别把这次改动静默丢掉
         return;
     }
     g_cfgDirty = FALSE;   // 磁盘已与内存一致
 }
+
+static void RefreshSettings(void);   // 定义在后面：缩放也要刷新已开的设置页读数
 
 // 应用格子缩放（Ctrl+滚轮）：重算列数、按新尺寸重载图标、钳制滚动、整窗重绘。
 // 落盘防抖：连续缩放手势只写一次配置（由 TIMER_HIDE 心跳代劳）
@@ -2310,6 +2326,7 @@ static void ApplyCellBase(int v)
     ClampScroll();
     InvalidateRect(g_hwnd, NULL, FALSE);
     g_cfgDirty = TRUE;        // 缩放是连续操作：落盘交给心跳防抖，别每格滚轮都写文件
+    RefreshSettings();        // 设置页开着时“格子大小”读数跟着走
 }
 
 // ---------------------------------------------------------------- 剪贴板（Ctrl+C/V 复制格子）
@@ -2379,8 +2396,17 @@ static BOOL ClipGet(ClipItem *ci)
             if (s && s[0]) {
                 ZeroMemory(ci, sizeof *ci);
                 wcpy(ci->path, MAX_PATH, s);
-                NameFromPath(ci->path, ci->name, 48);
-                ok = TRUE;
+                // 从终端/编辑器复制的路径常带换行与缩进：留着会让 CreateProcess
+                // 找不到目标，写进 ini 还会把条目拆成两行（| 尾段成孤儿行）
+                WCHAR *b = ci->path, *e = b + wlen_(ci->path);
+                while (*b && *b <= L' ') b++;
+                while (e > b && e[-1] <= L' ') e--;
+                *e = 0;
+                if (b != ci->path) { WCHAR *q = ci->path; while ((*q++ = *b++) != 0); }
+                if (ci->path[0]) {
+                    NameFromPath(ci->path, ci->name, 48);
+                    ok = TRUE;
+                }
             }
             if (s) GlobalUnlock(h);
         }
@@ -2477,8 +2503,22 @@ static void WakePrune(void)
     if (PruneInvalidItems()) SaveConfig();
 }
 
+// 热键抢不到就别一直撑着：占用者退出后，下次唤醒时自己把热键拿回来。
+// 用户不必重启、也不必进设置页重选——被占用时启动的那份程序也能自愈
+static void HotkeyRetry(void)
+{
+    if (g_hotOk) return;                  // 在手：零代价
+    if (!ApplyHotkey(g_hwnd)) return;     // 还被占着：静默，不刷气球
+    WCHAR t[40], msg[128];
+    g_hotOk = TRUE;
+    HotkeyName(t, 40);
+    wfmt(msg, 128, L"唤醒快捷键 %s 已恢复", t);
+    TrayBalloon(msg);
+}
+
 static void ShowLauncher(void)
 {
+    HotkeyRetry();
     WakePrune();
     InitOleDrop(g_hwnd);    // 唤醒即注册拖放目标（延迟初始化，见 InitOleDrop）
     POINT pt;
@@ -2499,6 +2539,7 @@ static void ShowLauncher(void)
 // 哪格哪格自然激活）。隐藏与自动隐藏仍走 TIMER_HIDE 心跳，收尾与热键呼出共用同一套
 static void ShowDocked(POINT pt)
 {
+    HotkeyRetry();
     WakePrune();
     InitOleDrop(g_hwnd);
     MONITORINFO mi;
@@ -2518,6 +2559,10 @@ static void ShowDocked(POINT pt)
         wr.left = wa.left;
         wr.top  = off >= 0 ? wa.top + off
                            : wa.top + (wa.bottom - wa.top - h) / 2;
+    } else if (g_dock == DOCK_BOTTOM) {
+        wr.left = off >= 0 ? wa.left + off
+                           : wa.left + (wa.right - wa.left - w) / 2;
+        wr.top  = wa.bottom - h;
     } else {                                   // DOCK_RIGHT
         wr.left = wa.right - w;
         wr.top  = off >= 0 ? wa.top + off
@@ -2625,8 +2670,9 @@ static void MoveToPoint(POINT pt)
 }
 
 // 拖动落定（WM_EXITSIZEMOVE，确有移动才来，见 g_dockDrag）：贴边模式下面板吸附到
-// 停靠边——垂直于边的一侧贴齐，沿边位置取用户松手处并记忆（DockPos=），触边弹出
-// 据此落位。纯点击不开拖动循环里的移动：热键呼出的临时位置不会被误吸走
+// 离松手点最近的那条工作区边（DOCK_SNAP 内），垂直于边的一侧贴齐，沿边位置取用户
+// 松手处并记忆（DockPos=）——拖到哪条边就贴哪条，配置里的 Dock= 跟着改，不必先去
+// 设置页选边。纯点击不开拖动循环里的移动：热键呼出的临时位置不会被误吸走
 static void SettleDocked(void)
 {
     if (!g_dock || !g_dockDrag || !IsWindowVisible(g_hwnd)) return;
@@ -2638,15 +2684,26 @@ static void SettleDocked(void)
     POINT c = { (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
     if (!GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTONEAREST), &mi)) return;
     RECT wa = mi.rcWork;
-    int w = wr.right - wr.left;
+    int w = wr.right - wr.left, h = wr.bottom - wr.top;
+    wr.right  = wr.left + w;                   // 宽度归一：下面只挪 left/top，右边不能跟旧 right 飘
+    wr.bottom = wr.top + h;
+    int od = g_dock, bd = DOCK_SNAP;
+    if (wr.top    - wa.top    < bd) { bd = wr.top - wa.top;            g_dock = DOCK_TOP; }
+    if (wa.bottom - wr.bottom < bd) { bd = wa.bottom - wr.bottom;      g_dock = DOCK_BOTTOM; }
+    if (wr.left   - wa.left   < bd) { bd = wr.left - wa.left;          g_dock = DOCK_LEFT; }
+    if (wa.right  - wr.right  < bd) {                                  g_dock = DOCK_RIGHT; }
     if (g_dock == DOCK_TOP)         wr.top  = wa.top;
+    else if (g_dock == DOCK_BOTTOM) wr.top  = wa.bottom - h;
     else if (g_dock == DOCK_LEFT)   wr.left = wa.left;
     else                            wr.left = wa.right - w;
+    wr.right  = wr.left + w;                   // 贴完边重算右边/下边：FitRect 按 right-left 取宽高
+    wr.bottom = wr.top + h;
     FitRectToWorkArea(&wr, &wa);               // 兜底：松手点太偏/面板超大时收进工作区
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    int pos = g_dock == DOCK_TOP ? wr.left - wa.left : wr.top - wa.top;
-    if (pos != g_dockPos) { g_dockPos = pos; SaveConfig(); }
+    BOOL hor = (g_dock == DOCK_TOP || g_dock == DOCK_BOTTOM);
+    int pos = hor ? wr.left - wa.left : wr.top - wa.top;
+    if (pos != g_dockPos || g_dock != od) { g_dockPos = pos; SaveConfig(); }
 }
 
 // ---------------------------------------------------------------- 资源
@@ -3435,6 +3492,40 @@ static DlgCtx *DlgCtxOf(HWND h)
     return (g_set.hwnd && h == g_set.hwnd) ? &g_set : &g_dlg;
 }
 
+// comdlg32 与浏览框同路：手写延迟加载，导入表里也不出现 comdlg32
+typedef BOOL (WINAPI *PFN_ChooseColorW)(LPCHOOSECOLORW);
+static PFN_ChooseColorW GetChooseColorProc(void)
+{
+    static PFN_ChooseColorW p;
+    if (!p) {
+        HMODULE h = LoadLibraryW(L"comdlg32.dll");
+        if (h) p = (PFN_ChooseColorW)GetProcAddress(h, "ChooseColorW");
+    }
+    return p;
+}
+
+// 颜色字段：手输 RRGGBB 或点「选色...」走系统取色器，两条路写同一格式。
+// 取色器从当前值起步（手输不合法就从中灰起），取消则编辑框原样不动
+static void PickColor(HWND owner, HWND edit)
+{
+    WCHAR txt[32];
+    COLORREF cur = RGB(0x80, 0x80, 0x80);
+    GetWindowTextW(edit, txt, 32);
+    ParseHexColor(txt, &cur);
+    static COLORREF cust[16];          // 自定义色块跨次保留，跟系统取色器一致
+    CHOOSECOLORW cc;
+    ZeroMemory(&cc, sizeof cc);
+    cc.lStructSize = sizeof cc;
+    cc.hwndOwner = owner;
+    cc.rgbResult = cur;
+    cc.lpCustColors = cust;
+    cc.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
+    PFN_ChooseColorW fn = GetChooseColorProc();
+    if (!fn || !fn(&cc)) return;
+    wfmt(txt, 32, L"%06llX", (unsigned long long)RgbToHex(cc.rgbResult));
+    SetWindowTextW(edit, txt);
+}
+
 static void BrowseForFile(HWND edit)
 {
     WCHAR file[MAX_PATH] = L"";
@@ -3545,7 +3636,8 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     switch (id) {
     case IDS_THEME_DARK:
     case IDS_THEME_LIGHT:
-    case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT: {
+    case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT:
+    case IDS_DOCK_BOTTOM: {
         BOOL on;
         if (id == IDS_THEME_DARK || id == IDS_THEME_LIGHT)
             on = g_theme == (id == IDS_THEME_DARK ? THEME_DARK : THEME_LIGHT);
@@ -3611,9 +3703,13 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         break;
     }
     default: {                        // 「颜色与透明度...」等普通胶囊
-        DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
-                      hov ? g_penAccent : g_penLine);
-        DrawCenteredText(dc, r, txt, C_TEXT);
+        // 自定义主题生效时点亮：否则外观行深色/浅色都不亮，看不出当前是哪套色
+        BOOL on = (id == IDS_THEME_CUSTOM && g_theme == THEME_CUSTOM);
+        BOOL off = (di->itemState & ODS_DISABLED) != 0;   // 数值行碰边界：按钮看起来就该点不动
+        // 禁用 = 面板色无边框：比格子色凹一档，且少了描边，两套主题下都读得出“点不动”
+        HPEN bp = off ? (HPEN)GetStockObject(NULL_PEN) : (on || hov) ? g_penAccent : g_penLine;
+        DrawRoundFill(dc, r, off ? g_brPanel : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell, bp);
+        DrawCenteredText(dc, r, txt, off ? C_DIM : on ? C_ACCEL : C_TEXT);
         break;
     }
     }
@@ -3623,6 +3719,15 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         InflateRect(&fr, -S_(3), -S_(3));
         DrawFocusRect(dc, &fr);
     }
+}
+
+// 数值行两侧按钮的可用态：到边界就禁掉（点不动的按钮比“点了没反应”好懂）
+static void StepLimits(HWND h)
+{
+    EnableWindow(GetDlgItem(h, IDS_OPACITY_DEC), g_opacity > 30);
+    EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), g_opacity < 100);
+    EnableWindow(GetDlgItem(h, IDS_CELL_DEC),    g_cellBase > CELL_BASE_MIN);
+    EnableWindow(GetDlgItem(h, IDS_CELL_INC),    g_cellBase < CELL_BASE_MAX);
 }
 
 static void CreateSettingsPage(HWND h)
@@ -3654,11 +3759,11 @@ static void CreateSettingsPage(HWND h)
     SettingsBtn(h, L"显示格子线条|关闭后只留图标", cx, y, S_(300), chipH, IDS_GRIDLINES);
     y += rowH; ly += rowH;
 
-    // 行3：贴边唤出（四选一胶囊）
+    // 行3：贴边唤出（五选一胶囊：四条边都能贴）
     SettingsCtl(h, L"STATIC", L"贴边唤出:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
-    static const WCHAR *docks[4] = { L"不贴边", L"贴上沿", L"贴左沿", L"贴右沿" };
-    for (int i = 0; i < 4; i++)
-        SettingsBtn(h, docks[i], cx + i * S_(80), y, S_(76), chipH, IDS_DOCK_OFF + i);
+    static const WCHAR *docks[5] = { L"不贴边", L"贴上沿", L"贴左沿", L"贴右沿", L"贴下沿" };
+    for (int i = 0; i < 5; i++)
+        SettingsBtn(h, docks[i], cx + i * S_(72), y, S_(66), chipH, IDS_DOCK_OFF + i);   // 五枚要收窄：66+72=138 步进，整行仍在页内
     y += rowH; ly += rowH;
 
     // 行4：唤醒快捷键（键名 + 右侧“点击修改”）
@@ -3671,10 +3776,27 @@ static void CreateSettingsPage(HWND h)
     // 行5：开机自启动
     SettingsCtl(h, L"STATIC", L"启动:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
     SettingsBtn(h, L"开机自启动|下次开机生效", cx, y, S_(300), chipH, IDS_AUTOSTART);
+    y += rowH; ly += rowH;
+
+    // 行6：不透明度（Ctrl+滚轮不管这个，取色框里还要手输 30..100）
+    SettingsCtl(h, L"STATIC", L"不透明度:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_OPACITY_DEC);
+    wfmt(t, 40, L"%d", g_opacity);
+    SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_OPACITY_VAL);
+    SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_OPACITY_INC);
+    y += rowH; ly += rowH;
+
+    // 行7：格子大小（与 Ctrl+滚轮同一函数，只是这里才可发现）
+    SettingsCtl(h, L"STATIC", L"格子大小:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_CELL_DEC);
+    wfmt(t, 40, L"%d", g_cellBase);
+    SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_CELL_VAL);
+    SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_CELL_INC);
 
     // 关闭：主按钮
-    int by = c->titleH + S_(16) + 6 * c->rowH + S_(10);
+    int by = c->titleH + S_(16) + SET_ROWS * c->rowH + S_(10);
     SettingsBtn(h, L"关闭", c->dlgW - S_(16) - S_(96), by, S_(96), S_(32), DLG_CANCEL);
+    StepLimits(h);
 }
 
 // 主题/换色后，子控件也要按新配色重绘（它们各自缓存了背景/文字色）
@@ -3682,6 +3804,14 @@ static void InvalidateDlgChildren(HWND h)
 {
     for (HWND c = GetWindow(h, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
         InvalidateRect(c, NULL, FALSE);
+}
+
+// 设置页数值行：改完把中间那一格同步过去（STATIC 不会自己跟着变量走）
+static void StepValue(HWND h, int id, int v)
+{
+    WCHAR t[8];
+    wfmt(t, 8, L"%d", v);
+    SetWindowTextW(GetDlgItem(h, id), t);
 }
 
 // 设置页即时生效：改一项落一项，对话框不关闭
@@ -3717,17 +3847,41 @@ static void HandleSettingsCommand(HWND h, int id, int code)
         InvalidateRect(GetDlgItem(h, IDS_GRIDLINES), NULL, FALSE);
         InvalidateRect(g_hwnd, NULL, FALSE);     // 主面板网格立即重绘
         break;
+    case IDS_OPACITY_DEC:
+    case IDS_OPACITY_INC: {
+        int v = g_opacity + (id == IDS_OPACITY_INC ? 5 : -5);
+        v = v < 30 ? 30 : v > 100 ? 100 : v;     // 与 ini 读取同钳制
+        if (v == g_opacity) break;               // 碰上下限：不写盘、不闪结果
+        g_opacity = v;
+        ApplyTheme();                            // 稳态 alpha 收敛 + 整窗重绘
+        SaveConfig();
+        RefreshSettings();                       // 读数 + 两侧按钮可用态
+        break;
+    }
+    case IDS_CELL_DEC:
+    case IDS_CELL_INC: {
+        int before = g_cellBase;
+        ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 4 : -4));   // 与 Ctrl+滚轮同一步长
+        if (g_cellBase == before) break;
+        SaveConfig();                            // ApplyCellBase 只置脏位，面板关掉前不落盘
+        break;
+    }
     case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT:
+    case IDS_DOCK_BOTTOM:
         g_dock = id - IDS_DOCK_OFF;
         SaveConfig();
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i <= DOCK_BOTTOM; i++)
             InvalidateRect(GetDlgItem(h, IDS_DOCK_OFF + i), NULL, FALSE);
         break;
     case IDS_HOTKEY: {
-        UINT nm = g_hotMods, nv = g_hotVk;
+        // 失败要退回旧值：不然接下来任何一次 SaveConfig（置顶/透明度/拖面板…）
+        // 会把没生效的组合写进 ini，下次启动就没热键了
+        UINT om = g_hotMods, ov = g_hotVk;
+        UINT nm = om, nv = ov;
         if (!RunHotkeyCapture(h, &nm, &nv)) break;
         g_hotMods = nm; g_hotVk = nv;
         if (ApplyHotkey(g_hwnd)) {           // 注册成功=新组合生效（旧注册被原子替换）
+            g_hotOk = TRUE;
             SaveConfig();
             WCHAR t[40], buf[64];
             HotkeyName(t, 40);
@@ -3735,6 +3889,7 @@ static void HandleSettingsCommand(HWND h, int id, int code)
             SetWindowTextW(GetDlgItem(h, IDS_HOTKEY), buf);
             InvalidateRect(GetDlgItem(h, IDS_HOTKEY), NULL, FALSE);
         } else {
+            g_hotMods = om; g_hotVk = ov;    // 旧注册还在（RegisterHotKey 同 ID 替换失败时原样保留）
             TrayBalloon(L"该组合已被其他程序占用，已保留原快捷键");
         }
         break;
@@ -3765,7 +3920,8 @@ static void OnDlgCreate(HWND h)
         SendMessageW(ed, WM_SETFONT, (WPARAM)g_font, TRUE);
         c->ed[i] = ed;
         if (c->f[i].mode) {
-            HWND b = CreateWindowExW(0, L"BUTTON", L"浏览(&B)...",
+            HWND b = CreateWindowExW(0, L"BUTTON",
+                                     c->f[i].mode == 2 ? L"选色..." : L"浏览(&B)...",
                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                      c->dlgW - S_(14) - c->browseW, y, c->browseW, S_(23),
                                      h, (HMENU)(INT_PTR)(DLG_BROWSE + i), g_inst, NULL);
@@ -3775,6 +3931,16 @@ static void OnDlgCreate(HWND h)
     }
     int bw = S_(84), bh = S_(27);
     int by = c->titleH + S_(10) + c->n * c->rowH + S_(12);
+    // 恢复默认：只有带颜色字段的框（外观设置）才建，属性/重命名框不该有
+    BOOL hasColor = FALSE;
+    for (int i = 0; i < c->n; i++) if (c->f[i].mode == 2) hasColor = TRUE;
+    if (hasColor) {
+        HWND rst = CreateWindowExW(0, L"BUTTON", L"恢复默认",
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                   S_(14), by, S_(96), bh, h,
+                                   (HMENU)(INT_PTR)DLG_RESET, g_inst, NULL);
+        SendMessageW(rst, WM_SETFONT, (WPARAM)g_font, TRUE);
+    }
     HWND ok = CreateWindowExW(0, L"BUTTON", L"确定",
                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                               c->dlgW - S_(14) - bw * 2 - S_(8), by, bw, bh,
@@ -3791,6 +3957,20 @@ static void OnDlgCreate(HWND h)
     SendMessageW(h, DM_SETDEFID, DLG_OK, 0);
     SetFocus(c->n > 0 ? c->ed[0] : ok);
     if (c->n > 0) SendMessageW(c->ed[0], EM_SETSEL, 0, -1);
+}
+
+// 「恢复默认」：按当前预设的标准配色回填编辑框（自定义主题回暗色基准），
+// 不透明度归 100。只改编辑框内容，仍需按确定才落盘——与手输同一语义
+static void DlgResetColors(DlgCtx *c)
+{
+    const Palette *p = (g_theme == THEME_LIGHT) ? &kPaletteLight : &kPaletteDark;
+    COLORREF src[7] = { p->bg, p->side, p->cell, p->accent, p->accel, p->text, p->dim };
+    WCHAR t[16];
+    for (int i = 0; i < 7 && i < c->n; i++) {
+        wfmt(t, 16, L"%06llX", (unsigned long long)RgbToHex(src[i]));
+        SetWindowTextW(c->ed[i], t);
+    }
+    if (c->n > 7) SetWindowTextW(c->ed[7], L"100");
 }
 
 // 自绘按钮：暗色圆角，与主窗同一视觉语言。默认钮（确定）强调色底，
@@ -3831,10 +4011,12 @@ static void OnDlgCommand(HWND h, WPARAM w)
         return;
     }
     if (c->settings) { HandleSettingsCommand(h, id, code); return; }
+    if (code == BN_CLICKED && id == DLG_RESET) { DlgResetColors(c); return; }
     // 只在按钮真正被点击时打开浏览框（否则输入框的 EN_* 通知会误触发）
-    if (code == BN_CLICKED && id >= DLG_BROWSE && id < DLG_BROWSE + 6) {
+    if (code == BN_CLICKED && id >= DLG_BROWSE && id < DLG_BROWSE + c->n) {
         int i = id - DLG_BROWSE;
         if (c->f[i].mode == 1) BrowseForFile(c->ed[i]);
+        else if (c->f[i].mode == 2) PickColor(h, c->ed[i]);
     }
 }
 
@@ -3893,9 +4075,11 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM w, LPARAM l)
                                FillRect((HDC)w, &rc, g_brPanel);  return 1; }
     case WM_PAINT:             OnDlgPaint(h);                      return 0;
     case WM_DRAWITEM:          OnDlgDrawItem((const DRAWITEMSTRUCT *)l); return TRUE;
-    case WM_CTLCOLORSTATIC:    SetBkMode((HDC)w, TRANSPARENT);
-                               SetTextColor((HDC)w, C_DIM);
-                                                     return (LRESULT)g_brPanel;
+    case WM_CTLCOLORSTATIC:  { int cid = GetDlgCtrlID((HWND)l);
+                               SetBkMode((HDC)w, TRANSPARENT);
+                               // 数值行的读数用正文色：和标签同色就看不出“这是当前值”
+                               SetTextColor((HDC)w, (cid == IDS_OPACITY_VAL || cid == IDS_CELL_VAL) ? C_TEXT : C_DIM);
+                                                     return (LRESULT)g_brPanel; }
     case WM_CTLCOLOREDIT:      SetTextColor((HDC)w, C_TEXT);
                                SetBkColor((HDC)w, C_CELL);
                                                      return (LRESULT)g_brCell;
@@ -3987,7 +4171,7 @@ static void ShowSettingsDialog(void)
     c->rowH    = S_(40);
     c->labW    = S_(96);
     c->settings = TRUE;
-    int dlgH = c->titleH + S_(16) + 6 * c->rowH + S_(10) + S_(32) + S_(16);
+    int dlgH = c->titleH + S_(16) + SET_ROWS * c->rowH + S_(10) + S_(32) + S_(16);
 
     RECT or_;
     GetWindowRect(g_hwnd, &or_);
@@ -4012,6 +4196,10 @@ static void CloseSettings(void)
 static void RefreshSettings(void)
 {
     if (g_set.hwnd && IsWindow(g_set.hwnd)) {
+        // 读数不会自己跟着变量走：外观框里改完不透明度，页上的数字得同步
+        StepValue(g_set.hwnd, IDS_OPACITY_VAL, g_opacity);
+        StepValue(g_set.hwnd, IDS_CELL_VAL, g_cellBase);
+        StepLimits(g_set.hwnd);       // 尺寸可能被 Ctrl+滚轮顶到边界，按钮可用态跟着变
         InvalidateRect(g_set.hwnd, NULL, FALSE);
         InvalidateDlgChildren(g_set.hwnd);
     }
@@ -4043,14 +4231,14 @@ static void ShowAppearanceDialog(HWND owner)
     wfmt(dim, 8, L"%06llX", (unsigned long long)RgbToHex(C_DIM));
     wfmt(alpha, 8, L"%d", g_opacity);
     DlgField f[8] = {
-        { L"背景色:",         bg,     8, 0 },
-        { L"侧栏色:",         side,   8, 0 },
-        { L"格子色:",         cell,   8, 0 },
-        { L"强调色:",         accent, 8, 0 },
-        { L"选中绿:",         accel,  8, 0 },
-        { L"文字色:",         text,   8, 0 },
-        { L"次要文字色:",     dim,    8, 0 },
-        { L"不透明度:",       alpha, 8, 0 },
+        { L"背景色:",         bg,     8, 2 },
+        { L"侧栏色:",         side,   8, 2 },
+        { L"格子色:",         cell,   8, 2 },
+        { L"强调色:",         accent, 8, 2 },
+        { L"选中绿:",         accel,  8, 2 },
+        { L"文字色:",         text,   8, 2 },
+        { L"次要文字色:",     dim,    8, 2 },
+        { L"不透明度:",       alpha, 8, 0 },   // 数字不是颜色：保留键盘输入
     };
     if (!RunDialog(owner, L"外观设置（颜色按 RRGGBB，可带 #）", f, 8)) return;
 
@@ -4080,6 +4268,7 @@ static void ShowAppearanceDialog(HWND owner)
     g_opacity = op;
     SaveConfig();
     ApplyTheme();
+    RefreshSettings();
     FlashMsg(L"外观已应用");
 }
 
@@ -4431,6 +4620,7 @@ static void ShowCellMenu(int vi)
                 NameFromPath(it->path, it->name, 48);
             if (wcmp_(oldPath, it->path))   // 目标变了：丢掉旧图标，绘制时按新目标重载
                 DropIcon(ii);
+            ViewDirty();                    // 名字/提示/路径都可能改了：过滤视图必须重建（与粘贴路径同一协议）
             SyncAndSave();
         }
         break;
@@ -4640,6 +4830,10 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
                         in  = p->pt.x >= wa.right - EDGE_TOUCH
                               && p->pt.y >= wa.top + EDGE_INSET && p->pt.y <= wa.bottom - EDGE_INSET;
                         out = p->pt.x < wa.right - EDGE_RELEASE;
+                    } else if (g_dock == DOCK_BOTTOM) {
+                        in  = p->pt.y >= wa.bottom - EDGE_TOUCH
+                              && p->pt.x >= wa.left + EDGE_INSET && p->pt.x <= wa.right - EDGE_INSET;
+                        out = p->pt.y < wa.bottom - EDGE_RELEASE;
                     }
                     if (in && !s_edgeIn) {
                         s_edgeIn = TRUE;
@@ -4754,6 +4948,8 @@ static void OnCreate(HWND h)
         HotkeyName(t, 40);
         wfmt(msg, 128, L"唤醒快捷键 %s 被其他程序占用：请从托盘菜单更换，或改用托盘/桌面双击唤醒", t);
         TrayBalloon(msg);
+    } else {
+        g_hotOk = TRUE;
     }
     SetTimer(h, TIMER_HIDE, 120, NULL);
     // 托盘图标
@@ -5439,6 +5635,17 @@ static LPITEMIDLIST PidlJoin(LPCITEMIDLIST a, LPCITEMIDLIST b)
 // CFSTR_SHELLIDLIST 落放：文件系统项取路径；取不到的是虚拟项（回收站…），
 // 存桌面绝对解析名（"::{CLSID}"，ShellExecuteW 认它可直接启动），显示名
 // 另取（"回收站"）——解析名推不出可读名。返回落位的条目数
+static BOOL PidlTermIn(const BYTE *b, const BYTE *end)   // 链必须在 [b, end) 内碰到 0 终结符
+{
+    while (b + 2 <= end) {
+        WORD cb;
+        memcpy(&cb, b, sizeof cb);   // PIDL 不保证对齐
+        if (!cb) return TRUE;
+        b += cb;
+    }
+    return FALSE;
+}
+
 static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
 {
     FORMATETC ft = { (CLIPFORMAT)g_cfShellIdList, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
@@ -5448,14 +5655,18 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
     CIDA *cid = (CIDA *)GlobalLock(med.hGlobal);
     SIZE_T gsz = cid ? GlobalSize(med.hGlobal) : 0;
     // 尺寸防御：cidl 不越上限，aoffset[0..cidl] 全体在分配内（否则 k 递增时
-    // 读 aoffset[k] 本身就越界），偏移比较升 64 位防 UINT 回绕
+    // 读 aoffset[k] 本身就越界），偏移比较升 64 位防 UINT 回绕；根 PIDL 还必须在
+    // 分配内终结——aoffset 只管起点，链每步可跳 64KB，断链逃出去就是任意读
+    const BYTE *base = (const BYTE *)cid, *end = base + gsz;
     if (cid && gsz >= sizeof(CIDA) && cid->cidl <= MAX_ITEMS &&
         (SIZE_T)cid->aoffset[0] + 2 <= gsz &&
-        gsz >= sizeof(CIDA) + 4 * (SIZE_T)cid->cidl) {
+        gsz >= sizeof(CIDA) + 4 * (SIZE_T)cid->cidl &&
+        PidlTermIn(base + cid->aoffset[0], end)) {
         DropCtx c;
         DropBegin(&c, p, (int)cid->cidl);
         for (UINT k = 1; k <= cid->cidl; k++) {
             if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;           // 越界防御
+            if (!PidlTermIn(base + cid->aoffset[k], end)) break;    // 断链防御
             LPITEMIDLIST full = PidlJoin(
                 (LPCITEMIDLIST)((const BYTE *)cid + cid->aoffset[0]),
                 (LPCITEMIDLIST)((const BYTE *)cid + cid->aoffset[k]));
@@ -5917,6 +6128,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_APP_DRAGWAKE:      if (!IsWindowVisible(h) && !g_dlgOpen)
                                    SetTimer(h, TIMER_DRAGDWELL, DRAG_WAKE_DWELL_MS, NULL);
                                                                         return 0;
+    case WM_APP_PRELOAD:       {
+        // 静默驻留时预热图标：首帧不必等 48 项 × ~5ms 的 Shell 提取（~400ms）。
+        // 逐条 PostMessage 而非后台线程：提取结果不跨线程共享，无竞态；
+        // 消息在空闲时才派发，用户真唤醒时绘制照旧优先
+        int i = (int)w;
+        if (i < g_nItems) {
+            EnsureIcon(i);
+            PostMessageW(h, WM_APP_PRELOAD, i + 1, 0);
+        } else TrimWS();       // 预完毕回落工作集：预热不该变成常驻开销
+                                                                        return 0; }
     case WM_DESTROY:           OnDestroy(h);                             return 0;
     default:                                                             break;
     }
@@ -6072,6 +6293,8 @@ static int AppMain(HINSTANCE inst)
     // 唤醒时 ShowLauncher 重启）；失效清理延到首次唤醒（托盘就绪不等磁盘）
     g_needPrune = TRUE;
     ShowWindow(g_hwnd, SW_HIDE);
+    // 图标预热从静默驻留开始：把首次唤醒的 Shell 提取开销提前到用户看不见的时候
+    PostMessageW(g_hwnd, WM_APP_PRELOAD, 0, 0);
     KillTimer(g_hwnd, TIMER_HIDE);
     ReleaseMemBuffer();                // 双缓冲 ~2MB 从未被画过：直接放
     TrimWS();                          // 托盘就绪即回落低位工作集（软调入按需，无感）
