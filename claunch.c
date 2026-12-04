@@ -200,8 +200,22 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 // 与间隙分离，去掉"满屏盒子"的噪声。强调色统一驱动焦点态。
 // 实际取值走 g_pal：启动时按 [Theme] 段的 Preset/颜色键合成，绘制只读变量。
 typedef struct {
-    COLORREF bg, side, cell, cellHi, line, accent, accel, text, dim,
-             panel, shadow, sideSel, bad, close, closePr, btnPr;
+    COLORREF bg;       // 窗口底
+    COLORREF side;     // 侧栏底
+    COLORREF cell;     // 格子底
+    COLORREF cellHi;   // 格子悬停底
+    COLORREF line;     // 分隔线/边框
+    COLORREF accent;   // 强调色：焦点环、主按钮
+    COLORREF accel;    // 选中分组高亮
+    COLORREF text;     // 主文字
+    COLORREF dim;      // 次要文字
+    COLORREF panel;    // 卡片/对话框底
+    COLORREF shadow;   // 卡片假阴影
+    COLORREF sideSel;  // 选中分组胶囊底
+    COLORREF bad;      // 失败反馈文字
+    COLORREF close;    // 关闭钮悬停底
+    COLORREF closePr;  // 关闭钮按下底
+    COLORREF btnPr;    // 按钮按下底
 } Palette;
 
 static const Palette kPaletteDark = {
@@ -255,6 +269,7 @@ static BOOL    g_gridLines = TRUE;  // 格子线条/卡片底：关掉后只留�
 #define C_CLOSE     (g_pal.close)
 #define C_CLOSE_PR  (g_pal.closePr)
 #define C_BTN_PR    (g_pal.btnPr)
+#define C_ON_ACCENT RGB(255, 255, 255)   // 强调底上的前景：不随主题反色
 
 // ---------------------------------------------------------------- 数据
 // 字段按访问热度排列：绘制只碰 name/icon/group/ownIcon/iconTried（同一缓存行），
@@ -679,7 +694,7 @@ static BOOL IsSepW(WCHAR c)
            c == L',' || c == L'，';
 }
 
-// ---------------------------------------------------------------- 拼音首字母（中文搜索）
+// ---------------------------------------------------------------- 拼音首字母
 // 常用字拼音首字母表（人工维护，~1800 常用字；生僻字不收录=不参与匹配，
 // 多音字取最常用读法）。启动建一次 O(1) 映射，搜索零开销、不连输入法
 static const WCHAR *PINYIN_GROUPS[26] = {
@@ -1055,7 +1070,7 @@ static int BtnAt(POINT p)
     return 0;
 }
 
-// ---------------------------------------------------------------- 图标（按需加载）
+// ---------------------------------------------------------------- 图标
 // 轻量链优先：PrivateExtractIconsW → ExtractIconExW/资源映射 → 注册表关联链，
 // 全部失败才 SHGetFileInfo 兜底——它会拖来 ~15MB 常驻 shell 图标管线，
 // 代价只由轻量链解不出的文件类型（如打包应用关联）承担
@@ -1117,7 +1132,7 @@ static HICON IconFromImage(const WCHAR *path, int want, int idx)
     return NULL;
 }
 
-// ---------------------------------------------------------------- .lnk 解析（MS-SHLLINK 最小实现）
+// ---------------------------------------------------------------- .lnk 解析
 // 图标和启动都不过 shell。字段缺失不算失败（target/iconLoc 为空即无），越界才拒绝。
 typedef struct {
     WCHAR target[MAX_PATH];
@@ -1471,7 +1486,7 @@ static void RefreshVirtualIcons(void)
     }
 }
 
-// ---------------------------------------------------------------- 相对路径（issue #1：U 盘便携）
+// ---------------------------------------------------------------- 相对路径
 // 相对 → 绝对（以 exe 目录为基准）。盘符/UNC/URL/“::”解析名一律原样返回——
 // 相对路径的定义就是“不含冒号且不以 \\ 开头”。返回值可能指向入参也可能指向
 // out：调用方按只读用，不长期持有
@@ -1694,7 +1709,7 @@ static void EnsureSlot(int slot)
     }
 }
 
-// ---------------------------------------------------------------- 撤销（快照式）
+// ---------------------------------------------------------------- 撤销
 // 破坏性操作（清格/删格/删组/粘贴覆盖/整批拖放/格子换组）前压入全量状态快照，
 // Ctrl+Z 弹出恢复。紧凑序列化：空格只占 2 字节（内容标志+组号），非空格才带
 // 全部文本字段——典型配置几十 KB，128 条全满最坏 ~150KB/层；HeapAlloc 按需
@@ -1784,7 +1799,7 @@ static BOOL UndoPop(void)
     return TRUE;
 }
 
-// ---------------------------------------------------------------- 槽位操作（插入/删除/清空）
+// ---------------------------------------------------------------- 槽位操作
 // 槽位模型：格子是固定槽位，条目住在槽位里。清空不挪其他格子；插入/删除才挪。
 
 // 三种槽位操作共用的收尾：视图重算 + 滚动钳制 + 数据变更统一收尾
@@ -1978,7 +1993,7 @@ static void OpenLocation(const WCHAR *path)
     CreateRun(L"explorer.exe", args, L"");
 }
 
-// ---------------------------------------------------------------- 配置：流式读写（低内存）
+// ---------------------------------------------------------------- 配置 I/O
 static void IniPath(void)
 {
     GetModuleFileNameW(NULL, g_ini, MAX_PATH);
@@ -2100,25 +2115,42 @@ static BOOL ParseHexColor(const WCHAR *s, COLORREF *out)
     return TRUE;
 }
 
+// 调色板键表：ini 键名 / g_pal 字段偏移 / 外观对话框标签（NULL = 只走配置，不进对话框）。
+// [Theme] 段的读、写、外观对话框七色、恢复默认全从这张表派生——加一个颜色只改这里，
+// CI 不变量负责核对表与 Palette 字段一一对应（加了字段忘加键 = 该项不落盘）
+typedef struct { const WCHAR *key; size_t off; const WCHAR *label; } PalKey;
+
+static const PalKey kPalKeys[] = {
+    { L"Bg",      offsetof(Palette, bg),      L"背景色:"     },
+    { L"Side",    offsetof(Palette, side),    L"侧栏色:"     },
+    { L"Cell",    offsetof(Palette, cell),    L"格子色:"     },
+    { L"CellHi",  offsetof(Palette, cellHi),  NULL           },
+    { L"Line",    offsetof(Palette, line),    NULL           },
+    { L"Accent",  offsetof(Palette, accent),  L"强调色:"     },
+    { L"Accel",   offsetof(Palette, accel),   L"选中绿:"     },
+    { L"Text",    offsetof(Palette, text),    L"文字色:"     },
+    { L"Dim",     offsetof(Palette, dim),     L"次要文字色:" },
+    { L"Panel",   offsetof(Palette, panel),   NULL           },
+    { L"Shadow",  offsetof(Palette, shadow),  NULL           },
+    { L"SideSel", offsetof(Palette, sideSel), NULL           },
+    { L"Bad",     offsetof(Palette, bad),     NULL           },
+    { L"Close",   offsetof(Palette, close),   NULL           },
+    { L"ClosePr", offsetof(Palette, closePr), NULL           },
+    { L"BtnPr",   offsetof(Palette, btnPr),   NULL           },
+};
+
+// 预设 → 基准调色板。自定义主题以深色为基底，再按七色派生（见 PaletteDerive）
+static const Palette *PresetPalette(int theme)
+{
+    return theme == THEME_LIGHT ? &kPaletteLight : &kPaletteDark;
+}
+
 // 键名 → 调色板字段。大小写按配置惯例精确匹配（写出去的就是这些名字）
 static COLORREF *PaletteField(const WCHAR *key)
 {
-    if (!wcmp_(key, L"Bg"))      return &g_pal.bg;
-    if (!wcmp_(key, L"Side"))    return &g_pal.side;
-    if (!wcmp_(key, L"Cell"))    return &g_pal.cell;
-    if (!wcmp_(key, L"CellHi"))  return &g_pal.cellHi;
-    if (!wcmp_(key, L"Line"))    return &g_pal.line;
-    if (!wcmp_(key, L"Accent"))  return &g_pal.accent;
-    if (!wcmp_(key, L"Accel"))   return &g_pal.accel;
-    if (!wcmp_(key, L"Text"))    return &g_pal.text;
-    if (!wcmp_(key, L"Dim"))     return &g_pal.dim;
-    if (!wcmp_(key, L"Panel"))   return &g_pal.panel;
-    if (!wcmp_(key, L"Shadow"))  return &g_pal.shadow;
-    if (!wcmp_(key, L"SideSel")) return &g_pal.sideSel;
-    if (!wcmp_(key, L"Bad"))     return &g_pal.bad;
-    if (!wcmp_(key, L"Close"))   return &g_pal.close;
-    if (!wcmp_(key, L"ClosePr")) return &g_pal.closePr;
-    if (!wcmp_(key, L"BtnPr"))   return &g_pal.btnPr;
+    for (int i = 0, n = (int)_countof(kPalKeys); i < n; i++)
+        if (!wcmp_(key, kPalKeys[i].key))
+            return (COLORREF *)((BYTE *)&g_pal + kPalKeys[i].off);
     return NULL;
 }
 
@@ -2174,9 +2206,9 @@ static void LoadConfig(void)
             else if (!wcmp_(key, L"Rect"))    wcpy(rect, 64, val);
         } else if (!wcmp_(section, L"Theme")) {
             if (!wcmp_(key, L"Preset")) {
-                if (!wcmp_(val, L"light"))       { g_theme = THEME_LIGHT;  g_pal = kPaletteLight; }
-                else if (!wcmp_(val, L"custom")) { g_theme = THEME_CUSTOM; g_pal = kPaletteDark; }
-                else                             { g_theme = THEME_DARK;   g_pal = kPaletteDark; }
+                g_theme = !wcmp_(val, L"light")  ? THEME_LIGHT :
+                          !wcmp_(val, L"custom") ? THEME_CUSTOM : THEME_DARK;
+                g_pal = *PresetPalette(g_theme);   // 颜色键在此之上覆盖
             } else if (!wcmp_(key, L"Alpha")) {
                 int v = wToI(val);
                 g_opacity = v < 30 ? 30 : v > 100 ? 100 : v;
@@ -2261,22 +2293,9 @@ static void SaveConfig(void)
     FmtLine(L"[Theme]\r\n");
     FmtLine(L"Preset=%s\r\n", g_theme == THEME_LIGHT ? L"light" :
                              g_theme == THEME_CUSTOM ? L"custom" : L"dark");
-    FmtLine(L"Bg=%06llX\r\n",      (unsigned long long)RgbToHex(C_BG));
-    FmtLine(L"Side=%06llX\r\n",    (unsigned long long)RgbToHex(C_SIDE));
-    FmtLine(L"Cell=%06llX\r\n",    (unsigned long long)RgbToHex(C_CELL));
-    FmtLine(L"CellHi=%06llX\r\n",  (unsigned long long)RgbToHex(C_CELL_HI));
-    FmtLine(L"Line=%06llX\r\n",    (unsigned long long)RgbToHex(C_LINE));
-    FmtLine(L"Accent=%06llX\r\n",  (unsigned long long)RgbToHex(C_ACCENT));
-    FmtLine(L"Accel=%06llX\r\n",   (unsigned long long)RgbToHex(C_ACCEL));
-    FmtLine(L"Text=%06llX\r\n",    (unsigned long long)RgbToHex(C_TEXT));
-    FmtLine(L"Dim=%06llX\r\n",     (unsigned long long)RgbToHex(C_DIM));
-    FmtLine(L"Panel=%06llX\r\n",   (unsigned long long)RgbToHex(C_PANEL));
-    FmtLine(L"Shadow=%06llX\r\n",  (unsigned long long)RgbToHex(C_SHADOW));
-    FmtLine(L"SideSel=%06llX\r\n", (unsigned long long)RgbToHex(C_SIDE_SEL));
-    FmtLine(L"Bad=%06llX\r\n",     (unsigned long long)RgbToHex(C_BAD));
-    FmtLine(L"Close=%06llX\r\n",   (unsigned long long)RgbToHex(C_CLOSE));
-    FmtLine(L"ClosePr=%06llX\r\n", (unsigned long long)RgbToHex(C_CLOSE_PR));
-    FmtLine(L"BtnPr=%06llX\r\n",   (unsigned long long)RgbToHex(C_BTN_PR));
+    for (int i = 0, n = (int)_countof(kPalKeys); i < n; i++)
+        FmtLine(L"%s=%06llX\r\n", kPalKeys[i].key,
+                (unsigned long long)RgbToHex(*(COLORREF *)((BYTE *)&g_pal + kPalKeys[i].off)));
     FmtLine(L"Alpha=%d\r\n", g_opacity);
     FmtLine(L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
     FmtLine(L"[Groups]\r\n");
@@ -2310,6 +2329,16 @@ static void SaveConfig(void)
 }
 
 static void RefreshSettings(void);   // 定义在后面：缩放也要刷新已开的设置页读数
+static void ApplyTheme(void);        // 定义在资源节：设置落地要重建整套 GDI
+
+// 设置落地后的统一收尾：主题/透明度/自定义色改完必须三件事一起做——重建 GDI、
+// 落盘、刷新设置页读数。少一件就是「界面没变」或「重启后回到旧值」，别再手写
+static void CommitSettings(void)
+{
+    ApplyTheme();
+    SaveConfig();
+    RefreshSettings();
+}
 
 // 应用格子缩放（Ctrl+滚轮）：重算列数、按新尺寸重载图标、钳制滚动、整窗重绘。
 // 落盘防抖：连续缩放手势只写一次配置（由 TIMER_HIDE 心跳代劳）
@@ -2329,7 +2358,7 @@ static void ApplyCellBase(int v)
     RefreshSettings();        // 设置页开着时“格子大小”读数跟着走
 }
 
-// ---------------------------------------------------------------- 剪贴板（Ctrl+C/V 复制格子）
+// ---------------------------------------------------------------- 剪贴板
 // 双格式：私有格式存全字段（本程序自识别），另附一份 CF_UNICODETEXT 路径，
 // 复制出来的内容也能粘到别的程序里。粘贴目标：悬停格（空格也填），
 // 没有悬停格就追加到当前组
@@ -2800,7 +2829,7 @@ static void MakeGdiObjects(void)
     g_brBtnPress = CreateSolidBrush(C_BTN_PR);    // 钉住·按下底
     g_brClose    = CreateSolidBrush(C_CLOSE);     // 关闭·悬停底
     g_brClosePr  = CreateSolidBrush(C_CLOSE_PR);  // 关闭·按下底
-    g_brWhite    = CreateSolidBrush(RGB(255, 255, 255));   // 强调底上的白元素
+    g_brWhite    = CreateSolidBrush(C_ON_ACCENT);   // 强调底上的白元素
 }
 
 static void MakeFontsAndBrushes(void)
@@ -2818,6 +2847,17 @@ static COLORREF MixColor(COLORREF a, COLORREF b, int pct)
     return RGB(aR + (bR - aR) * pct / 100,
                aG + (bG - aG) * pct / 100,
                aB + (bB - aB) * pct / 100);
+}
+
+// 自定义主题的派生色：只由七个核心色算出，改基色整套跟着走，不会半套新半套旧
+static void PaletteDerive(Palette *p)
+{
+    p->cellHi  = MixColor(p->cell, p->text, 12);
+    p->line    = MixColor(p->bg,   p->text, 14);
+    p->panel   = MixColor(p->bg,   p->text, 7);
+    p->shadow  = MixColor(p->bg,   RGB(0, 0, 0), 30);
+    p->sideSel = MixColor(p->side, p->accel, 14);
+    p->btnPr   = MixColor(p->cell, RGB(0, 0, 0), 8);
 }
 
 // 主题落地：GDI 整套重建 + 稳态不透明度收敛 + 整窗重绘。
@@ -3472,7 +3512,7 @@ static PFN_GetOpenFileNameW GetOpenFileProc(void)
     return p;
 }
 
-// ---------------------------------------------------------------- 对话框（格子属性 / 重命名）
+// ---------------------------------------------------------------- 对话框
 typedef struct {
     HWND     hwnd;
     WCHAR    title[64];
@@ -3645,7 +3685,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
             on = g_dock == id - IDS_DOCK_OFF;
         DrawRoundFill(dc, r, on ? g_brAccent : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
                       on ? g_penAccent : g_penLine);
-        DrawCenteredText(dc, r, txt, on ? RGB(255, 255, 255) : hov ? C_TEXT : C_DIM);
+        DrawCenteredText(dc, r, txt, on ? C_ON_ACCENT : hov ? C_TEXT : C_DIM);
         break;
     }
     case IDS_PIN:
@@ -3683,7 +3723,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     }
     case DLG_CANCEL:                  // 关闭 = 主按钮，强调色底
         DrawRoundFill(dc, r, g_brAccent, g_penAccent);
-        DrawCenteredText(dc, r, txt, RGB(255, 255, 255));
+        DrawCenteredText(dc, r, txt, C_ON_ACCENT);
         break;
     case IDS_HOTKEY: {                // 键名左对齐 + 右侧提示
         DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
@@ -3853,9 +3893,7 @@ static void HandleSettingsCommand(HWND h, int id, int code)
         v = v < 30 ? 30 : v > 100 ? 100 : v;     // 与 ini 读取同钳制
         if (v == g_opacity) break;               // 碰上下限：不写盘、不闪结果
         g_opacity = v;
-        ApplyTheme();                            // 稳态 alpha 收敛 + 整窗重绘
-        SaveConfig();
-        RefreshSettings();                       // 读数 + 两侧按钮可用态
+        CommitSettings();                        // 稳态 alpha 收敛 + 落盘 + 读数/按钮态
         break;
     }
     case IDS_CELL_DEC:
@@ -3963,14 +4001,16 @@ static void OnDlgCreate(HWND h)
 // 不透明度归 100。只改编辑框内容，仍需按确定才落盘——与手输同一语义
 static void DlgResetColors(DlgCtx *c)
 {
-    const Palette *p = (g_theme == THEME_LIGHT) ? &kPaletteLight : &kPaletteDark;
-    COLORREF src[7] = { p->bg, p->side, p->cell, p->accent, p->accel, p->text, p->dim };
+    const Palette *p = PresetPalette(g_theme);
     WCHAR t[16];
-    for (int i = 0; i < 7 && i < c->n; i++) {
-        wfmt(t, 16, L"%06llX", (unsigned long long)RgbToHex(src[i]));
-        SetWindowTextW(c->ed[i], t);
+    int k = 0;
+    for (int i = 0, n = (int)_countof(kPalKeys); i < n && k < c->n; i++) {
+        if (!kPalKeys[i].label) continue;
+        wfmt(t, 16, L"%06llX",
+             (unsigned long long)RgbToHex(*(const COLORREF *)((const BYTE *)p + kPalKeys[i].off)));
+        SetWindowTextW(c->ed[k++], t);
     }
-    if (c->n > 7) SetWindowTextW(c->ed[7], L"100");
+    if (k < c->n) SetWindowTextW(c->ed[k], L"100");   // 第 8 栏：不透明度归 100
 }
 
 // 自绘按钮：暗色圆角，与主窗同一视觉语言。默认钮（确定）强调色底，
@@ -4056,7 +4096,7 @@ static LRESULT OnDlgNcHitTest(HWND h, LPARAM l)
     return 0;
 }
 
-// ---------------------------------------------------------------- 对话框
+// ---------------------------------------------------------------- 对话框：分发
 static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
@@ -4210,10 +4250,8 @@ static void SetThemePreset(int preset)
 {
     if (preset != THEME_CUSTOM && g_theme == preset) return;   // 已在该预设：无需重写盘
     g_theme = preset;
-    g_pal = preset == THEME_LIGHT ? kPaletteLight : kPaletteDark;
-    SaveConfig();
-    ApplyTheme();
-    RefreshSettings();
+    g_pal = *PresetPalette(preset);
+    CommitSettings();
 }
 
 // 自定义外观：七个核心色 + 不透明度。颜色按 RRGGBB 手填，任一项非法整单拒绝；
@@ -4221,54 +4259,45 @@ static void SetThemePreset(int preset)
 // 不把预设改写为自定义
 static void ShowAppearanceDialog(HWND owner)
 {
-    WCHAR bg[8], side[8], cell[8], accent[8], accel[8], text[8], dim[8], alpha[8];
-    wfmt(bg, 8, L"%06llX", (unsigned long long)RgbToHex(C_BG));
-    wfmt(side, 8, L"%06llX", (unsigned long long)RgbToHex(C_SIDE));
-    wfmt(cell, 8, L"%06llX", (unsigned long long)RgbToHex(C_CELL));
-    wfmt(accent, 8, L"%06llX", (unsigned long long)RgbToHex(C_ACCENT));
-    wfmt(accel, 8, L"%06llX", (unsigned long long)RgbToHex(C_ACCEL));
-    wfmt(text, 8, L"%06llX", (unsigned long long)RgbToHex(C_TEXT));
-    wfmt(dim, 8, L"%06llX", (unsigned long long)RgbToHex(C_DIM));
-    wfmt(alpha, 8, L"%d", g_opacity);
-    DlgField f[8] = {
-        { L"背景色:",         bg,     8, 2 },
-        { L"侧栏色:",         side,   8, 2 },
-        { L"格子色:",         cell,   8, 2 },
-        { L"强调色:",         accent, 8, 2 },
-        { L"选中绿:",         accel,  8, 2 },
-        { L"文字色:",         text,   8, 2 },
-        { L"次要文字色:",     dim,    8, 2 },
-        { L"不透明度:",       alpha, 8, 0 },   // 数字不是颜色：保留键盘输入
-    };
-    if (!RunDialog(owner, L"外观设置（颜色按 RRGGBB，可带 #）", f, 8)) return;
-
-    COLORREF nb, ns, nc, na, nac, nt, nd;
-    if (!ParseHexColor(bg, &nb) || !ParseHexColor(side, &ns) || !ParseHexColor(cell, &nc) ||
-        !ParseHexColor(accent, &na) || !ParseHexColor(accel, &nac) ||
-        !ParseHexColor(text, &nt) || !ParseHexColor(dim, &nd)) {
-        FlashMsg(L"颜色格式应为 RRGGBB（6 位十六进制）");
-        return;
+    WCHAR buf[9][8];      // 七个颜色 + 不透明度：行序与 kPalKeys 的 label 行一致
+    size_t off[9];
+    DlgField f[9];
+    int n = 0;
+    for (int i = 0, m = (int)_countof(kPalKeys); i < m; i++) {
+        if (!kPalKeys[i].label) continue;
+        off[n] = kPalKeys[i].off;
+        wfmt(buf[n], 8, L"%06llX",
+             (unsigned long long)RgbToHex(*(COLORREF *)((BYTE *)&g_pal + off[n])));
+        f[n] = (DlgField){ kPalKeys[i].label, buf[n], 8, 2 };
+        n++;
     }
-    int op = wToI(alpha);
+    int iOpacity = n;
+    wfmt(buf[n], 8, L"%d", g_opacity);
+    f[n] = (DlgField){ L"不透明度:", buf[n], 8, 0 };   // 数字不是颜色：保留键盘输入
+    n++;
+    if (!RunDialog(owner, L"外观设置（颜色按 RRGGBB，可带 #）", f, n)) return;
+
+    Palette np = g_pal;                     // 先写副本：任一项非法整单拒绝
+    for (int i = 0; i < iOpacity; i++) {
+        if (!ParseHexColor(buf[i], (COLORREF *)((BYTE *)&np + off[i]))) {
+            FlashMsg(L"颜色格式应为 RRGGBB（6 位十六进制）");
+            return;
+        }
+    }
+    int op = wToI(buf[iOpacity]);
     if (op < 30 || op > 100) { FlashMsg(L"不透明度应为 30-100"); return; }
 
-    BOOL colorsSame = nb == C_BG && ns == C_SIDE && nc == C_CELL && na == C_ACCENT
-                   && nac == C_ACCEL && nt == C_TEXT && nd == C_DIM;
+    BOOL colorsSame = TRUE;
+    for (int i = 0; i < iOpacity; i++)
+        if (*(COLORREF *)((BYTE *)&np + off[i]) != *(COLORREF *)((BYTE *)&g_pal + off[i]))
+            colorsSame = FALSE;
     if (!colorsSame) {
-        g_pal.bg = nb; g_pal.side = ns; g_pal.cell = nc;
-        g_pal.accent = na; g_pal.accel = nac; g_pal.text = nt; g_pal.dim = nd;
-        g_pal.cellHi  = MixColor(nc, nt, 12);
-        g_pal.line    = MixColor(nb, nt, 14);
-        g_pal.panel   = MixColor(nb, nt, 7);
-        g_pal.shadow  = MixColor(nb, RGB(0, 0, 0), 30);
-        g_pal.sideSel = MixColor(ns, nac, 14);
-        g_pal.btnPr   = MixColor(nc, RGB(0, 0, 0), 8);
+        g_pal = np;
+        PaletteDerive(&g_pal);
         g_theme = THEME_CUSTOM;
     }
     g_opacity = op;
-    SaveConfig();
-    ApplyTheme();
-    RefreshSettings();
+    CommitSettings();
     FlashMsg(L"外观已应用");
 }
 
@@ -4446,7 +4475,7 @@ static void TrayRemove(void)
     if (g_trayIcon) { DestroyIcon(g_trayIcon); g_trayIcon = NULL; }
 }
 
-// ---------------------------------------------------------------- 热键捕获对话框
+// ---------------------------------------------------------------- 热键捕获
 // 模态小窗：按下“Ctrl/Alt 之一 + 主键”即录用，Esc（无修饰）取消。
 // 修饰键先按后松都常见——主键到达那一刻读实时修饰状态即当前组合。
 // Win 组合天然设不出（只读 Ctrl/Alt/Shift 三个键的实时状态）
@@ -4890,7 +4919,7 @@ static DWORD WINAPI HookThread(LPVOID arg)
 // ---------------------------------------------------------------- 窗口过程：消息处理
 // 每条消息一个小函数，WndProc 只做分发；顺序与 switch 分发表一致
 
-// ---------------------------------------------------------------- 唤醒快捷键（可配置）
+// ---------------------------------------------------------------- 唤醒快捷键
 static void ModsName(WCHAR *out, int cch, UINT mods)
 {
     out[0] = 0;
@@ -5510,7 +5539,7 @@ static void OnChar(WPARAM w)
     ApplyFilter();
 }
 
-// ---------------------------------------------------------------- 拖放（WM_DROPFILES + OLE 两路）
+// ---------------------------------------------------------------- 拖放
 // 文件走 CF_HDROP（老 WM_DROPFILES 协议与 OLE 拿到的是同一种 HDROP 句柄）；
 // 回收站/此电脑等虚拟项只有 CFSTR_SHELLIDLIST（PIDL），必须 OLE。两路共用
 // 同一套落位核心（DropBegin/DropApply/DropFinish），落点语义完全一致
@@ -5607,7 +5636,7 @@ static void OnDropFiles(HWND h, WPARAM w)
     DragFinish(hd);
 }
 
-// ---- OLE 拖放：shell 项 PIDL → 落位 ----------------------------------------
+// ---------------------------------------------------------------- OLE 拖放
 // CIDA 里 aoffset[0] 是父文件夹 PIDL、其后是相对条目。全 PIDL = 两者拼接
 //（桌面拖放时父 PIDL 为空，拼出来就是条目自身）。资源管理器同款逻辑
 static UINT PidlLen(LPCITEMIDLIST p)       // 含终结符的总字节数
@@ -6049,7 +6078,7 @@ static void OnDestroy(HWND h)
     PostQuitMessage(0);
 }
 
-// ---------------------------------------------------------------- 窗口过程
+// ---------------------------------------------------------------- 窗口过程：分发
 // 分发器：一屏读完，逻辑都在上面的处理函数里
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -6194,7 +6223,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-// ---------------------------------------------------------------- 入口
+// ---------------------------------------------------------------- 程序入口
 static HWND g_searchHit = NULL;
 
 static BOOL CALLBACK FindLauncherCb(HWND h, LPARAM lp)
@@ -6311,7 +6340,7 @@ static int AppMain(HINSTANCE inst)
 }
 
 
-// ---------------------------------------------------------------- 入口
+// ---------------------------------------------------------------- 无 CRT 入口
 // CLAUNCH_NOCRT：不链 CRT（libcmt/ucrt）的入口自举。开关在构建命令行里
 // 由 /D CLAUNCH_NOCRT + /NODEFAULTLIB + /ENTRY:wWinMainCRTStartup 打开（见 README）。
 // 少掉的正是 CRT 的启动开销（空 GUI 程序的地板就有 102KB）
