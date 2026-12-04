@@ -107,6 +107,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define WM_APP_DRAGWAKE  (WM_APP + 5)  // 钩子转发的“拖动进入面板静置区”：面板就地弹回（不抢前台）
 #define WM_APP_EDGEEWAKE (WM_APP + 6)  // 钩子转发的“光标贴上停靠边”：UI 线程确认后停靠弹出
 #define WM_APP_PRELOAD   (WM_APP + 7)  // 静默驻留时逐项预热图标（wParam=下一个条目下标）
+#define WM_APP_HOOKFAIL  (WM_APP + 8)  // 钩子线程装不上 WH_MOUSE_LL：UI 线程提示用户
 #define TIMER_HIDE      1
 #define TIMER_FADE      2
 #define TIMER_DRAGSCROLL 3   // 拖放悬停网格边缘的自动滚动
@@ -443,7 +444,7 @@ static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
 static void ModsName(WCHAR *out, int cch, UINT mods);   // 仅修饰键部分（捕获框预览用）
-static BOOL ApplyHotkey(HWND h);                  // 注册/更换唤醒快捷键（原子替换语义）
+static BOOL ApplyHotkey(HWND h);                  // 注册/更换唤醒快捷键（先撤后注）
 static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定义在托盘区）
 static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
@@ -607,7 +608,12 @@ static int wToI(const WCHAR *s)
     BOOL neg = (*s == L'-');
     if (neg || *s == L'+') s++;
     int v = 0;
-    while (*s >= L'0' && *s <= L'9') v = v * 10 + (int)(*s++ - L'0');
+    while (*s >= L'0' && *s <= L'9') {
+        int d = (int)(*s++ - L'0');
+        // 超 int 就饱和：ini 里 Cell=99999999999 这类值回绕成负数再钳制，是未定义行为
+        if (v > (0x7FFFFFFF - d) / 10) { v = 0x7FFFFFFF; continue; }
+        v = v * 10 + d;
+    }
     return neg ? -v : v;
 }
 
@@ -1147,9 +1153,9 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
     if (n < 0x4C) return FALSE;
     const BYTE *end = b + n;
     DWORD hdr   = *(const DWORD *)(b + 0x00);
+    if (hdr < 0x4C || hdr > n) return FALSE;   // 先验头部：hdr 是文件里读的，b+hdr 会回绕到缓冲之前
     DWORD flags = *(const DWORD *)(b + 0x14);
     DWORD hicon = *(const DWORD *)(b + 0x38);               // 头部 IconIndex
-    if (hdr < 0x4C || b + hdr > end) return FALSE;
     ZeroMemory(li, sizeof *li);
     const BYTE *p = b + hdr;
 
@@ -1230,7 +1236,7 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
         // CommonPathSuffix：本地路径的后半段（路径被拆开存时 LocalBasePath 只是
         // 前缀，完整目标 = LocalBasePath + CommonPathSuffix——漏掉它目标被截断）
         DWORD sfxoff = *(const DWORD *)(linfo + 0x18);
-        if (lhs >= 0x28 && lisz >= 0x24) {   // 同上：读 0x20..0x23，得块里真有这 4 字节
+        if (lhs >= 0x24 && lisz >= 0x24) {   // 同上：读 0x20..0x23，得块里真有这 4 字节（真实 Unicode .lnk 的 lhs 就是 0x24）
             DWORD soffu = *(const DWORD *)(linfo + 0x20);
             if (soffu && soffu + 2 <= lisz) {
                 const WCHAR *s = (const WCHAR *)(linfo + soffu);
@@ -1496,6 +1502,8 @@ static const WCHAR *AbsPath(const WCHAR *p, WCHAR out[MAX_PATH])
     if (p[0] == L'\\' && p[1] == L'\\') return p;            // UNC
     for (const WCHAR *q = p; *q; q++)
         if (*q == L':') return p;                            // 盘符/URL/::{CLSID}
+    // 拼不下就原样返回：截断后的路径可能指向另一个真实存在的文件（静默跑错程序）
+    if (wlen_(g_exeDir) + wlen_(p) >= MAX_PATH) return p;
     wcpy(out, MAX_PATH, g_exeDir);
     wcat(out, MAX_PATH, p);
     return out;
@@ -1814,6 +1822,8 @@ static void SlotOpRefresh(void)
 static void InsertSlotAt(int vi)
 {
     if (g_nItems >= MAX_ITEMS) return;
+    UndoPush();            // 插格让后面的槽位整体后移，是破坏性写：Ctrl+Z 能撤回
+    ClearFilter();         // 过滤视图下 vi 是搜索结果的格位，全量视图里对不上（与拖放同款）
     int at = ItemAtView(vi);
     int pos = (at >= 0) ? at : g_nItems;
     int g = TargetGroup();
@@ -1858,7 +1868,14 @@ static BOOL PruneInvalidItems(void)
         WCHAR abs[MAX_PATH];
         const WCHAR *p = AbsPath(g_items[i].path, abs);   // 相对路径不解析会被误判失效删除
         if (!p[0] || !PathCheckable(p)) { i++; continue; }
+        // 只修剪本地固定盘：U 盘/光盘没插时盘符还在、文件“不存在”，条目却是真身，
+        // 按失效删掉就是不可恢复的数据丢失（下次插上还得重配）
+        if (p[1] == L':') {
+            WCHAR root[4] = { p[0], L':', L'\\', 0 };
+            if (GetDriveTypeW(root) != DRIVE_FIXED) { i++; continue; }
+        }
         if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) {
+            if (!removed) UndoPush();      // 整批一次：修剪也能 Ctrl+Z 找回
             RemoveItemAt(i);
             removed = TRUE;
         } else {
@@ -1884,8 +1901,12 @@ static void DeleteGroup(int i)
         if (g_items[k].group == i) RemoveItemAt(k);
         else k++;
     }
-    if (i + 1 < g_nGroups)
+    if (i + 1 < g_nGroups) {
         memmove(&g_groups[i], &g_groups[i + 1], (size_t)(g_nGroups - i - 1) * sizeof(Group));
+        // 滚动位备忘录跟着分组顺移：否则删掉一组后，剩下的组全继承邻组的滚动位置
+        memmove(&g_scrollMemo[i], &g_scrollMemo[i + 1],
+                (size_t)(MAX_GROUPS - i - 1) * sizeof g_scrollMemo[0]);
+    }
     g_nGroups--;
     for (int k = 0; k < g_nItems; k++)
         if (g_items[k].group > i) g_items[k].group--;
@@ -2034,7 +2055,11 @@ static BOOL RdLine(RdCtx *r, WCHAR *out, int cch)
         if (n < (int)sizeof line) line[n++] = c;
     }
     if (n > 0 && line[n - 1] == '\r') n--;
-    int w = MultiByteToWideChar(CP_UTF8, 0, (char *)line, n, out, cch - 1);
+    // 先严格按 UTF-8 解：带 MB_ERR_INVALID_CHARS 才会失败，不带则非法字节被替换成 U+FFFD 后当作成功
+    // （手改成 ANSI 的 ini 会整行变成一串 U+FFFD，配合索引校验等于整份读不出），失败再退系统 ANSI
+    int w = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)line, n, out, cch - 1);
+    if (w <= 0) w = MultiByteToWideChar(CP_ACP, 0, (char *)line, n, out, cch - 1);
+    if (w < 0) w = 0;
     out[w] = 0;
     if (r->first) {
         r->first = FALSE;
@@ -2048,12 +2073,14 @@ static BOOL RdLine(RdCtx *r, WCHAR *out, int cch)
 static HANDLE g_outFile;
 static BYTE   g_outBuf[8192];
 static int    g_outLen;
+static BOOL   g_outErr;      // 写过但没写全：半截文件绝不能拿去替换好配置
 
 static void OutFlush(void)
 {
     if (!g_outLen) return;
     DWORD w = 0;
-    WriteFile(g_outFile, g_outBuf, (DWORD)g_outLen, &w, NULL);
+    if (!WriteFile(g_outFile, g_outBuf, (DWORD)g_outLen, &w, NULL) || w != (DWORD)g_outLen)
+        g_outErr = TRUE;
     g_outLen = 0;
 }
 
@@ -2163,6 +2190,7 @@ static void LoadConfig(void)
     g_firstRun = (r.f == INVALID_HANDLE_VALUE);   // 无配置=首跑：托盘就绪后给引导气球
 
     g_pinned = FALSE;
+    g_nItems = 0;                // 条目也从头开始：AddItemRaw 是追加式，重载不对零就会重复
     g_nGroups = 0;               // 分组完全用户自治：无内置“全部”，空配置兜底建“常用”
     g_pal = kPaletteDark;        // 主题缺省：深色；[Theme] 段在其上覆盖
     g_theme = THEME_DARK;
@@ -2220,10 +2248,12 @@ static void LoadConfig(void)
                 if (slot && ParseHexColor(val, &cv)) *slot = cv;
             }
         } else if (!wcmp_(section, L"Groups")) {
-            if (key[0] == L'G' && wToI(key + 1) == g_nGroups) AddGroup(val);
+            if (key[0] == L'G' && key[1] >= L'0' && key[1] <= L'9' && wToI(key + 1) == g_nGroups)
+                AddGroup(val);
         } else if (!wcmp_(section, L"Items")) {
             if (key[0] != L'I') continue;
-            if (wToI(key + 1) != g_nItems) continue;
+            int idx = wToI(key + 1);
+            if (key[1] < L'0' || key[1] > L'9' || idx != g_nItems) continue;
             WCHAR *f[5] = { 0, 0, 0, 0, 0 };
             int nf = 0;
             WCHAR *p = val;
@@ -2234,7 +2264,10 @@ static void LoadConfig(void)
                 *b = 0;
                 p = b + 1;
             }
-            if (nf < 2) continue;
+            if (nf < 2) {         // 坏行也占位：否则 g_nItems 卡住，后面所有 I(n) 行全对不上被丢
+                AddItemRaw(L"", L"", DefaultGroup(), NULL, NULL);
+                continue;
+            }
             int grp = (nf >= 3 && f[2][0]) ? wToI(f[2]) : 0;
             if (grp < 0 || grp >= g_nGroups) grp = DefaultGroup();
             AddItemRaw(f[0], f[1], grp,
@@ -2270,9 +2303,10 @@ static void SaveConfig(void)
     wcpy(tmp + len - 11, 12, L"claunch.tmp");
     HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) return;
+    if (f == INVALID_HANDLE_VALUE) { g_cfgDirty = TRUE; return; }   // 建不了临时件：保留 dirty 下次重试
     g_outFile = f;
     g_outLen = 0;
+    g_outErr = FALSE;
     static const BYTE bom[3] = { 0xEF, 0xBB, 0xBF };
     DWORD w = 0;
     WriteFile(f, bom, 3, &w, NULL);
@@ -2315,7 +2349,7 @@ static void SaveConfig(void)
                 SafeField(tp, 128, g_items[i].tip));
     }
     OutFlush();
-    BOOL bad = !FlushFileBuffers(f);       // 落到设备：替换前的最后保障
+    BOOL bad = g_outErr || !FlushFileBuffers(f);       // 写到设备：替换前的最后保障
     CloseHandle(f);
     // 替换失败（极少：旧 ini 被外部短暂独占）→ 删临时件、旧配置原封不动、
     // 保留 dirty 让下个心跳重试
@@ -2432,6 +2466,14 @@ static BOOL ClipGet(ClipItem *ci)
                 while (e > b && e[-1] <= L' ') e--;
                 *e = 0;
                 if (b != ci->path) { WCHAR *q = ci->path; while ((*q++ = *b++) != 0); }
+                // 属性框/命令行里复制来的路径常带一层引号："C:\a b.exe"。Windows
+                // 文件名不允许引号，成对包着就剥——留着 CreateProcess 找不到目标
+                int L = (int)wlen_(ci->path);
+                if (L >= 2 && ci->path[0] == L'"' && ci->path[L - 1] == L'"') {
+                    ci->path[L - 1] = 0;
+                    WCHAR *q = ci->path, *s2 = q + 1;
+                    while ((*q++ = *s2++) != 0);
+                }
                 if (ci->path[0]) {
                     NameFromPath(ci->path, ci->name, 48);
                     ok = TRUE;
@@ -2499,6 +2541,9 @@ static void ForceForeground(HWND h)
 // 淡入就位（唤醒与首启共用）：透明度从 0 起、淡入定时器启动、移出宽限清零
 static void StartFadeIn(void)
 {
+    // 已完整显示（淡入已走完：g_fadeDir==0 且可见）时再唤一次不该回到全透明重淡一遗——
+    // 托盘左键连点/二次启动都会打到这里，看得见地闪一下
+    if (IsWindowVisible(g_hwnd) && g_fadeDir == 0) return;
     g_outSince = 0;
     g_wakeAt = GetTickCount64();
     // 宽限只保护"唤醒后光标从未进过面板"的误唤醒；唤醒时光标已在面板上就免宽限，
@@ -2601,7 +2646,7 @@ static void ShowDocked(POINT pt)
     wr.bottom = wr.top + h;
     FitRectToWorkArea(&wr, &mi.rcWork);        // 兜底：面板不小于工作区时收进来
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNA);
+    if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
     StartFadeIn();
     SetTimer(g_hwnd, TIMER_HIDE, 120, NULL);
 }
@@ -3412,7 +3457,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     RECT hit;
-    for (int row = 0; row * g_cols < limit; row++) {
+    for (int row = 0; row * g_cols < limit && row * g_cols < g_slots; row++) {   // 不画越过 g_slots 的半行：那里没有命中区，看着能点实际是死区
         int y = g_titleH + row * step - g_scroll;
         if (y >= g_ch) break;                       // 整行在可视区下方
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
@@ -3448,6 +3493,9 @@ static void PaintGrid(HDC dc, const RECT *clip)
             } else {                    // 常规无边卡片：对象已是普通态，直接一枚 RoundRect
                 RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
             }
+            // 空槽到此为止：它没有图标/名字，而 ii 此时是 -1（槽位在视图条目之外）——
+            // 往下走就是 g_items[-1] 越界读写。外部拖放在空槽上悬停即可触发
+            if (empty) continue;
             if (!g_items[ii].iconTried) EnsureIcon(ii);     // 已解析的格子省一次调用
             // 滚动露出条带只切到格子的一段：图标/文字各自与脏区不相交就跳过，
             // 省掉 GDI 裁剪前的字形整形/图标解码开销（整格重绘时两判定恒真）
@@ -3918,7 +3966,7 @@ static void HandleSettingsCommand(HWND h, int id, int code)
         UINT nm = om, nv = ov;
         if (!RunHotkeyCapture(h, &nm, &nv)) break;
         g_hotMods = nm; g_hotVk = nv;
-        if (ApplyHotkey(g_hwnd)) {           // 注册成功=新组合生效（旧注册被原子替换）
+        if (ApplyHotkey(g_hwnd)) {           // 注册成功=新组合生效（旧组合已被撤掉）
             g_hotOk = TRUE;
             SaveConfig();
             WCHAR t[40], buf[64];
@@ -3927,8 +3975,11 @@ static void HandleSettingsCommand(HWND h, int id, int code)
             SetWindowTextW(GetDlgItem(h, IDS_HOTKEY), buf);
             InvalidateRect(GetDlgItem(h, IDS_HOTKEY), NULL, FALSE);
         } else {
-            g_hotMods = om; g_hotVk = ov;    // 旧注册还在（RegisterHotKey 同 ID 替换失败时原样保留）
-            TrayBalloon(L"该组合已被其他程序占用，已保留原快捷键");
+            g_hotMods = om; g_hotVk = ov;
+            // 先撤后注之间被别人抢走的窗口极小，但真丢了得说实话：菜单还显示着原键
+            g_hotOk = ApplyHotkey(g_hwnd);
+            TrayBalloon(g_hotOk ? L"该组合已被其他程序占用，已保留原快捷键"
+                                : L"原快捷键也已被其他程序占用，请重新设置");
         }
         break;
     }
@@ -4157,6 +4208,12 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
     EnableWindow(owner, FALSE);          // 等价于 DisableWindow（SDK 未声明后者）
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
+        // 模态期间主窗被销毁（托盘「退出」）→ 这条 WM_QUIT 属于进程，转发出去再退。
+        // 不转发则外层循环永远等不到退出消息，留下无窗无托盘的僵尸进程
+        if (msg.message == WM_QUIT) {
+            if (!IsWindow(g_hwnd)) PostQuitMessage((int)msg.wParam);
+            break;
+        }
         if (!tabNav || !IsDialogMessageW(dlg, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -4195,6 +4252,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
 // 非模态：打开期间主面板照常可用（点格子启动/切组/拖放），设置页只是同屏常驻
 static void ShowSettingsDialog(void)
 {
+    if (g_dlgOpen) return;                     // 模态在开：不在模态循环里再开一个设置页
     if (g_set.hwnd && IsWindow(g_set.hwnd)) {   // 已开着：抬到前面即可
         SetForegroundWindow(g_set.hwnd);
         return;
@@ -4259,6 +4317,7 @@ static void SetThemePreset(int preset)
 // 不把预设改写为自定义
 static void ShowAppearanceDialog(HWND owner)
 {
+    if (g_dlgOpen) return;             // 模态已在开：建窗期间的派发不能再叠一层
     WCHAR buf[9][8];      // 七个颜色 + 不透明度：行序与 kPalKeys 的 label 行一致
     size_t off[9];
     DlgField f[9];
@@ -4329,6 +4388,7 @@ static BOOL SetAutostart(BOOL on)
     if (on) {
         WCHAR path[MAX_PATH], cmd[MAX_PATH + 4];
         GetModuleFileNameW(NULL, path, MAX_PATH);
+        path[MAX_PATH - 1] = 0;    // 超长路径时 API 不写结尾 0，显式封口
         wfmt(cmd, MAX_PATH + 4, L"\"%s\"", path);   // 路径可能含空格：加引号
         r = RegSetValueExW(k, APPNAME, 0, REG_SZ, (const BYTE *)cmd,
                            (DWORD)(wlen_(cmd) + 1) * sizeof(WCHAR));
@@ -4347,6 +4407,8 @@ static void ToggleAutostart(void)
         UpdateTrayTip();      // 托盘提示里的“自启”标记跟着变
         RefreshSettings();
         FlashFmt(L"开机自启动已%s", g_autostart ? L"开启" : L"关闭");
+    } else {
+        FlashMsg(L"自启动设置失败（注册表被占用？）");   // 失败不能一声不响
     }
 }
 
@@ -4361,6 +4423,7 @@ static void InitAutostart(void)
     if (*q == L'"') { q++; WCHAR *e = wchr_(q, L'"'); if (e) *e = 0; }
     WCHAR self[MAX_PATH];
     GetModuleFileNameW(NULL, self, MAX_PATH);
+    self[MAX_PATH - 1] = 0;                  // 超长路径时 API 不写结尾 0
     if (wcmp_(q, self) != 0) SetAutostart(TRUE);
 }
 
@@ -4501,7 +4564,9 @@ static BOOL IsModVk(UINT vk)
 static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
-    case WM_KEYDOWN: {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:       // Alt+Tab/Alt+F4 这类系统键走 SYS 消息，漏了就“按了没反应”
+    {
         UINT mods = LiveMods();
         UINT vk = (UINT)w;
         if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }
@@ -4512,6 +4577,7 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_KEYUP:
+    case WM_SYSKEYUP:
         if (IsModVk((UINT)w)) InvalidateRect(h, NULL, FALSE);   // 松修饰键：预览回退
         return 0;
     case WM_CLOSE:   DestroyWindow(h);   return 0;
@@ -4839,6 +4905,9 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
             // GetMonitorInfoW 同 GetWindowRect 是窗口管理器查询不发消息，不拖累
             // 全局输入；进出沿口做状态机（s_edgeIn 本线程私有）：贴边悬停不重复
             // 报，离开 EDGE_RELEASE 才重新武装——防沿口抖动时面板反复弹
+            // 这里不为“每条移动查一次工作区”加缓存：实测查询 42ns、整个稳态回调
+            // 54ns（tmp/wacost.c），而系统投递一次 LL 钩子本身约 6µs——缓存把 0.7%
+            // 换成跨屏/任务栏高度变化时的一块缓存失效逻辑，亏
             if (g_dock && !s_lbtnDown && !g_dlgOpen && !IsWindowVisible(g_hwnd)) {
                 MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
                 MONITORINFO mi;
@@ -4908,6 +4977,10 @@ static DWORD WINAPI HookThread(LPVOID arg)
     s_lbtnDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
     g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);
     MSG msg;
+    // 先建线程消息队列：OnDestroy 的 PostThreadMessage(WM_QUIT) 才有地方落，
+    // 没队列时它静默失败，退出只能退化成等满 1s 超时
+    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+    if (!g_hook) PostMessageW(g_hwnd, WM_APP_HOOKFAIL, 0, 0);   // 装不上：整条唤醒链是死的，得报
     while (GetMessageW(&msg, NULL, 0, 0)) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
@@ -4956,10 +5029,13 @@ static void HotkeyName(WCHAR *out, int cch)
     }
 }
 
-// 注册/更换唤醒快捷键。同一 HOTKEY_ID 重复注册即原子替换——冲突时返回
-// FALSE 且旧注册原样保留（“先撤后注”的写法会在冲突时把旧组合弄丢）
+// 注册/更换唤醒快捷键。实测（tmp/hotkeyrepl.c）：同一 (hwnd, HOTKEY_ID) 重复
+// 注册是“叠加”不是替换——A 之后注册 C，两个都还生效，A 继续占着系统、也继续
+// 能唤醒本程序。所以先撤再注；UnregisterHotKey 按 id 撤，撤掉的正是上一组合。
+// 冲突时注册失败，调用方把旧组合注回。
 static BOOL ApplyHotkey(HWND h)
 {
+    UnregisterHotKey(h, HOTKEY_ID);
     return RegisterHotKey(h, HOTKEY_ID, g_hotMods | MOD_NOREPEAT, g_hotVk);
 }
 
@@ -4972,6 +5048,12 @@ static void OnCreate(HWND h)
     SetLayeredWindowAttributes(h, 0, (BYTE)AlphaMax(), LWA_ALPHA);
     DragAcceptFiles(h, TRUE);
     g_hookH = CreateThread(NULL, 0, HookThread, NULL, 0, &g_hookTid);
+    SetTimer(h, TIMER_HIDE, 120, NULL);
+    // 托盘图标
+    g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    TrayAdd();
+    // 热键要在托盘图标之后申请：失败的气球得有条任何能显示（之前 TrayAdd 在后，
+    // 被占用的提示静默丢掉，用户只看到“热键没反应”）
     if (!ApplyHotkey(h)) {
         WCHAR t[40], msg[128];
         HotkeyName(t, 40);
@@ -4980,10 +5062,6 @@ static void OnCreate(HWND h)
     } else {
         g_hotOk = TRUE;
     }
-    SetTimer(h, TIMER_HIDE, 120, NULL);
-    // 托盘图标
-    g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-    TrayAdd();
     if (g_firstRun) {
         WCHAR t[40], msg[160];
         HotkeyName(t, 40);
@@ -5059,6 +5137,9 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
     g_dpi = LOWORD(w);
     ScaleMetrics();
     MakeFontsAndBrushes();
+    // 列数/格宽/标题按钮矩形只在 WM_SIZE 里算：跨屏后像素尺寸不变的 DPI 切换
+    // 不会发 WM_SIZE，栅格就会用旧间距排到底、右侧对不齐
+    UpdateCell();
     // 图标尺寸 = S_(格基)×3/7 随 DPI 变：缓存图标不丢就会被拉伸到新尺寸（发虚），
     // 与 ApplyCellBase 同一处理——丢掉，随后那次绘制按新 DPI 重载
     for (int i = 0; i < g_nItems; i++) DropIcon(i);
@@ -5444,6 +5525,8 @@ static void OnKeyDown(WPARAM w)
         }
         if (!ClipGet(&ci)) { FlashMsg(L"剪贴板没有可粘贴的内容"); return; }
         int ii = ItemAtView(g_hoverCell);
+        // 悬停在最后一个条目之后的空格：补齐到该格再粘贴（拖放走 EnsureSlot，同款）
+        if (ii < 0 && g_hoverCell >= 0) { EnsureSlot(g_hoverCell); ii = ItemAtView(g_hoverCell); }
         if (ii >= 0) PasteItemAt(ii, &ci);
         else PasteItemNew(&ci);
         FlashFmt(L"已粘贴: %s", ci.name);
@@ -5582,6 +5665,8 @@ static void DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
         if (name && name[0]) wcpy(g_items[ii].name, 48, name);
     } else {
         AddNamedItem(path, name, c->g);    // 条目数爆满兜底
+        c->lo = c->hi = -1;                // 落到了列表末尾而非该格：区间作废，收尾整窗重绘
+        c->slot = -1;                      // 后续文件同走追加（否则重绘区间又指向不存在的格）
     }
 }
 
@@ -5605,19 +5690,27 @@ static void DropFinish(HWND h, const DropCtx *c)
 // CF_HDROP 落放核心。OLE 拿到的 HDROP 不经 DragFinish——释放归
 // ReleaseStgMedium；WM_DROPFILES 路径由 OnDropFiles 收尾。
 // nf 由调用方给（两路调用前都已问过一次，不再重复问）
-static void HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
+static int HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
 {
-    if (!nf) return;
-    if (nf > (UINT)MAX_ITEMS) nf = MAX_ITEMS;
+    if (!nf) return 0;
+    // 超上限不能截断完事：截掉的条目源会当已搬走，原件直接删（Shift 拖 = MOVE）
+    BOOL over = nf > (UINT)MAX_ITEMS;
+    if (over) nf = MAX_ITEMS;
     UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈
     DropCtx c;
     DropBegin(&c, p, (int)nf);
+    int applied = 0;
     for (UINT k = 0; k < nf; k++) {
         WCHAR path[MAX_PATH];
+        // 超长路径记不下：截断后的字符串指向别的文件，宁可不收（下面报不成功）
+        if (DragQueryFileW(hd, k, NULL, 0) >= MAX_PATH) continue;
         if (!DragQueryFileW(hd, k, path, MAX_PATH)) continue;
         DropApply(&c, (int)k, path, NULL);
+        applied++;
     }
     DropFinish(h, &c);
+    if (over) FlashFmt(L"一次最多收 %d 个，其余未收", MAX_ITEMS);
+    return applied;
 }
 
 static void OnDropFiles(HWND h, WPARAM w)
@@ -5692,6 +5785,7 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
         gsz >= sizeof(CIDA) + 4 * (SIZE_T)cid->cidl &&
         PidlTermIn(base + cid->aoffset[0], end)) {
         DropCtx c;
+        UndoPush();    // 整批一次：落到已占格是覆盖写，不压栈就再也找不回来
         DropBegin(&c, p, (int)cid->cidl);
         for (UINT k = 1; k <= cid->cidl; k++) {
             if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;           // 越界防御
@@ -5720,6 +5814,9 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
             CoTaskMemFree(full);
         }
         DropFinish(h, &c);
+        GlobalUnlock(med.hGlobal);
+    } else if (cid) {
+        // 防御分支也要解锁：ReleaseStgMedium 的 GlobalFree 对加锁块无效，整块泄漏
         GlobalUnlock(med.hGlobal);
     }
     // 尺寸/锁定防御分支：不合法数据静默丢弃（applied 保持 0），无收尾副作用
@@ -5787,9 +5884,11 @@ static void OleClearOver(void)
 // 返回不在允许集里的效果会被源端掩成 NONE，光标全程禁止
 static DWORD PickEffect(DWORD allowed)
 {
+    // LINK 排在 MOVE 前：Ctrl+Shift 拖（源允许 {MOVE,LINK}）时按链接处理，
+    // 源不删原件——报 MOVE 就真把用户的原件搬走了
     if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
-    if (allowed & DROPEFFECT_MOVE) return DROPEFFECT_MOVE;
     if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
+    if (allowed & DROPEFFECT_MOVE) return DROPEFFECT_MOVE;
     return DROPEFFECT_NONE;
 }
 
@@ -5851,7 +5950,7 @@ static ULONG __stdcall DtRelease(IDropTarget *self) { UNREF(self); return 2; }
 static void DragSteadyShow(void)
 {
     if (!IsWindowVisible(g_hwnd)) {
-        ShowWindow(g_hwnd, SW_SHOWNA);
+        ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
         StartFadeIn();                             // 从 0 起淡入并重置 3s 宽限
         SetTimer(g_hwnd, TIMER_HIDE, 120, NULL);   // StartFadeIn 不重启心跳：这里补上
     } else if (g_fadeDir < 0) {                    // 淡出中：就地回满，不再眨眼
@@ -5871,7 +5970,12 @@ static HRESULT __stdcall DtDragEnter(IDropTarget *self, IDataObject *d, DWORD ke
     g_oleOk = OleAccepts(d);
     g_oleAllow = *ef;                  // 源允许集：返回值必须落在它的子集里
     *ef = g_oleOk ? PickEffect(g_oleAllow) : DROPEFFECT_NONE;
-    if (g_oleOk) OleUpdateOver(pt);
+    if (g_oleOk) {
+        // 过滤在拖入时就清掉：DropBegin 也会清，但拖放到那时高亮算的是过滤视图
+        // 的格位，实际落点是全量视图的格位——高亮那格里是 A，被覆盖的却是 B
+        ClearFilter();
+        OleUpdateOver(pt);
+    }
     return S_OK;
 }
 
@@ -5905,9 +6009,10 @@ static HRESULT __stdcall DtDrop(IDropTarget *self, IDataObject *d, DWORD keys,
     if (SUCCEEDED(IDataObject_GetData(d, &ft, &med))) {
         UINT nf = DragQueryFileW((HDROP)med.hGlobal, 0xFFFFFFFF, NULL, 0);
         if (nf > 0) {
-            HandleDroppedFiles(g_hwnd, (HDROP)med.hGlobal, p, nf);
+            // 一个都没落位（路径超长/全读失败）绝不能报成功：源按 MOVE 处理会删原件
+            if (HandleDroppedFiles(g_hwnd, (HDROP)med.hGlobal, p, nf))
+                *ef = PickEffect(g_oleAllow);
             ReleaseStgMedium(&med);
-            *ef = PickEffect(g_oleAllow);
             return S_OK;
         }
         // 关键：虚拟项（回收站等）的数据对象可能挂一个"零文件"的合法
@@ -5915,8 +6020,8 @@ static HRESULT __stdcall DtDrop(IDropTarget *self, IDataObject *d, DWORD keys,
         ReleaseStgMedium(&med);
     }
     if (g_cfShellIdList) {
-        HandleShellIdList(g_hwnd, d, p);
-        *ef = PickEffect(g_oleAllow);
+        if (HandleShellIdList(g_hwnd, d, p))      // 同一套：没落位就不报效果
+            *ef = PickEffect(g_oleAllow);
     }
     return S_OK;
 }
@@ -5989,6 +6094,13 @@ static void OnTimer(HWND h, WPARAM w)
         if (!g_extDrag || !g_oleAutoDir) {
             KillTimer(h, TIMER_DRAGSCROLL);
             g_oleAutoDir = 0;
+            return;
+        }
+        // 拖放源进程被结束后不会再发 DragLeave：左键早松了就自己收尾，
+        // 否则 g_extDrag 永远为真——面板再也不自动隐藏，滚动也停不下来
+        if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            g_extDrag = FALSE;
+            OleClearOver();
             return;
         }
         int old = g_scroll;
@@ -6075,6 +6187,7 @@ static void OnDestroy(HWND h)
     ReleaseMemBuffer();           // 双缓冲：与 OnSize/OnPaint 的创建路径配对
     if (g_trayIcon) { DestroyIcon(g_trayIcon); g_trayIcon = NULL; }
     if (g_once) { CloseHandle(g_once); g_once = NULL; }   // 释放单实例互斥体
+    g_hwnd = NULL;               // 收尾后的任何回调（定时器/钩子转发）都该变成空操作
     PostQuitMessage(0);
 }
 
@@ -6106,6 +6219,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SIZING:            g_dockDrag = TRUE;                        break;
     case WM_EXITSIZEMOVE:      SettleDocked();                           return 0;
     case WM_DPICHANGED:        OnDpiChanged(h, w, l);                    return 0;
+    // 拔副屏/改分辨率/任务栏挪位：可见面板就地钳回工作区（唤醒路径也会钳，这里补上可见的那段）
+    case WM_DISPLAYCHANGE:     if (IsWindowVisible(h)) ClampToWorkArea(); return 0;
+    case WM_SETTINGCHANGE:     if (w == SPI_SETWORKAREA && IsWindowVisible(h)) ClampToWorkArea(); return 0;
     case WM_PAINT:             OnPaint(h);                               return 0;
     case WM_ERASEBKGND:                                                  return 1;
     case WM_MOUSEMOVE:         OnMouseMove(h, l);                        return 0;
@@ -6134,7 +6250,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_TIMER:             OnTimer(h, w);                            return 0;
     // 淡出途中面板仍“可见”（IsWindowVisible 为真）：这时热键是唤回不是再隐藏，
     // 按可见与否判断会把这一按吞掉——面板正在消失，用户感知“按了不显示”
-    case WM_HOTKEY:            if (IsWindowVisible(h) && g_fadeDir >= 0) BeginHide(TRUE);
+    case WM_HOTKEY:            if (g_dlgOpen) return 0;               // 模态在开：见 RunModal 的 WM_QUIT 注
+                               if (IsWindowVisible(h) && g_fadeDir >= 0) BeginHide(TRUE);
                                else ShowLauncher();                      return 0;
     // 托盘图标：左键单击显示面板，右键弹菜单
     case WM_TRAY:            { UINT ev = LOWORD(l);   // NOTIFYICON_VERSION_4：事件在 lParam 低字
@@ -6142,6 +6259,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                                else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) TrayShowMenu();
                                                                         return 0; }
     case WM_APP_WAKE:          ShowLauncher();                           return 0;
+    case WM_APP_HOOKFAIL:      TrayBalloon(L"全局鼠标钩子安装失败：桌面双击/拖放唤醒不可用"
+                                          L"（托盘与热键不受影响）");                       return 0;
     // 桌面双击唤醒候选：钩子只报时序，这里在 UI 线程确认落点确实是桌面再唤醒
     case WM_APP_WAKE_CAND:   { POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
                                if (!IsWindowVisible(h) && IsDesktopPoint(p)) ShowLauncher();
@@ -6266,7 +6385,10 @@ static int AppMain(HINSTANCE inst)
     g_once = CreateMutexW(NULL, TRUE, L"claunch_single_instance");
     if (g_once && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND exist = FindLauncherWindow();
-        if (exist) PostMessageW(exist, WM_APP_WAKE, 0, 0);   // 已有实例：转唤醒
+        if (exist) {
+            AllowSetForegroundWindow(ASFW_ANY);          // 本进程握有前台权，转给已有实例
+            PostMessageW(exist, WM_APP_WAKE, 0, 0);   // 已有实例：转唤醒
+        }
         CloseHandle(g_once);
         g_once = NULL;
         return 0;
@@ -6274,6 +6396,7 @@ static int AppMain(HINSTANCE inst)
 
     HWND exist = FindLauncherWindow();
     if (exist) {
+        AllowSetForegroundWindow(ASFW_ANY);
         PostMessageW(exist, WM_APP_WAKE, 0, 0);
         return 0;
     }
