@@ -61,6 +61,13 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
 
 ## 待确认（需产品决策，先记录不动）
 
+- [ ] **合并前清理历史**：`kbdump1.bmp` / `kbdump2.bmp`（各 1.3MB）/ `parsefuzz.ini`
+      在 `19b6d00` 被 `git add -A` 扫进仓库，已用 `git rm` 从 HEAD 移除并加进 `.gitignore`，
+      但 blobs 还在本分支历史里。分支未推送过，合并前用一次 `git filter-branch
+      --index-filter 'git rm -rc --cached --ignore-unmatch kbdump1.bmp kbdump2.bmp parsefuzz.ini'`
+      抹掉更干净（代价：所有 commit 哈希会变，文档里引用的短哈希要同步改）。净赚 2.7MB。
+      不做也不影响功能，只是仓库永久胖 2.7MB。
+
 - [ ] 自定义主题只暴露 7 个核心色，其余 9 色按基色派生。是否要暴露全部 16 色？
 - [ ] 是否对外提供「导出/导入配置」？（会引入新的文件契约与校验面）
 
