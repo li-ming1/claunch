@@ -2040,7 +2040,11 @@ static BOOL RdLine(RdCtx *r, WCHAR *out, int cch)
         if (n < (int)sizeof line) line[n++] = c;
     }
     if (n > 0 && line[n - 1] == '\r') n--;
-    int w = MultiByteToWideChar(CP_UTF8, 0, (char *)line, n, out, cch - 1);
+    // 先严格按 UTF-8 解：带 MB_ERR_INVALID_CHARS 才会失败，不带则非法字节被替换成 U+FFFD 后当作成功
+    // （手改成 ANSI 的 ini 会整行变成一串 U+FFFD，配合索引校验等于整份读不出），失败再退系统 ANSI
+    int w = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)line, n, out, cch - 1);
+    if (w <= 0) w = MultiByteToWideChar(CP_ACP, 0, (char *)line, n, out, cch - 1);
+    if (w < 0) w = 0;
     out[w] = 0;
     if (r->first) {
         r->first = FALSE;
