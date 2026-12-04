@@ -5570,8 +5570,7 @@ static void OnKeyDown(WPARAM w)
     // Home/End/PageUp/PageDown：跳到首末格或翻整页（顺带把目标行滚进
     // 可视区——键盘导航没有"光标带着视图走"就等于跳丢）
     if (w == VK_HOME || w == VK_END || w == VK_PRIOR || w == VK_NEXT) {
-        int page = g_slots / g_cols * g_cols;       // 整页格数（按行取整）
-        if (page < g_cols) page = g_cols;
+        int page = g_slots;                         // 翻页步长＝一屏格数（g_slots 已按整行取整）
         int nc = c;
         if (w == VK_HOME)             nc = 0;
         else if (w == VK_END)         nc = n - 1;

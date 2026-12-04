@@ -44,6 +44,11 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
 
 ## 已核实并关闭（不形成重构）
 
+- 键盘翻页步长：`int page = g_slots / g_cols * g_cols;` 加一道 `if (page < g_cols)`
+  兜底——但 `g_slots` 恒等于 `g_cols * Rows()` 且 `Rows()` 保底为 1，这条式子
+  永远返回 `g_slots`，兜底也永不触发。已直接写成 `page = g_slots` 并去掉兜底
+  （不是行为变更，是把一条永远成立的重算换成语义名字）。
+
 - R9 图标解析链：`IconFor` 是决策树（虚拟项/网络/目录/lnk/普通文件），
   `IconFromDefaultKey` 是供 `AssocIcon`/`FolderIcon` 复用的注册表取图子程序，
   两者是上下层调用不是平行实现——没有可删的重复逻辑
@@ -80,7 +85,10 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
       `wr.right = wr.left + w; wr.bottom = wr.top + h; FitRectToWorkArea(...)` 三处——
       抽出来只是重命名两行赋值，不封装任何复杂性；
       `g_dragging=FALSE; g_dropCell=-1; g_dropIn=FALSE` 两处——两处的 `g_pressCell`
-      处置不同（一处在 `UndoPop` 前后须保存/恢复），合一个入口反而遮住差异。
+      处置不同（一处在 `UndoPop` 前后须保存/恢复），合一个入口反而遮住差异；
+      键盘导航的 Home/End/Page 分支与方向键分支共享末尾三行「置悬停」——但两者的越界
+      语义不同（翻页夹到边界，方向键越界直接返回不重绘），合并要把差异写进条件式，
+      比三行重复更难读。
 - [x] **R8 评估 + 不变量 10**（ADR-008）。扫描设置页四条路径的 13 个自绘控件：
       建/画/行为/读数各一套，但七行语义各异（预设重绘、模态取色、系统状态、
       ±5 钳制、±4 与滚轮同路径、五选一、热键回滚），表驱动不减少总复杂度 →
