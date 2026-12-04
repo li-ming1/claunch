@@ -4180,12 +4180,11 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return DefWindowProcW(h, m, w, l);
 }
-// 模态小窗的公共骨架：居中于宿主 → 建窗 → 置前 → 禁用宿主 → 自己的消息循环 →
-// 恢复宿主。属性框与热键捕获框只差窗口类、尺寸、是否走 IsDialogMessage
-//（对话框要 Tab/方向键导航，捕获框自己吃 WM_KEYDOWN）。建窗失败返回 NULL。
-// 模态期置 g_dlgOpen：心跳冻结自动隐藏、shell 调用回避，面板不会在窗下溜走
-static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
-                     int w, int h, BOOL tabNav)
+// 小窗的建窗骨架：居中于宿主 → 建窗 → 圆角外形（与主面板同一视觉语言，系统裁剪，
+// 子控件都内缩在区域内）。模态小窗（RunModal）与常驻的设置页只差「建完之后做什么」，
+// 所以建窗这一段只有这一个实现。建窗失败返回 NULL
+static HWND CreateCenteredPopup(HWND owner, const WCHAR *cls, const WCHAR *title,
+                                int w, int h, void *param)
 {
     RECT or_;
     GetWindowRect(owner, &or_);
@@ -4193,11 +4192,22 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
                                cls, title, WS_POPUP | WS_CLIPCHILDREN,
                                or_.left + ((or_.right - or_.left) - w) / 2,
                                or_.top + ((or_.bottom - or_.top) - h) / 2,
-                               w, h, owner, NULL, g_inst, NULL);
+                               w, h, owner, NULL, g_inst, param);
+    if (!dlg) return NULL;
+    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, S_(14), S_(14)), TRUE);
+    return dlg;
+}
+
+// 模态小窗的公共骨架：建窗 → 置前 → 禁用宿主 → 自己的消息循环 → 恢复宿主。
+// 属性框与热键捕获框只差窗口类、尺寸、是否走 IsDialogMessage
+//（对话框要 Tab/方向键导航，捕获框自己吃 WM_KEYDOWN）
+// 模态期置 g_dlgOpen：心跳冻结自动隐藏、shell 调用回避，面板不会在窗下溜走
+static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
+                     int w, int h, BOOL tabNav)
+{
+    HWND dlg = CreateCenteredPopup(owner, cls, title, w, h, NULL);
     if (!dlg) return NULL;
 
-    // 圆角外形：与主面板同一视觉语言（系统裁剪，子控件都内缩在区域内）
-    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, S_(14), S_(14)), TRUE);
     g_dlgOpen = TRUE;
     ShowWindow(dlg, SW_SHOW);
     ForceForeground(dlg);
@@ -4267,15 +4277,8 @@ static void ShowSettingsDialog(void)
     c->settings = TRUE;
     int dlgH = c->titleH + S_(16) + SET_ROWS * c->rowH + S_(10) + S_(32) + S_(16);
 
-    RECT or_;
-    GetWindowRect(g_hwnd, &or_);
-    c->hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
-                              DLG_CLASS, c->title, WS_POPUP | WS_CLIPCHILDREN,
-                              or_.left + ((or_.right - or_.left) - c->dlgW) / 2,
-                              or_.top + ((or_.bottom - or_.top) - dlgH) / 2,
-                              c->dlgW, dlgH, g_hwnd, NULL, g_inst, &g_set);
+    c->hwnd = CreateCenteredPopup(g_hwnd, DLG_CLASS, c->title, c->dlgW, dlgH, &g_set);
     if (!c->hwnd) return;
-    SetWindowRgn(c->hwnd, CreateRoundRectRgn(0, 0, c->dlgW + 1, dlgH + 1, S_(14), S_(14)), TRUE);
     ShowWindow(c->hwnd, SW_SHOW);
     ForceForeground(c->hwnd);
 }
