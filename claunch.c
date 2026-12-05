@@ -120,7 +120,8 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 
 // 时间与容差（毫秒 / 像素）：唤醒行为的一组参数，集中在这里调
 #define WAKE_GRACE_MS   500    // 唤醒后光标从未进过面板时的宽限：误唤醒不会立刻隐去
-#define HIDE_DELAY_MS   30     // 光标移出多久开始淡出（心跳 120ms 一拍才是主要延迟）
+#define HEARTBEAT_MS    120    // 心跳拍长（TIMER_HIDE）：隐藏/淡出/拖放判定的共同节拍
+#define HIDE_DELAY_MS   30     // 光标移出多久开始淡出（心跳 HEARTBEAT_MS 一拍才是主要延迟）
 #define FLASH_MS        1200   // 标题栏反馈消息的停留时间
 #define CURSOR_SLOP     2      // 光标在窗口判定上的外扩：贴边时不“卡”在边缘
 #define EDGE_TOUCH      2      // 触边唤出：光标离工作区边多近算“贴上”
@@ -342,7 +343,9 @@ static HDC    g_memDC;          // 离屏缓冲：WM_SIZE 重建，WM_PAINT 画�
 static HBITMAP g_memBmp;
 static BOOL   g_memFresh;       // 缓冲重建后第一帧必须整窗重画
 
-static int  g_titleH = 34, g_sideW = 104, g_gap = 3, g_cell = 72, g_grpH = 34;   // 格子正方形
+static int  g_titleH = 34, g_sideW = 84, g_gap = 3, g_cell = 72, g_grpH = 34;   // 格子正方形
+// 上行的数值是 96dpi 下的结果，启动后 ScaleMetrics() 按实际 DPI 重算；两处必须
+// 一致（曾经 g_sideW 写成 104、S_(84) 算出 84：同一个宽两个来源）
 // 侧栏分行几何：ScaleMetrics 随 DPI 一次算好，五个函数共用
 static int  g_grpPadX, g_grpPadTop, g_grpRowGap, g_grpPadY, g_grpSelBar;
 static int  g_cols = 1;    // 列数：只随窗口宽度变（WM_SIZE→UpdateCell），命中/绘制路径缓存读
@@ -515,6 +518,13 @@ static void ExitApp(void)
 
 // 容量取“目标数组自己的声明”，不手写数字：改一次字段尺寸，所有拷贝点跟着变
 #define ACNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+// 设计 token（均过 DPI 缩放）。同一件东西只在这里写一次数值：
+// 标题栏高：主窗与两个对话框共享同一行字高，之前三处各写 S_(34)
+#define TITLEBAR_H   S_(34)
+// 窗口外沿圆角：描边与 SetWindowRgn 的裁剪区必须同值——一边 14 一边 10 时，
+// 四角那圈 1px 描边会被裁掉，看起来像没画边框
+#define WIN_RADIUS   S_(14)
 
 // 定长宽字符拷贝：截断且必带 NUL。替代 wcsncpy_s——后者每次调用都走 CRT 的
 // 参数校验分支，热路径（悬停文字、每格字段）上纯属白付
@@ -2656,7 +2666,7 @@ static void ShowLauncher(void)
     if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOW);
     ForceForeground(g_hwnd);
     StartFadeIn();
-    SetTimer(g_hwnd, TIMER_HIDE, 120, NULL);   // 隐藏期间定时器是停的，这里才重启
+    SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);   // 隐藏期间定时器是停的，这里才重启
 }
 
 // 贴边停靠弹出（issue #1）：面板在触发沿口所在屏滑出，沿边落位在用户拖定的地方
@@ -2708,7 +2718,7 @@ static void ShowDocked(POINT pt)
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
     StartFadeIn();
-    SetTimer(g_hwnd, TIMER_HIDE, 120, NULL);
+    SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);
 }
 
 static void BeginHide(BOOL force)
@@ -2836,7 +2846,7 @@ static void SettleDocked(void)
 // ---------------------------------------------------------------- 资源
 static void ScaleMetrics(void)
 {
-    g_titleH = S_(34);
+    g_titleH = TITLEBAR_H;
     g_sideW  = S_(84);
     g_gap    = S_(3);
     g_grpH   = S_(34);
@@ -3499,9 +3509,10 @@ static void PaintGrid(HDC dc, const RECT *clip)
     const int rad0   = g_cell / 2 - 1;
     const int rad    = rad0 > S_(12) ? S_(12) : rad0;   // 圆角上限 8→12：默认格宽下约 17%，看得出的柔和
     // 每格要用的缩放量全部提到循环外：每格 5 次 S_、两次除法
-    const int lblIn  = S_(2), lblTop = S_(17), lblBot = S_(3);
+    const int lblIn  = S_(2), lblH = S_(14), lblBot = S_(3);
+    const int lblTop = lblH + lblBot;             // 标签带从格底往上：lblH 高 + 底部 lblBot
     const int iconX  = (g_cell - isz) / 2;        // 图标在格内的相对位置
-    const int iconY  = (g_cell - S_(20) - isz) / 2;
+    const int iconY  = (g_cell - lblTop - isz) / 2;   // 图标居中于标签带以上（预留量就是标签带本身）
     // 常规格子是无边卡片：NULL_PEN + 格色一枚 RoundRect 搞定，间隙即分隔。
     // 空格 recess 成背景色凹洞 + 低对比细框（看得出是可落位的槽）；悬停/拖动
     // 换 accent 边 + 提亮底。pen/brush 循环外只选一次普通态，少数焦点态/空格
@@ -3593,7 +3604,7 @@ static void PaintWindow(HDC dc, const RECT *clip)
         clip->right >= g_cw || clip->bottom >= g_ch) {
         HPEN op = (HPEN)SelectObject(dc, g_penLine);
         HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, 0, 0, g_cw, g_ch, S_(14), S_(14));   // 外框比内部元素大一档，嵌套才不咬边
+        RoundRect(dc, 0, 0, g_cw, g_ch, WIN_RADIUS, WIN_RADIUS);   // 外框比内部元素大一档，嵌套才不咬边
         SelectObject(dc, op); SelectObject(dc, ob);
     }
     SelectObject(dc, old);
@@ -4180,7 +4191,7 @@ static void OnDlgPaint(HWND h)
     // 外缘 1px 描边：圆角窗体在浅色桌面上也有清晰边界
     HPEN op = (HPEN)SelectObject(dc, g_penLine);
     HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, 0, 0, rc.right, rc.bottom, S_(14), S_(14));
+    RoundRect(dc, 0, 0, rc.right, rc.bottom, WIN_RADIUS, WIN_RADIUS);
     SelectObject(dc, op); SelectObject(dc, ob);
     EndPaint(h, &ps);
 }
@@ -4245,7 +4256,7 @@ static HWND CreateCenteredPopup(HWND owner, const WCHAR *cls, const WCHAR *title
                                or_.top + ((or_.bottom - or_.top) - h) / 2,
                                w, h, owner, NULL, g_inst, param);
     if (!dlg) return NULL;
-    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, S_(14), S_(14)), TRUE);
+    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, WIN_RADIUS, WIN_RADIUS), TRUE);
     return dlg;
 }
 
@@ -4291,7 +4302,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     g_dlg.n = n;
     wcpy(g_dlg.title, ACNT(g_dlg.title), title);
     g_dlg.dlgW   = S_(540);
-    g_dlg.titleH = S_(34);
+    g_dlg.titleH = TITLEBAR_H;
     g_dlg.rowH   = S_(32);
     g_dlg.labW   = S_(100);
     g_dlg.browseW = S_(86);
@@ -4322,7 +4333,7 @@ static void ShowSettingsDialog(void)
     ZeroMemory(c, sizeof *c);
     wcpy(c->title, ACNT(c->title), L"设置");
     c->dlgW    = S_(540);
-    c->titleH  = S_(34);
+    c->titleH  = TITLEBAR_H;
     c->rowH    = S_(40);
     c->labW    = S_(96);
     c->settings = TRUE;
@@ -5113,7 +5124,7 @@ static void OnCreate(HWND h)
     SetLayeredWindowAttributes(h, 0, (BYTE)AlphaMax(), LWA_ALPHA);
     DragAcceptFiles(h, TRUE);
     g_hookH = CreateThread(NULL, 0, HookThread, NULL, 0, &g_hookTid);
-    SetTimer(h, TIMER_HIDE, 120, NULL);
+    SetTimer(h, TIMER_HIDE, HEARTBEAT_MS, NULL);
     // 托盘图标
     g_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     TrayAdd();
@@ -5169,7 +5180,7 @@ static void OnSize(HWND h, LPARAM l)
     // 离屏缓冲按新尺寸重建：先放旧的再惰性建新的（失败则 OnPaint 直绘兜底）
     ReleaseMemBuffer();
     EnsureMemBuffer(h);
-    int rad = S_(10);
+    int rad = WIN_RADIUS;
     HRGN rgn = CreateRoundRectRgn(0, 0, g_cw + 1, g_ch + 1, rad, rad);
     if (rgn) SetWindowRgn(h, rgn, TRUE);
     ClampScroll();
@@ -6010,7 +6021,7 @@ static void DragSteadyShow(void)
     if (!IsWindowVisible(g_hwnd)) {
         ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
         StartFadeIn();                             // 从 0 起淡入并重置 3s 宽限
-        SetTimer(g_hwnd, TIMER_HIDE, 120, NULL);   // StartFadeIn 不重启心跳：这里补上
+        SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);   // StartFadeIn 不重启心跳：这里补上
     } else if (g_fadeDir < 0) {                    // 淡出中：就地回满，不再眨眼
         g_fadeDir = 0;
         KillTimer(g_hwnd, TIMER_FADE);
@@ -6214,7 +6225,7 @@ static void OnTimer(HWND h, WPARAM w)
         WakePrune();
         ShowWindow(h, SW_SHOWNA);
         StartFadeIn();
-        SetTimer(h, TIMER_HIDE, 120, NULL);
+        SetTimer(h, TIMER_HIDE, HEARTBEAT_MS, NULL);
     }
 }
 
