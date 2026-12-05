@@ -388,6 +388,23 @@ if (!$aa.Success) {
     }
 }
 
+# 18 探针清单与文件同步：tests/run.ps1 的 $probes 是「哪几个探针进 CI」的唯一事实源。
+#    新增一个 tests/xxx.c 却忘了登记，它就永不运行——比没有探针更糟：门禁依旧全绿。
+$runPs1 = Get-Content 'tests/run.ps1' -Raw
+$pm = [regex]::Match($runPs1, '\$probes\s*=\s*@\(([^)]*)\)')
+if (!$pm.Success) {
+    $fail += 'tests/run.ps1 里找不到 $probes 清单（门禁的唯一事实源）'
+} else {
+    $listed = @([regex]::Matches($pm.Groups[1].Value, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+    $files  = @(Get-ChildItem 'tests' -Filter *.c | ForEach-Object { $_.BaseName })
+    foreach ($f in $files) {
+        if ($listed -notcontains $f) { $fail += "tests/$f.c 没登记进 tests/run.ps1 的 `$probes：探针永不运行" }
+    }
+    foreach ($l in $listed) {
+        if ($files -notcontains $l) { $fail += "tests/run.ps1 列了 $l，但 tests/$l.c 不存在" }
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
