@@ -17,8 +17,12 @@ pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯�
 ```bat
 pwsh -File tests\smoke.ps1                  :: 启动冒烟（单实例 + 转唤醒）；需可建窗口的桌面会话
 pwsh -File docs\seqdup.ps1                  :: 找重复逻辑（发现工具，不是门禁）
-pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
+pwsh -File docs\fnsizes.ps1                  :: 找大盘函数（同上）
+pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依赖（同上）
 ```
+
+四个发现工具都在库里（`docs/*.ps1`），换机器/换 agent 都能跑；它们只报候选，
+命中后要过 Deletion Test 再动代码。
 
 `smoke.ps1` 不进门禁的原因和它的两个坑写在脚本头：「已有实例」不靠进程名猜，
 因为机器上可能装着同名旧程序（`CLaunch.exe`），而旧版本进程不持互斥体；
@@ -77,7 +81,7 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
       原先散在状态段尾与 `CommitSettings` 上方两处；现集中为新第 5 段（L0，43 段），
       不变量 13 只允许 `static ...(...);` 出现在那里（负向实测：在别处插一行即
       `FAIL ... L2419 static void Stray(void);`）。顺带查了一遍真实依赖：用
-      `tmp/callmap.ps1` 抽 276 个函数 / 814 条调用边，除了这些前置声明，没有一条
+      `docs/callmap.ps1` 抽 276 个函数 / 814 条调用边，除了这些前置声明，没有一条
       「前面的段调后面的段」的隐式边——代码顺序即依赖顺序的说法现在是结构上成立的。
 - [x] **R14 域归一：每个域一个钳制函数/合法域谓词**（ADR-013）。不透明度 `30..100`
       原先五处各写一遍比较式（ini 读取、设置页步进、两个按钮可用态、外观对话框校验
