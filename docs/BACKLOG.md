@@ -51,13 +51,31 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 
 ## 待办（按价值排序，均已核实存在）
 
-- [ ] R36 回执通道按可见性自动选择：`FlashMsg` 画在**面板标题栏**上，面板隐藏时
+- [ ] R37 回执通道按可见性自动选择：`FlashMsg` 画在**面板标题栏**上，面板隐藏时
       什么也看不见。设置页（可从托盘菜单打开，此时面板隐藏）里改自启 / 改外观的
       五处回执就是这么写的：点了没反应、也没有提示。同一页的热键被占用却用
       `TrayBalloon`（`L4266`）——同一个页面两条通道。做法：`Notify()` =
       `IsWindowVisible(g_hwnd) ? FlashMsg : TrayBalloon`，五处改调它；不变量卡
       「设置页/对话框的 `case` 里禁止直呼 `Flash*`」。待做（本轮只做命令行容量，
       不混两个闭环）。
+
+- [ ] **R36 扫描里看过但未修的判定（均已核实，按严重度降序）**：
+      1. `s_lbtnDown` 卡死（中）：`HookButtonDown` 置位、只有 `WM_LBUTTONUP` 清它；
+         `WH_MOUSE_LL` 在 UAC 安全桌面收不到事件，而本程序自己就有 `runas`
+         启动路径。一旦漏掉抬起，`HookEdgeWake` 首行的 `s_lbtnDown` 判断永久短路
+         —— 贴边掀出与拖放掀出整条链失灵，直到下一次真实点击。修法已经有了
+         现成的惯例：同文件的 `TIMER_DRAGDWELL` 用 `GetAsyncKeyState(VK_LBUTTON)`
+         做真实状态兜底，把它用到 `s_lbtnDown` 上即可（需真机验证，所以没混进
+         R36 的纯函数闭环）。
+      2. `SafeField` 把 `|` 改写成 `_`（低-中）：`path` 里 Windows 不允许 `|`，
+         安全；但 `args`/`tip` 允许，`cmd /c "a|b"` 存盘读回就变成 `a_b`，且无提示。
+         要改就是格式决策（转义还是拒存），不是重构（ADR-022 已有取舍记录）。
+      3. `HookThread` 顺序与注释相反（低）：注释要求“先建线程消息队列”，代码是
+         `SetWindowsHookExW` 在前、`PeekMessageW` 在后；退出恰好落在那个窗口里
+         就等满 1s 且跳过 `UnhookWindowsHookEx`。
+      4. `SnapStep` 失败路径（低）：`SnapSave` 的 `HeapAlloc` 失败时旧状态已应用、
+         新状态丢失，Ctrl+Y 静默无效；`UndoPush` 同理（破坏性操作照做但不压栈，
+         Ctrl+Z 会跳过一次）。二者都是有意的降级，只差一条回执。
 
 - [ ] R8 设置页四件套：**已评估，结论是不做表驱动**（ADR-008）——七个控件异构，
       表只会把 `switch` 变「表 + 解释器 + 函数指针」。已落地可执行的那半：不变量 10
@@ -520,7 +538,7 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 - **收益**：`Item.args` 从此只有一处宽度声明；「静默截断」这一类失败模式在
   启动路径上消失（写满 = 明确失败 = `FlashLaunch` 报「启动失败」）。
 - **验证**：build 96256 B 不变（`CMD_MAX` 与旧值同量级，缓冲在栈上）；
-  invariants 26 条 all hold；14 探针绿；canary 31/31。
+  invariants 31 条标签（含 24a 等子检查）all hold；14 探针绿；canary 31/31。
 - **防回归**：不变量 24 双向——`CMD_MAX` 必须从 `Item.path`/`Item.args` 派生
   （改成字面量即红）、`WCHAR x[MAX_PATH + n]` 形式的手算容量出现即红；
   `tests/cmdtest.c` 钉行为四条（最坏输入原样装下 / 空参数不留尾空格 /
@@ -529,3 +547,40 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   已知拓不到的一类：`CmdLine` 只保证**自己**不截断，`/select,"%s"` 那层
   仍靠 `wfmt` 返回值（在 `OpenLocation` 里没检查）——但它的容量是 `CMD_MAX`、
   输入是 `MAX_PATH` 的绝对路径，差 199 字符，已写进注释。
+
+## R36 · 四处「静默错结果」修复（拖错条目 / 假回执 / 整数溢出 / 空剪贴板）
+
+这一轮来自一次只读缺陷扫描（并行 agent，回 8 条；4 条在本轮修，4 条进「待办」）。
+四条的共同形状不是崩溃，而是**操作看起来成功、结果却不对**——比崩溃更难发现。
+
+- **过滤视图里拖动 → 换掉另一个条目（高，数据损坏）**。`OnMouseMove` 过拖动阈值
+  时先 `int ii = ItemAtView(g_pressCell)` 记住按的是谁，`ClearFilter()`，再把
+  `g_pressCell` 重锚到 `ii` 在全量视图里的序号。但搜索是**跨分组**的（`ViewRebuild`
+  遍历整个 `g_nItems`），被按住的命中项可能根本不在当前组的视图里：重锚循环空转，
+  `g_pressCell` 留着**过滤子集**的序号，而 `g_dragging` 无条件置 TRUE。抬起时
+  拿这个数字算 `fi/ti` 互换两个无关条目并 `SaveConfig()`——用户看到的是"拖了一下
+  没动别的格"，配置里已经换过人了。改法：重锚失败即取消拖动（`g_pressCell = -1`
+  + `ReleaseCapture()` 配对，`OnLButtonUp` 的 `g_pressCell < 0` 早退把它变成空操作）。
+- **拖放报「收下了」但一件没落（高，可能删源文件）**。`DropApply` 返回 void，
+  `HandleDroppedFiles` / `HandleShellIdList` 无条件 `applied++`。条目表满（128）时
+  `AddItemRaw` 返回 -1，`applied` 照记；OLE 侧拿这个计数决定回报
+  `DROPEFFECT_COPY` 还是 `DROPEFFECT_NONE`——**报 COPY 就是告诉源端"文件我收下了"**，
+  Shift 拖（MOVE）的源端据此删原文件。改法：`DropApply` 返回「这条真落位了」，
+  两个调用方只数成功。行为由新探针 `tests/droptest.c` 钉住（6 组：追加/换格/
+  表满/越界落点/越界+表满/满宽路径）。
+- **`wScanI4` 不饱和（中，UB）**。`wToI` 早就加了 `if (v > (0x7FFFFFFF - d) / 10)`
+  并写了注释说回绕是 UB；同族的 `wScanU2` 用无符号（回绕有定义）；只有 `wScanI4`
+  裸算 `v = v * 10 + dig`，而它正是 `Rect=` 的解析器，读回后只校验
+  `cx > 200 && cy > 160`——溢出值很容易落进这个区间，窗口按垃圾坐标还原。
+  改法与 `wToI` 同款；`parsefuzz` 新增两条定向断言（超大正/负数）与一条
+  `Rect=99999999999` 用例。
+- **`ClipSet` 谎报成功（中，毁掉用户剪贴板）**。流程是 `OpenClipboard` →
+  **`EmptyClipboard()`** → 两份格式各试一次 → `CloseClipboard(); return TRUE;`，
+  两个 `GlobalAlloc` 失败分支只 `GlobalFree` 不改返回值。后果：原有剪贴板已被清空、
+  新内容一个都没放进去，界面照弹"已复制"。改法：记「至少一份格式真进去了」
+  （`put`），全失败返回 FALSE（调用方本来就有 `if (ClipSet(...))` 才报回执）。
+- **验证**：build 96256 B 不变；invariants 31 条 all hold；15 探针绿；canary 31/31。
+  负向自测两个：`return placed` → `return TRUE` 报「越界落点 + 表满：必须返回失败」；
+  `wScanI4` 去掉饱和报「饱和（超大正数）/（超大负数）」。
+- **未加门禁的部分**：过滤重锚的取消与 `ClipSet` 的真假都靠真实鼠标/剪贴板状态，
+  纯函数探针盖不住（同 `smoke.ps1` 的边界），只做了代码审查两轮。

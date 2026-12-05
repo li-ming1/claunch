@@ -257,11 +257,22 @@ static void FuzzConfig(void)
         "[Main]\r\nCell=56\r\n",                             // 无回车
         "[Items]\r\nI0=" "\xD6\xD0\xD0\xC4" "|C:\\a|0||\r\n", // 非法 UTF-8
         "[Main]\r\nCell=1" "2" "3" "4" "5" "6" "7" "8" "9" "0" "1" "2\r\n", // 超长数字
+        "[Main]\r\nRect=99999999999 0 0 0\r\n",            // 整数溢出（曾无饱和）
         "",
         "[Nonsense]\r\nFoo=bar\r\n",
     };
     for (int i = 0; i < (int)(sizeof cases / sizeof *cases); i++)
         LoadOne(cases[i]);
+
+    // 数字解析必须饱和而不是回捶（wToI 一直有，wScanI4 曾经漏）：Rect=99999999999
+    // 静默回挠后仍可能落进 `cx > 200 && cy > 160` 的合法区间，把窗口摆到屏外
+    {
+        int a = 0, b = 0, c = 0, d = 0;
+        Chk(wScanI4(L"99999999999 1 2 3", &a, &b, &c, &d) == 4 && a == 0x7FFFFFFF &&
+            b == 1 && c == 2 && d == 3, "wScanI4 饱和（超大正数）");
+        Chk(wScanI4(L"-99999999999 1", &a, &b, &c, &d) >= 1 && a == -0x7FFFFFFF,
+            "wScanI4 饱和（超大负数）");
+    }
 
     // 随机字节流当配置：只要求不崩、不变式不被破坏
     for (int i = 0; i < 400; i++) {

@@ -671,7 +671,13 @@ static int wScanI4(const WCHAR *s, int *a, int *b, int *c, int *d)
         if (neg || *s == L'+') s++;
         if (*s < L'0' || *s > L'9') break;
         int v = 0;
-        while (*s >= L'0' && *s <= L'9') v = v * 10 + (int)(*s++ - L'0');
+        while (*s >= L'0' && *s <= L'9') {
+            int dig = (int)(*s++ - L'0');
+            // 与 wToI 同款饱和：ini 里 Rect=99999999999 这类值回捶成负数，
+            // 而只能钳到一个荒唐的窗口尺寸（UB）
+            if (v > (0x7FFFFFFF - dig) / 10) { v = 0x7FFFFFFF; continue; }
+            v = v * 10 + dig;
+        }
         *out[n++] = neg ? -v : v;
     }
     return n;
@@ -2588,6 +2594,7 @@ static BOOL ClipSet(const ClipItem *ci)
 {
     if (!OpenClipboard(g_hwnd)) return FALSE;   // 剪贴板被别的程序占着：本次复制失败
     EmptyClipboard();
+    BOOL put = FALSE;                   // 至少一份格式真进了剪贴板
     if (g_clipFmt) {
         HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, sizeof(ClipItem));
         if (h) {
@@ -2596,7 +2603,8 @@ static BOOL ClipSet(const ClipItem *ci)
                 *dst = *ci;
                 GlobalUnlock(h);
                 // SetClipboardData 成功后系统接管句柄，失败才由我们释放
-                if (!SetClipboardData(g_clipFmt, h)) GlobalFree(h);
+                if (SetClipboardData(g_clipFmt, h)) put = TRUE;
+                else GlobalFree(h);
             } else {
                 GlobalFree(h);
             }
@@ -2609,13 +2617,15 @@ static BOOL ClipSet(const ClipItem *ci)
         if (dst) {
             wcpy(dst, (int)(cb / sizeof(WCHAR)), ci->path);
             GlobalUnlock(ht);
-            if (!SetClipboardData(CF_UNICODETEXT, ht)) GlobalFree(ht);
+            if (SetClipboardData(CF_UNICODETEXT, ht)) put = TRUE;
+            else GlobalFree(ht);
         } else {
             GlobalFree(ht);
         }
     }
     CloseClipboard();
-    return TRUE;
+    // 两份都没放进去：剪贴板已被清空，再报“已复制”就是假回执
+    return put;
 }
 
 // 从剪贴板取条目：优先私有格式（全字段），退化到纯文本（只当路径，名字由路径推导），
@@ -5549,17 +5559,22 @@ static void OnMouseMove(HWND h, LPARAM l)
             if (PastDragThreshold(p, g_pressPt)) {
                 int ii = ItemAtView(g_pressCell);   // 过滤视图里按下的条目
                 ClearFilter();
-                // 过滤清掉后视图从子集变全量，视图序号整体位移：把按下格
-                // 重锚到同一条目在新视图里的序号，否则源格还是过滤子集的
-                // 序号，抬起时换/挪的就是别的条目
-                if (ii >= 0) {
-                    for (int v = 0; v < ViewCount(); v++)
-                        if (ItemAtView(v) == ii) { g_pressCell = v; break; }
+                // 过滤清掉后视图从子集变全量，视图序号整体位移：把按下格重锚到同一条目
+                // 在新视图里的序号。搜索是跨分组的，按下的条目可能根本不在当前组的
+                // 视图里——重锚必然失败，那就**取消这次拖动**：留着过滤子集的序号
+                // 接着拖，抬起时换/捶的就是另一个条目，而且跟着落盘
+                int anchor = -1;
+                for (int v = 0; ii >= 0 && v < ViewCount(); v++)
+                    if (ItemAtView(v) == ii) { anchor = v; break; }
+                g_dragging = (anchor >= 0);
+                g_pressCell = anchor;               // 重锚失败则 -1：抬起既不启动也不拖动
+                if (g_dragging) {
+                    g_dropCell = g_pressCell;
+                    g_dropIn = TRUE;
+                    InvalidateCell(g_pressCell);
+                } else {
+                    ReleaseCapture();              // 按下时 SetCapture 过，取消得配对
                 }
-                g_dragging = TRUE;
-                g_dropCell = g_pressCell;
-                g_dropIn = TRUE;
-                InvalidateCell(g_pressCell);
             }
         }
         if (g_dragging) {
@@ -5942,10 +5957,12 @@ static void DropBegin(DropCtx *c, POINT p, int nf)
 }
 
 // 单个拖入目标的落位：网格外=追加末尾；落点已占用→换上新目标；
-// 空格→填入该空位（落哪格停哪格）。多文件自落点依次排开
-static void DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
+// 空格→填入该空位（落哪格停哪格）。多文件自落点依次排开。
+// 返回「这条真落位了」：条目满时追加也会失败，而调用方拿它决定要不要报 DROPFECT_COPY
+// （报错就是 COPY，源端（Shift 拖 = MOVE）会把原文件删掉）
+static BOOL DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
 {
-    if (c->slot < 0) { AddNamedItem(path, name, c->g); return; }
+    if (c->slot < 0) return AddNamedItem(path, name, c->g) >= 0;
     int s = c->slot + k;
     if (c->lo < 0) c->lo = c->hi = s;      // 记下受影响的格子范围
     else { if (s < c->lo) c->lo = s; if (s > c->hi) c->hi = s; }
@@ -5953,11 +5970,13 @@ static void DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
     if (ii >= 0) {
         SetItemTarget(ii, path, c->g);
         if (name && name[0]) wcpy(g_items[ii].name, ACNT(g_items[ii].name), name);
-    } else {
-        AddNamedItem(path, name, c->g);    // 条目数爆满兜底
-        c->lo = c->hi = -1;                // 落到了列表末尾而非该格：区间作废，收尾整窗重绘
-        c->slot = -1;                      // 后续文件同走追加（否则重绘区间又指向不存在的格）
+        return TRUE;
     }
+    // 条目数爆满兜底：落不进目标格就追加到末尾
+    BOOL placed = AddNamedItem(path, name, c->g) >= 0;
+    c->lo = c->hi = -1;                    // 落到了列表末尾而非该格：区间作废，收尾整窗重绘
+    c->slot = -1;                          // 后续文件同走追加（否则重绘区间又指向不存在的格）
+    return placed;                         // 连末尾都满：这条没落位，得让调用方知道
 }
 
 // 拖放收尾：视图/配置/滚动/卡片统一同步，落点区间局部重绘
@@ -5995,8 +6014,7 @@ static int HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
         // 超长路径记不下：截断后的字符串指向别的文件，宁可不收（下面报不成功）
         if (DragQueryFileW(hd, k, NULL, 0) >= MAX_PATH) continue;
         if (!DragQueryFileW(hd, k, path, MAX_PATH)) continue;
-        DropApply(&c, (int)k, path, NULL);
-        applied++;
+        if (DropApply(&c, (int)k, path, NULL)) applied++;   // 只数真落位的：报多了源端会删文件
     }
     DropFinish(h, &c);
     if (over) FlashFmt(L"一次最多收 %d 个，其余未收", MAX_ITEMS);
@@ -6096,8 +6114,8 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
                         wcpy(name, ACNT(name), disp);
                         CoTaskMemFree(disp);
                     }
-                    DropApply(&c, (int)k - 1, parse, name);   // 空名回落 NameFromPath
-                    applied++;
+                    // 空名回落 NameFromPath；没落位就不报效果（报多了源端会删文件）
+                    if (DropApply(&c, (int)k - 1, parse, name)) applied++;
                     CoTaskMemFree(parse);
                 }
             }
