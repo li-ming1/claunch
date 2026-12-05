@@ -66,7 +66,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutLine FmtLine IniPath` |
 | 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表 | `LoadConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette PaletteDerive` |
 | 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItemAt PasteItemNew` |
-| 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade ClampToWorkArea` |
+| 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ClampToWorkArea` |
 | 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色 | `ScaleMetrics MakeFontsAndBrushes ApplyTheme MixColor` |
 | 22 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 23 | 悬停小卡片 | L4 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard` |
@@ -81,7 +81,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 32 | 托盘 | L5 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon MakeTrayIcon` |
 | 33 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `ModsName RunHotkeyCapture CapProc` |
 | 34 | 菜单 | L5 | 四个右键菜单的构建与分派 | `PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu` |
-| 35 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc IsDesktopPoint` |
+| 35 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint` |
 | 36 | 唤醒快捷键 | L6 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
 | 37 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown …` |
 | 38 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish` |

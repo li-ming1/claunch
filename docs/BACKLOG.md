@@ -259,3 +259,10 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 - 单文件：两人同时改同一段必冲突。缓解 = 分段边界 + 段内聚 + 不变量脚本。
 - `tests/`（入库，纯函数探针）与 `tmp/`（不入库，真机键鼠/截图探针）是两层，
   不要混：CI 只能跑前者；后者换机器需从主工作树同步，它验证的是交互，不靠 CI 守。
+
+## R20 · 拖放落点判定归一（ADR-020）
+
+- 区域判据收进 \InSidebar\/\InGridArea\/\DropGroupAt\（布局段），落点刷新收进
+  \SetDropCell\/\SetDropGroup\（失效段），落组目标 \g_dragToGrp\+\g_oleGrp\ 合并为 \g_dropGrp\。
+- 删掉 \OleUpdateOver\ 里的 \if (ng < 0) ng = -1;\（对 \GroupAt\ 返回值再钳一次的废话）。
+- 不变量 15：布局段外禁止手写 \p.x ? g_sideW\（合成串自测过）。体积 95232 B 不变。

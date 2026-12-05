@@ -466,6 +466,7 @@ static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定
 static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
 static void FlashMsg(const WCHAR *text);           // 底部一闪回执（UndoCmd 在它定义前用）
+static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
@@ -2795,6 +2796,51 @@ static void TrimWS(void)
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
 }
 
+// 心跳：反馈过期收起、待落盘配置刷盘、以及「该不该自动隐藏」的整条判断。
+// 曾经这一整块就住在 OnTimer 的 TIMER_HIDE 分支里，跟其它五个定时器挤在一个
+// 114 行的 if 链里；隐藏策略是显示/隐藏段的东西，不该由消息分介拦着
+static void StepHeartbeat(HWND h, BOOL setOpen)
+{
+    if (g_flashAt && !FlashActive()) { g_flashAt = 0; InvalidateTitle(); }   // 反馈过期：收起
+    if (g_cfgDirty) { g_cfgDirty = FALSE; SaveConfig(); }   // 待落盘的配置（缩放防抖）
+    if (g_dlgOpen) {          // 对话框开着：定期裁剪，输入法/WinRT 的堆不驻留工作集。
+                              // 120ms 一次是空转——裁完立刻又被触碰，一秒一次足够
+        static int tick;
+        if (++tick >= 8) { tick = 0; TrimWS(); }
+        g_outSince = 0;
+        return;
+    }
+    if (g_menuOpen) {         // 弹出菜单开着（模态循环照派 WM_TIMER）：面板
+        g_outSince = 0;       // 不在眼底时也别隐藏——用户还在读菜单
+        return;
+    }
+    if (setOpen) {            // 设置页开着：别把主面板从底下收走
+        g_outSince = 0;
+        return;
+    }
+    if (g_extDrag) {          // 外部拖放悬停中：绝不自动隐藏（进入时已就地稳住）
+        g_outSince = 0;
+        return;
+    }
+    if (g_pinned || !IsWindowVisible(h) || g_fadeDir) { g_outSince = 0; return; }
+    if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) { g_outSince = 0; return; }
+    POINT p;
+    GetCursorPos(&p);
+    RECT r;
+    GetWindowRect(h, &r);
+    InflateRect(&r, CURSOR_SLOP, CURSOR_SLOP);
+    if (PtInRect(&r, p)) {
+        g_entered = TRUE;
+        g_outSince = 0;
+    } else {
+        // 宽限只拦"从未进过面板"的误唤醒；进过的，移出即快速隐藏
+        if (!g_entered && GetTickCount64() - g_wakeAt < WAKE_GRACE_MS) { g_outSince = 0; return; }
+        ULONGLONG now = GetTickCount64();
+        if (!g_outSince) g_outSince = now;
+        else if (now - g_outSince > HIDE_DELAY_MS) BeginHide(FALSE);   // 移出即开始消失
+    }
+}
+
 static void StepFade(void)
 {
     if (g_fadeDir > 0) {
@@ -5004,6 +5050,109 @@ static BOOL IsDesktopPoint(POINT pt)
     return TRUE;    // 拿不到 ListView（深度定制桌面）：维持旧行为
 }
 
+// 双击唤醒候选：钩子回调跑在全局输入路径上，这里只做时序判断。
+// WindowFromPoint 是跳线程窗口调用，被查窗口卡死会拖住整个系统的鼠标输入，
+// 所以“点的是不是桌面”放到 UI 线程再确认（WM_APP_WAKE_CAND）
+static void HookButtonDown(MSLLHOOKSTRUCT *p)
+{
+    s_lbtnDown = TRUE;
+    // 起点已在静置区内 = 在面板位置底下选东西，不是从外面拖进来。
+    // 不记这一笔，隐藏面板压着的任何选区拖动都会被当成“进入”而误唤醒
+    RECT wr;
+    GetWindowRect(g_hwnd, &wr);
+    s_dragInRect = PtInRect(&wr, p->pt) != 0;
+    ULONGLONG now = GetTickCount64();
+    int dx = p->pt.x - s_lastPt.x, dy = p->pt.y - s_lastPt.y;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    BOOL dbl = s_lastClick && (now - s_lastClick) <= s_dblClick
+               && dx <= s_dblX && dy <= s_dblY;
+    if (dbl && !IsWindowVisible(g_hwnd) && !g_dlgOpen)
+        PostMessageW(g_hwnd, WM_APP_WAKE_CAND, 0,
+                     MAKELPARAM((WORD)p->pt.x, (WORD)p->pt.y));
+    s_lastClick = now;
+    s_lastPt = p->pt;
+}
+
+// 拖放唤醒：按住左键拖动、光标从区外进入面板静置区（面板隐藏时）——就地弹回
+// 面板（WM_APP_DRAGWAKE → SW_SHOWNA 不抢拖放源的前台），让落点重新可投递。
+// 只在进入沿口发一次；普通移动/悬停零打扰。没按左键的移动是系统里最频繁的
+// 事件：先看本地镜像直接走掉，省掉 IsWindowVisible + GetAsyncKeyState 两次内核查询
+static void HookDragWake(MSLLHOOKSTRUCT *p)
+{
+    if (!s_lbtnDown) {
+        s_dragInRect = FALSE;
+    } else if (!g_dlgOpen && !g_dock && !IsWindowVisible(g_hwnd)) {
+        // 贴边停靠时静置区即屏幕边缘那条：拖选/拖放高频路过，误唤醒成灾——
+        // 停用静置区弹回，唤出统一交给触边（WM_APP_EDGEEWAKE）
+        s_lastMoveAt = GetTickCount64();   // 定时器据此要求“停住”才唤醒
+        RECT r;
+        GetWindowRect(g_hwnd, &r);          // 窗口管理器查询不发消息，UI 线程卡死也不拖累钩子
+        BOOL inside = PtInRect(&r, p->pt) != 0;
+        if (inside && !s_dragInRect)
+            PostMessageW(g_hwnd, WM_APP_DRAGWAKE, 0, 0);
+        s_dragInRect = inside;
+    } else {
+        s_dragInRect = FALSE;
+    }
+}
+
+// 触边唤出（贴边停靠）：光标贴上停靠边、避开两角的窄沿口时报一次候选
+// （WM_APP_EDGEEWAKE），UI 线程确认可见性/模态后再停靠弹出。GetMonitorInfoW
+// 同 GetWindowRect 是窗口管理器查询不发消息，不拖累全局输入；进出沿口做状态机
+// （s_edgeIn 本线程私有）：贴边悬停不重复报，离开 EDGE_RELEASE 才重新武装——
+// 防沿口抖动时面板反复弹。这里不为“每条移动查一次工作区”加缓存：实测查询
+// 42ns、整个稳态回调 54ns（tmp/wacost.c），而系统投递一次 LL 钩子本身约 6µs——
+// 缓存把 0.7% 换成跨屏/任务栏高度变化时的一块缓存失效逻辑，亏
+static void HookEdgeWake(MSLLHOOKSTRUCT *p)
+{
+    if (!g_dock || s_lbtnDown || g_dlgOpen || IsWindowVisible(g_hwnd)) return;
+    RECT wa;
+    if (!WorkAreaAt(p->pt, MONITOR_DEFAULTTONEAREST, &wa)) return;
+    BOOL in = FALSE, out = FALSE;
+    if (g_dock == DOCK_TOP) {
+        in  = p->pt.y <= wa.top + EDGE_TOUCH
+              && p->pt.x >= wa.left + EDGE_INSET && p->pt.x <= wa.right - EDGE_INSET;
+        out = p->pt.y > wa.top + EDGE_RELEASE;
+    } else if (g_dock == DOCK_LEFT) {
+        in  = p->pt.x <= wa.left + EDGE_TOUCH
+              && p->pt.y >= wa.top + EDGE_INSET && p->pt.y <= wa.bottom - EDGE_INSET;
+        out = p->pt.x > wa.left + EDGE_RELEASE;
+    } else if (g_dock == DOCK_RIGHT) {
+        in  = p->pt.x >= wa.right - EDGE_TOUCH
+              && p->pt.y >= wa.top + EDGE_INSET && p->pt.y <= wa.bottom - EDGE_INSET;
+        out = p->pt.x < wa.right - EDGE_RELEASE;
+    } else if (g_dock == DOCK_BOTTOM) {
+        in  = p->pt.y >= wa.bottom - EDGE_TOUCH
+              && p->pt.x >= wa.left + EDGE_INSET && p->pt.x <= wa.right - EDGE_INSET;
+        out = p->pt.y < wa.bottom - EDGE_RELEASE;
+    }
+    if (in && !s_edgeIn) {
+        s_edgeIn = TRUE;
+        PostMessageW(g_hwnd, WM_APP_EDGEEWAKE, 0,
+                     MAKELPARAM((WORD)p->pt.x, (WORD)p->pt.y));
+    } else if (out) {
+        s_edgeIn = FALSE;
+    }
+}
+
+// 滚轮接管：条件收到最窄，缺一不可：面板可见、置顶（这一像素确实属于面板）、
+// 对话框没开、面板无焦点。全局钩子只要有丝毫越界就会偷走其他窗口的滚动——
+// 绝不能碰的红线。不置顶时光标底下归谁谁滚。返回 TRUE = 这一格归面板，吞掉
+static BOOL HookWheel(MSLLHOOKSTRUCT *p)
+{
+    if (!IsWindowVisible(g_hwnd) || !g_pinned || g_dlgOpen || GetForegroundWindow() == g_hwnd)
+        return FALSE;
+    RECT r;
+    GetWindowRect(g_hwnd, &r);
+    if (!PtInRect(&r, p->pt)) return FALSE;
+    POINT c = p->pt;
+    ScreenToClient(g_hwnd, &c);
+    int d = (short)HIWORD(p->mouseData);
+    PostMessageW(g_hwnd, WM_APP_WHEEL, (WPARAM)(short)d, MAKELPARAM(c.x, c.y));
+    return TRUE;
+}
+
 static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
     // 跨线程读 UI 态（g_hwnd/g_dlgOpen/IsWindowVisible）：按构造无害——
@@ -5013,108 +5162,14 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
     // 变化），不产生错误动作。s_* 全是本线程私有，不共享
     if (nCode == HC_ACTION) {
         if (wParam == WM_LBUTTONDOWN) {
-            MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
-            s_lbtnDown = TRUE;
-            // 起点已在静置区内 = 在面板位置底下选东西，不是从外面拖进来。
-            // 不记这一笔，隐藏面板压着的任何选区拖动都会被当成“进入”而误唤醒
-            RECT wr;
-            GetWindowRect(g_hwnd, &wr);
-            s_dragInRect = PtInRect(&wr, p->pt) != 0;
-            ULONGLONG now = GetTickCount64();
-            int dx = p->pt.x - s_lastPt.x, dy = p->pt.y - s_lastPt.y;
-            if (dx < 0) dx = -dx;
-            if (dy < 0) dy = -dy;
-            BOOL dbl = s_lastClick && (now - s_lastClick) <= s_dblClick
-                       && dx <= s_dblX && dy <= s_dblY;
-            // 钩子回调跑在全局输入路径上：这里只做时序判断。
-            // WindowFromPoint 是跨线程窗口调用，被查窗口卡死会拖住整个系统的鼠标输入，
-            // 所以“点的是不是桌面”放到 UI 线程再确认（WM_APP_WAKE_CAND）。
-            if (dbl && !IsWindowVisible(g_hwnd) && !g_dlgOpen)
-                PostMessageW(g_hwnd, WM_APP_WAKE_CAND, 0,
-                             MAKELPARAM((WORD)p->pt.x, (WORD)p->pt.y));
-            s_lastClick = now;
-            s_lastPt = p->pt;
+            HookButtonDown((MSLLHOOKSTRUCT *)lParam);
         } else if (wParam == WM_LBUTTONUP) {
             s_lbtnDown = FALSE;
         } else if (wParam == WM_MOUSEMOVE) {
-            // 拖放唤醒：按住左键拖动、光标从区外进入面板静置区（面板隐藏时）——
-            // 就地弹回面板（WM_APP_DRAGWAKE → SW_SHOWNA 不抢拖放源的前台），
-            // 让落点重新可投递。只在进入沿口发一次；普通移动/悬停零打扰。
-            // 没按左键的移动是系统里最频繁的事件：先看本地镜像直接走掉，
-            // 省掉 IsWindowVisible + GetAsyncKeyState 两次内核查询
-            if (!s_lbtnDown) {
-                s_dragInRect = FALSE;
-            } else if (!g_dlgOpen && !g_dock && !IsWindowVisible(g_hwnd)) {
-                // 贴边停靠时静置区即屏幕边缘那条：拖选/拖放高频路过，误唤醒
-                // 成灾——停用静置区弹回，唤出统一交给触边（WM_APP_EDGEEWAKE）
-                // GetWindowRect 是窗口管理器查询不发消息，UI 线程卡死也不拖累钩子
-                MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
-                s_lastMoveAt = GetTickCount64();   // 定时器据此要求“停住”才唤醒
-                RECT r;
-                GetWindowRect(g_hwnd, &r);
-                BOOL inside = PtInRect(&r, p->pt) != 0;
-                if (inside && !s_dragInRect)
-                    PostMessageW(g_hwnd, WM_APP_DRAGWAKE, 0, 0);
-                s_dragInRect = inside;
-            } else {
-                s_dragInRect = FALSE;
-            }
-            // 触边唤出（贴边停靠）：光标贴上停靠边、避开两角的窄沿口时报一次
-            // 候选（WM_APP_EDGEEWAKE），UI 线程确认可见性/模态后再停靠弹出。
-            // GetMonitorInfoW 同 GetWindowRect 是窗口管理器查询不发消息，不拖累
-            // 全局输入；进出沿口做状态机（s_edgeIn 本线程私有）：贴边悬停不重复
-            // 报，离开 EDGE_RELEASE 才重新武装——防沿口抖动时面板反复弹
-            // 这里不为“每条移动查一次工作区”加缓存：实测查询 42ns、整个稳态回调
-            // 54ns（tmp/wacost.c），而系统投递一次 LL 钩子本身约 6µs——缓存把 0.7%
-            // 换成跨屏/任务栏高度变化时的一块缓存失效逻辑，亏
-            if (g_dock && !s_lbtnDown && !g_dlgOpen && !IsWindowVisible(g_hwnd)) {
-                MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
-                RECT wa;
-                if (WorkAreaAt(p->pt, MONITOR_DEFAULTTONEAREST, &wa)) {
-                    BOOL in = FALSE, out = FALSE;
-                    if (g_dock == DOCK_TOP) {
-                        in  = p->pt.y <= wa.top + EDGE_TOUCH
-                              && p->pt.x >= wa.left + EDGE_INSET && p->pt.x <= wa.right - EDGE_INSET;
-                        out = p->pt.y > wa.top + EDGE_RELEASE;
-                    } else if (g_dock == DOCK_LEFT) {
-                        in  = p->pt.x <= wa.left + EDGE_TOUCH
-                              && p->pt.y >= wa.top + EDGE_INSET && p->pt.y <= wa.bottom - EDGE_INSET;
-                        out = p->pt.x > wa.left + EDGE_RELEASE;
-                    } else if (g_dock == DOCK_RIGHT) {
-                        in  = p->pt.x >= wa.right - EDGE_TOUCH
-                              && p->pt.y >= wa.top + EDGE_INSET && p->pt.y <= wa.bottom - EDGE_INSET;
-                        out = p->pt.x < wa.right - EDGE_RELEASE;
-                    } else if (g_dock == DOCK_BOTTOM) {
-                        in  = p->pt.y >= wa.bottom - EDGE_TOUCH
-                              && p->pt.x >= wa.left + EDGE_INSET && p->pt.x <= wa.right - EDGE_INSET;
-                        out = p->pt.y < wa.bottom - EDGE_RELEASE;
-                    }
-                    if (in && !s_edgeIn) {
-                        s_edgeIn = TRUE;
-                        PostMessageW(g_hwnd, WM_APP_EDGEEWAKE, 0,
-                                     MAKELPARAM((WORD)p->pt.x, (WORD)p->pt.y));
-                    } else if (out) {
-                        s_edgeIn = FALSE;
-                    }
-                }
-            }
-        } else if (wParam == WM_MOUSEWHEEL) {
-            // 接管条件收到最窄，缺一不可：面板可见、置顶（这一像素确实属于
-            // 面板）、对话框没开、面板无焦点。全局钩子只要有丝毫越界就会偷走
-            // 其他窗口的滚动——绝不能碰的红线。不置顶时光标底下归谁谁滚
-            MSLLHOOKSTRUCT *p = (MSLLHOOKSTRUCT *)lParam;
-            if (IsWindowVisible(g_hwnd) && g_pinned && !g_dlgOpen &&
-                GetForegroundWindow() != g_hwnd) {
-                RECT r;
-                GetWindowRect(g_hwnd, &r);
-                if (PtInRect(&r, p->pt)) {
-                    POINT c = p->pt;
-                    ScreenToClient(g_hwnd, &c);
-                    int d = (short)HIWORD(p->mouseData);
-                    PostMessageW(g_hwnd, WM_APP_WHEEL, (WPARAM)(short)d, MAKELPARAM(c.x, c.y));
-                    return 1;               // 确认这一格归面板，才吞
-                }
-            }
+            HookDragWake((MSLLHOOKSTRUCT *)lParam);
+            HookEdgeWake((MSLLHOOKSTRUCT *)lParam);
+        } else if (wParam == WM_MOUSEWHEEL && HookWheel((MSLLHOOKSTRUCT *)lParam)) {
+            return 1;               // 确认这一格归面板，才吞
         }
     }
     return CallNextHookEx(NULL, nCode, wParam, lParam);
@@ -6163,44 +6218,7 @@ static void InitOleDrop(HWND h)
 static void OnTimer(HWND h, WPARAM w)
 {
     if (w == TIMER_HIDE) {
-        if (g_flashAt && !FlashActive()) { g_flashAt = 0; InvalidateTitle(); }   // 反馈过期：收起
-        if (g_cfgDirty) { g_cfgDirty = FALSE; SaveConfig(); }   // 待落盘的配置（缩放防抖）
-        if (g_dlgOpen) {          // 对话框开着：定期裁剪，输入法/WinRT 的堆不驻留工作集。
-                                  // 120ms 一次是空转——裁完立刻又被触碰，一秒一次足够
-            static int tick;
-            if (++tick >= 8) { tick = 0; TrimWS(); }
-            g_outSince = 0;
-            return;
-        }
-        if (g_menuOpen) {         // 弹出菜单开着（模态循环照派 WM_TIMER）：面板
-            g_outSince = 0;       // 不在眼底时也别隐藏——用户还在读菜单
-            return;
-        }
-        if (g_set.hwnd) {         // 设置页开着：别把主面板从底下收走
-            g_outSince = 0;
-            return;
-        }
-        if (g_extDrag) {          // 外部拖放悬停中：绝不自动隐藏（进入时已就地稳住）
-            g_outSince = 0;
-            return;
-        }
-        if (g_pinned || !IsWindowVisible(h) || g_fadeDir) { g_outSince = 0; return; }
-        if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) { g_outSince = 0; return; }
-        POINT p;
-        GetCursorPos(&p);
-        RECT r;
-        GetWindowRect(h, &r);
-        InflateRect(&r, CURSOR_SLOP, CURSOR_SLOP);
-        if (PtInRect(&r, p)) {
-            g_entered = TRUE;
-            g_outSince = 0;
-        } else {
-            // 宽限只拦"从未进过面板"的误唤醒；进过的，移出即快速隐藏
-            if (!g_entered && GetTickCount64() - g_wakeAt < WAKE_GRACE_MS) { g_outSince = 0; return; }
-            ULONGLONG now = GetTickCount64();
-            if (!g_outSince) g_outSince = now;
-            else if (now - g_outSince > HIDE_DELAY_MS) BeginHide(FALSE);   // 移出即开始消失
-        }
+        StepHeartbeat(h, g_set.hwnd != NULL);   // 设置页在后面段，开没开由调用侧告知
     } else if (w == TIMER_FADE) {
         StepFade();
     } else if (w == TIMER_DRAGSCROLL) {
