@@ -130,6 +130,40 @@ int main(void)
         !wcschr(g_items[0].args, L'\r') && !wcschr(g_items[0].tip, L'\r'),
         "读回字段里混进 \\r（CR 剥离失效）");
 
+    // 6) 最长字段往返：一行最长多少由 LINE_MAX 派生（写侧缓冲、冲盘余量、读侧行
+    //    缓冲、LoadConfig 的行缓冲）。四个字段都填到结构体上限、全中文
+    //    （UTF-8 最坏 3 字节/字）——任何一处截断都会让读回值不等。这就是
+    //    “调大字段上限却没调 LINE_MAX” 那条静默数据丢失路径的门
+    {
+        static WCHAR nm[48], pa[MAX_PATH], ag[192], tp[96];
+        static WCHAR keep2[4][MAX_PATH];
+        g_nItems = 1;
+        for (int i = 0; i < 47; i++) nm[i] = L'中';
+        nm[47] = 0;
+        for (int i = 0; i < MAX_PATH - 1; i++) pa[i] = L'文';
+        pa[MAX_PATH - 1] = 0;
+        for (int i = 0; i < 191; i++) ag[i] = L'参';
+        ag[191] = 0;
+        for (int i = 0; i < 95; i++) tp[i] = L'示';
+        tp[95] = 0;
+        wcpy(g_items[0].name, 48, nm);
+        wcpy(g_items[0].path, MAX_PATH, pa);
+        wcpy(g_items[0].args, 192, ag);
+        wcpy(g_items[0].tip, 96, tp);
+        wcpy(keep2[0], ACNT(keep2[0]), g_items[0].name);
+        wcpy(keep2[1], ACNT(keep2[1]), g_items[0].path);
+        wcpy(keep2[2], ACNT(keep2[2]), g_items[0].args);
+        wcpy(keep2[3], ACNT(keep2[3]), g_items[0].tip);
+        SaveConfig();
+        g_items[0].name[0] = g_items[0].path[0] = 0;
+        g_items[0].args[0] = g_items[0].tip[0] = 0;
+        LoadConfig();
+        Chk(wcmp_(g_items[0].name, keep2[0]) == 0, "最长名往返被截断");
+        Chk(wcmp_(g_items[0].path, keep2[1]) == 0, "最长路径往返被截断");
+        Chk(wcmp_(g_items[0].args, keep2[2]) == 0, "最长参数往返被截断");
+        Chk(wcmp_(g_items[0].tip, keep2[3]) == 0, "最长提示往返被截断");
+    }
+
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
     DestroyWindow(w);
