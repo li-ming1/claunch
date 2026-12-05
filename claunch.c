@@ -135,7 +135,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define DRAG_STILL_MS   200    // 拖放唤醒：光标要静止多久才算“停在面板上”而不是拖选路过
 #define EDGE_RELEASE    16     // 触边唤出：离开沿口多远才重新武装（迟滞防抖）
 #define EDGE_INSET      64     // 触边唤出：沿口两端角部避让（物理像素，防误触角落）
-#define DOCK_OFF        0      // 贴边停靠档位：托盘“贴边唤出”四项与 ini Dock= 共用
+#define DOCK_OFF        0      // 贴边停靠档位：设置页「贴边唤出」五选一与 ini Dock= 共用
 #define DOCK_TOP        1
 #define DOCK_LEFT       2
 #define DOCK_RIGHT      3

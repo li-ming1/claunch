@@ -4,7 +4,7 @@
 
 A single-file, zero third-party-dependency, zero C-runtime Windows desktop grid launcher (x64 / Windows 10, 11).
 
-One ~6,500-line `claunch.c` plus an assembly stub compiles to roughly 95 KB,
+One ~6,700-line `claunch.c` plus an assembly stub compiles to roughly 95 KB,
 with only 7 system DLLs in the import table. It does one thing — a desktop grid launcher —
 and adds no runtime dependency beyond that.
 
@@ -20,14 +20,17 @@ and adds no runtime dependency beyond that.
 - **Drop and go**: exe / .lnk / folders, plus shell virtual items such as Recycle Bin and
   This PC (OLE drag-and-drop). Virtual item icons are stateful (Recycle Bin full/empty, synced
   with the desktop on wake). Single click to launch with result feedback in the title bar;
-  right-click a cell for run-as-admin / open-file-location / properties; stale items are pruned automatically at startup.
-- **Four wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable in Settings;
-  if taken, the original key is kept), double-click on empty desktop, or holding the left
-  mouse button and dragging the cursor into the panel.
+  right-click a cell for run-as-admin / open-file-location / properties; stale items are pruned automatically at startup,
+  and the tray menu's "Sweep stale items" runs the same check on demand (undoable).
+- **Five wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable in Settings;
+  if taken, the original key is kept), double-click on empty desktop, holding the left
+  mouse button and dragging the cursor into the panel, or touching a docked edge (pick the
+  edge under "Edge wake" in Settings).
 - **Full keyboard support**: arrow keys to move the hover, Enter/number keys to launch, Del to
   clear a cell, Home/End/PageUp/PageDown to page, Ctrl+wheel zoom (40–160, remembered), and
   type-to-search across groups (prefix > word-start > substring > pinyin initials, `jsb` → Notepad),
-  Ctrl+C/V to copy/paste the hovered cell, Ctrl+Z to undo a delete/clear/group-removal/overwrite.
+  Ctrl+C/V to copy/paste the hovered cell, Ctrl+Z to undo a delete/clear/group-removal/overwrite
+  and Ctrl+Y to redo it, Esc to clear the search box.
 - **Silent start**: goes straight to the tray; stale-item cleanup is deferred to the first wake;
   run-at-startup writes to HKCU Run. Launching a second instance (arguments ignored) simply
   wakes the panel and exits — usable as a wake shortcut for the taskbar or scripts.
@@ -100,8 +103,8 @@ should list only the 7 system DLLs.
    simply wakes the panel.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
 3. Drag exes / shortcuts / folders / Recycle Bin into cells.
-4. Click to launch; `Del` clears a cell, `Ctrl+Z` undoes it; right-click the tray icon for the
-   menu (show panel / settings / exit).
+4. Click to launch; `Del` clears a cell, `Ctrl+Z` undoes it, `Ctrl+Y` redoes it; right-click the
+   tray icon for the menu (show panel / settings / sweep stale items / exit).
 
 ## Configuration
 
@@ -113,7 +116,7 @@ the config). Keys:
 |---|---|
 | `Rect=x y w h` | Window rectangle (physical pixels; restored on DPI change) |
 | `Pinned=0/1` | Always on top (stays visible, no auto-hide) |
-| `Dock=0..3` | Edge-dock mode: 0 off / 1 top / 2 left / 3 right |
+| `Dock=0..4` | Edge-dock mode: 0 off / 1 top / 2 left / 3 right / 4 bottom |
 | `DockPos=<n>` | Offset along the docked edge (px from the work-area origin, -1 = centered; remembered when you drag the panel) |
 | `Hotkey=<mods> <vk>` | Wake hotkey; mod bits: 1=Alt 2=Ctrl 4=Shift, addable; vk is a virtual-key code |
 | `Group=<n>` | Group shown on open (0-based index) |
