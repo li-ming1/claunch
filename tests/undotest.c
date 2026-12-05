@@ -5,7 +5,8 @@
 // sizeof 派生（SZ_*），三处不会再各自跑偏——但这不代表往返就是对的：
 // 写进错槽、漏一个字段、顺序颠倒，编译器都不报，只有往返能拓。
 //
-// 分工：本探针管「字段级保真」（谁的字符串回到了谁身上、空槽分支、LIFO、深度上限）；
+// 分工：本探针管「字段级保真」（谁的字符串回到了谁身上、空槽分支、LIFO、深度上限），
+// 以及撤销/重做两向的往返（回退把旧状态留在对面栈、新分支作废前进方向）。
 // 宽度与读写的形状由 `docs/invariants.ps1` 不变量 11 静态卡（逐条比对两侧的
 // 宽度名序列与算长表达式）。因为 UndoPop 读前会 ZeroMemory，单侧宽度写小是
 // 「静默无损」的（尾巴本来就是 0），所以宽度漂移只能靠不变量拓，探针拓不到。
@@ -90,10 +91,25 @@ int main(void)
         Chk(g_curGroup == 1, "当前分组没还原");
         Chk(wlen_(g_items[0].args) == 191 && wlen_(g_items[0].tip) == 95,
             "满宽字段长度不对（宽度算式与结构体脱钩）");
+
+        // 撤销把“被撤掉的那一版”留在重做栈里——两向是同一段码，必须对称
+        Chk(g_redoN == 1, "撤销后重做栈应为 1");
+        Chk(RedoPop() == TRUE, "RedoPop 没返回成功");
+        Chk(wcmp_(g_items[0].name, L"也改过") == 0, "重做没回到被撤销的那一版");
+        Chk(wcmp_(g_items[1].path, L"C:\\x.exe") == 0, "重做后条目 1 的路径不对");
+        Chk(g_items[0].args[0] == 0 && g_items[0].tip[0] == 0, "重做后清空过的字段应仍是空的");
+        Chk(g_curGroup == 0, "重做后当前组不对");
+        // 来回走：撤销→重做→撤销→重做，每次都落回对应时刻
+        Chk(UndoPop() == TRUE && wcmp_(g_items[0].name, name) == 0, "重做之后还能再撤销");
+        Chk(RedoPop() == TRUE && wcmp_(g_items[0].name, L"也改过") == 0, "两向来回走不回来了");
+        Chk(UndoPop() == TRUE, "收尾回撤失败");
+        Chk(RedoPop() == TRUE, "收尾重做失败");   // 留在“改过”那一版，后续用例从这开始
     }
 
-    // 2) 空栈：不崩、明确返回 FALSE
+    // 2) 空栈：不崩、明确返回 FALSE（先把两栈都清空：撤一次就把对面栈丢掉，否则会来回摆）
+    while (UndoPop()) SnapDropAll(g_redo, &g_redoN);
     Chk(UndoPop() == FALSE, "空栈 UndoPop 应该返回 FALSE");
+    Chk(RedoPop() == FALSE, "空栈 RedoPop 应该返回 FALSE");
 
     // 3) LIFO：两层各自回到自己的时刻
     wcpy(g_items[0].name, 48, L"第一代");
@@ -111,6 +127,17 @@ int main(void)
     int pops = 0;
     while (UndoPop()) pops++;
     Chk(pops == UNDO_MAX, "能撤销的层数不等于 UNDO_MAX");
+    Chk(g_redoN == UNDO_MAX, "一路撤到底后重做栈应装满 UNDO_MAX 层");
+
+    // 5) 新分支作废前进方向：撤销后又做破坏性操作，重做栈必须清空
+    g_nItems = 1; wcpy(g_items[0].name, 48, L"底");
+    UndoPush();
+    Chk(g_redoN == 0, "UndoPush 没清掉重做栈");
+    wcpy(g_items[0].name, 48, L"甲");
+    Chk(UndoPop() == TRUE && g_redoN == 1, "撤销后应有 1 层可重做");
+    UndoPush();                                   // 从这里开新分支
+    Chk(g_redoN == 0, "新破坏性操作后重做栈必须清空");
+    Chk(RedoPop() == FALSE, "重做栈空时 RedoPop 应返回 FALSE");
 
     DeleteFileW(g_ini);
     DestroyWindow(w);

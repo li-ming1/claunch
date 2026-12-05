@@ -168,6 +168,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_GRP_DEL     1009
 #define IDM_GRP_NEW     1011
 #define IDM_UNDO        1012    // 撤销上一次破坏性操作（清格/删格/删组/覆盖）
+#define IDM_REDO        1013    // 再推回去（只在真的撤销过之后存在）
 #define IDM_EXIT        1010
 
 // 托盘
@@ -1833,14 +1834,16 @@ static void EnsureSlot(int slot)
 
 // ---------------------------------------------------------------- 撤销
 // 破坏性操作（清格/删格/删组/粘贴覆盖/整批拖放/格子换组）前压入全量状态快照，
-// Ctrl+Z 弹出恢复。紧凑序列化：空格只占 2 字节（内容标志+组号），非空格才带
-// 全部文本字段——典型配置几十 KB，128 条全满最坏 ~150KB/层；HeapAlloc 按需
-// 分配、上限 5 层、满则丢最旧。快照语义是“回到这次破坏之前”：期间夹着的
-// 非破坏性改动（改名/拖拽互换）会被一并还原——快照 undo 的已知取舍
+// Ctrl+Z 弹出恢复，Ctrl+Y 再推回去。紧凑序列化：空格只占 2 字节（内容标志+组号），
+// 非空格才带全部文本字段——典型配置几十 KB，128 条全满最坏 ~150KB/层；HeapAlloc
+// 按需分配、两栈各限 5 层、满则丢最旧。快照语义是“回到这次破坏之前”：期间夹着的
+// 非破坏性改动（改名/拖拽互换）会被一并还原——快照 undo 的已知取舍。
+// 撤销与重做是同一段码的两向：回退前先把“此刻”存进对面栈（SnapStep），
+// 所以两栈都只存“整状态”，不存增量，也就不存在两侧还原逻辑跑偏的可能。
 #define UNDO_MAX 5
-typedef struct { BYTE *data; } UndoSnap;
-static UndoSnap g_undo[UNDO_MAX];
-static int g_undoN = 0;
+typedef struct { BYTE *data; } Snap;
+static Snap g_undo[UNDO_MAX], g_redo[UNDO_MAX];
+static int  g_undoN = 0, g_redoN = 0;
 
 // 快照里每段文本的字节数：字段宽只在 Item/Group 里声明一次，这里全部派生。
 // 三处布局算式（算长 / 写 / 读）共用这些名字，改字段尺寸时不会再有哪一处错位
@@ -1851,7 +1854,8 @@ static int g_undoN = 0;
 #define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
 #define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
 
-static void UndoPush(void)
+// 当前全量状态的序列化：算长、写、读三处共用 SZ_*，改字段宽不会再有哪一处错位
+static BYTE *SnapSave(void)
 {
     int nb = 0;
     for (int i = 0; i < g_nItems; i++) if (g_items[i].path[0]) nb++;
@@ -1860,7 +1864,7 @@ static void UndoPush(void)
     int size = 12 + g_nGroups * SZ_GROUP_NAME + g_nItems * 2
              + nb * (SZ_ITEM_NAME + SZ_ITEM_PATH + SZ_ITEM_ARGS + SZ_ITEM_TIP);
     BYTE *base = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size);
-    if (!base) return;                  // 分配失败：本次操作不进撤销，功能降级不影响主流程
+    if (!base) return NULL;             // 分配失败：本次操作不进撤销，功能降级不影响主流程
     BYTE *w = base;
     *(int *)w = g_nItems;   w += 4;
     *(int *)w = g_nGroups;  w += 4;
@@ -1876,20 +1880,47 @@ static void UndoPush(void)
             memcpy(w, g_items[i].tip, SZ_ITEM_TIP);   w += SZ_ITEM_TIP;
         }
     }
-    if (g_undoN == UNDO_MAX) {          // 满：丢最旧
-        HeapFree(GetProcessHeap(), 0, g_undo[0].data);
-        memmove(g_undo, g_undo + 1, (size_t)(UNDO_MAX - 1) * sizeof(UndoSnap));
-        g_undoN--;
-    }
-    g_undo[g_undoN].data = base;
-    g_undoN++;
+    return base;
 }
 
-static BOOL UndoPop(void)
+// 满则丢最旧后压入：b 的所有权归栈
+static void SnapPush(Snap *st, int *n, BYTE *b)
 {
-    if (!g_undoN) return FALSE;
-    UndoSnap *s = &g_undo[--g_undoN];
-    const BYTE *r = s->data;
+    if (*n == UNDO_MAX) {
+        HeapFree(GetProcessHeap(), 0, st[0].data);
+        memmove(st, st + 1, (size_t)(UNDO_MAX - 1) * sizeof(Snap));
+        (*n)--;
+    }
+    st[*n].data = b;
+    (*n)++;
+}
+
+// 弹出一层，所有权转给调用方；空栈返回 NULL
+static BYTE *SnapTake(Snap *st, int *n)
+{
+    if (!*n) return NULL;
+    BYTE *b = st[--(*n)].data;
+    st[*n].data = NULL;
+    return b;
+}
+
+// 整栈释放：新的破坏性操作一开，前进方向的旧历史就无意义了
+static void SnapDropAll(Snap *st, int *n)
+{
+    while (*n) HeapFree(GetProcessHeap(), 0, SnapTake(st, n));
+}
+
+static void UndoPush(void)
+{
+    BYTE *b = SnapSave();
+    if (!b) return;
+    SnapPush(g_undo, &g_undoN, b);
+    SnapDropAll(g_redo, &g_redoN);
+}
+
+// 反序列化整份状态：图标/槽位/视图/配置一起跟上
+static void SnapLoad(const BYTE *r)
+{
     // 现存图标先销毁：快照恢复会整槽覆写，挂着不放就漏了
     DropAllIcons();
     g_nItems   = *(const int *)r; r += 4;
@@ -1915,22 +1946,33 @@ static BOOL UndoPop(void)
             memcpy(it->tip, r, SZ_ITEM_TIP);   r += SZ_ITEM_TIP;
         }
     }
-    HeapFree(GetProcessHeap(), 0, s->data);
-    s->data = NULL;
     ClearFilter();          // 状态整体回退：瞬态过滤一并清掉
     ViewDirty();
     ClampScroll();
     ClampGrpScroll();
     SyncAndSave();
+}
+
+// 两个方向共用的一次回退：先把“此刻”存进对面栈，再恢复本栈顶——
+// 撤销是重做的逆，两段代码只差参数顺序，所以只留这一份
+static BOOL SnapStep(Snap *from, int *fn, Snap *to, int *tn)
+{
+    BYTE *back = SnapTake(from, fn);
+    if (!back) return FALSE;
+    BYTE *now = SnapSave();
+    SnapLoad(back);
+    HeapFree(GetProcessHeap(), 0, back);
+    if (now) SnapPush(to, tn, now);
     return TRUE;
 }
 
-// 撤销的对外唯一入口：回退快照并给一个可见回执。格子菜单 / 标题菜单 / Ctrl+Z
-// 三处共用——回执文案与“只在真撤了才提示”的语义只在这里
-static void UndoCmd(void)
-{
-    if (UndoPop()) FlashMsg(L"已撤销");
-}
+static BOOL UndoPop(void) { return SnapStep(g_undo, &g_undoN, g_redo, &g_redoN); }
+static BOOL RedoPop(void) { return SnapStep(g_redo, &g_redoN, g_undo, &g_undoN); }
+
+// 撤销/重做的对外唯一入口：回退一层并给一个可见回执。格子菜单 / 标题菜单 /
+// Ctrl+Z / Ctrl+Y 四处共用——回执文案与“只在真回退了才提示”的语义只在这里
+static void UndoCmd(void) { if (UndoPop()) FlashMsg(L"已撤销"); }
+static void RedoCmd(void) { if (RedoPop()) FlashMsg(L"已重做"); }
 
 // ---------------------------------------------------------------- 槽位操作
 // 槽位模型：格子是固定槽位，条目住在槽位里。清空不挪其他格子；插入/删除才挪。
@@ -4834,6 +4876,7 @@ static BOOL RunCommand(UINT id)
     case IDM_THEME_LIGHT:  SetThemePreset(THEME_LIGHT);             return TRUE;
     case IDM_THEME_CUSTOM: ShowAppearanceDialog(g_hwnd);            return TRUE;
     case IDM_UNDO:         UndoCmd();                               return TRUE;
+    case IDM_REDO:         RedoCmd();                               return TRUE;
     case IDM_EXIT:         ExitApp();                               return TRUE;
     default:                                                        return FALSE;
     }
@@ -4873,6 +4916,7 @@ static void ShowCellMenu(int vi)
     if (hasItem) AppendMenuW(m, MF_STRING, IDM_CLR_SLOT, L"清空格子");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     if (g_undoN) AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
+    if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");
     if (hasItem) AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&R)...");
     int cmd = PopupAt(m);
     if (!cmd) return;
@@ -4943,6 +4987,7 @@ static void ShowTitleMenu(void)
     HMENU m = CreatePopupMenu();
     if (g_undoN) {
         AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
+    if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     }
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
@@ -5703,8 +5748,8 @@ static void OnKeyDown(WPARAM w)
         FlashFmt(L"已粘贴: %s", ci.name);
         return;
     }
-    if (w == 'Z' && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {   // Ctrl+Z：撤销上次破坏性操作
-        UndoCmd();
+    if ((w == 'Z' || w == 'Y') && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
+        if (w == 'Z') UndoCmd(); else RedoCmd();   // Ctrl+Z 撤销 / Ctrl+Y 重做
         return;
     }
     if (w >= '1' && w <= '9' && !g_filter[0] &&

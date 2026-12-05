@@ -249,20 +249,21 @@ if ($mk -lt 0 -or $hm -lt 0 -or $he -lt $hm) {
     }
 }
 
-# 11 撤销快照的读写同构：UndoPush 写进去的字段顺序与宽度，必须与 UndoPop 读回来
+# 11 撤销快照的读写同构：SnapSave 写进去的字段顺序与宽度，必须与 SnapLoad 读回来
 #    的一一对应。两边都是手写字节流，改一边忘了另一边编译器不报——读短了是静默
 #    截断，读长了是堆越界。宽度名字由 sizeof 派生（SZ_*），这里只比两侧用到的
 #    名字序列（含 memcpy 与指针推进），顺序或宽度不一致当场红。
-$up0 = $src.IndexOf('static void UndoPush(void)')
-$up1 = $src.IndexOf('static BOOL UndoPop(void)')
-$up2 = $src.IndexOf('static void UndoCmd(void)')
-if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1) {
-    $fail += '撤销函数找不到（UndoPush / UndoPop / UndoCmd 改名？）'
+$up0 = $src.IndexOf('static BYTE *SnapSave(void)')
+$up1 = $src.IndexOf('static void SnapPush(')
+$up2 = $src.IndexOf('static void SnapLoad(')
+$up3 = $src.IndexOf('static BOOL SnapStep(')
+if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1 -or $up3 -lt $up2) {
+    $fail += '撤销快照找不到（SnapSave / SnapPush / SnapLoad / SnapStep 改名？）'
 } else {
     $tok = { param($t) @([regex]::Matches($t, '\bSZ_[A-Z_]+\b|\bMAX_PATH\b') |
                         ForEach-Object { $_.Value }) }
     $wb = $src.Substring($up0, $up1 - $up0)
-    $rb = $src.Substring($up1, $up2 - $up1)
+    $rb = $src.Substring($up2, $up3 - $up2)
     $wi = $wb.IndexOf('memcpy'); $ri = $rb.IndexOf('memcpy')
     if ($wi -lt 0 -or $ri -lt 0) {
         $fail += '撤销快照扫描不到 memcpy（结构变了？）'
@@ -290,7 +291,7 @@ if ($cd0 -lt 0 -or $cd1 -lt $cd0) {
     $fail += '跨段契约段找不到（段名改了？同步改 ARCHITECTURE.md 第 2 节与这里）'
 } else {
     $stray = @()
-    foreach ($m in [regex]::Matches($src, '(?m)^static\s+[\w\*]+\s+\w+\s*\([^;\r\n]*\)\s*;')) {
+    foreach ($m in [regex]::Matches($src, '(?m)^static\s+[\w\*]+\s+\w+\s*\([^;{}\r\n]*\)\s*;')) {
         if ($m.Index -lt $cd0 -or $m.Index -ge $cd1) {
             $line = ($src.Substring(0, $m.Index) -split "`n").Count
             $stray += "L$line $($m.Value.Trim())"
