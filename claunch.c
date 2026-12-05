@@ -123,6 +123,11 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define HEARTBEAT_MS    120    // 心跳拍长（TIMER_HIDE）：隐藏/淡出/拖放判定的共同节拍
 #define HIDE_DELAY_MS   30     // 光标移出多久开始淡出（心跳 HEARTBEAT_MS 一拍才是主要延迟）
 #define WHEEL_ROWS      3      // 滚轮一格＝几行（格子区的滚动手感；箭头键则是一屏）
+// 配置文件一行最长多少 WCHAR：写侧缓冲、读侧行缓冲、落盘缓冲的余量全由它派生。
+// 三曾各写 1200/3600/4096 且只靠注释约束——调大任一侧字段上限就会静默截断字段
+// （读回的路径/参数损坏），这是数据丢失而不是显示问题
+#define LINE_MAX        1200
+#define LINE_BYTES      (LINE_MAX * 3 + 1)   // 同一行的 UTF-8 最坏字节数（中文 3 字节/字）+ 结尾
 #define FLASH_MS        1200   // 标题栏反馈消息的停留时间
 #define CURSOR_SLOP     2      // 光标在窗口判定上的外扩：贴边时不“卡”在边缘
 #define EDGE_TOUCH      2      // 触边唤出：光标离工作区边多近算“贴上”
@@ -2127,10 +2132,10 @@ static BOOL RdRefill(RdCtx *r)
 
 static BOOL RdLine(RdCtx *r, WCHAR *out, int cch)
 {
-    // 行缓冲按"字节"算，而写侧 FmtLine 按 1200 个 WCHAR 封顶——一条含
-    // 中文路径的行（每字 UTF-8 至多 3 字节）可到 3600 字节，缓冲小于它
-    // 就会把超出的字段静默截掉（读回的路径/参数损坏）。给足最坏值
-    static BYTE line[4096];      // 静态化：帧压在 4KB 以下，编译器不发 __chkstk
+    // 行缓冲按字节算，上限取自 LINE_BYTES（与写侧 FmtLine 同一个宏）：
+    // 一条含中文路径的行每字 UTF-8 至多 3 字节，缓冲小于它就会把超出的字段
+    // 静默截掉（读回的路径/参数损坏）
+    static BYTE line[LINE_BYTES];   // 静态化：帧压在 4KB 以下，编译器不发 __chkstk
     int n = 0;
     for (;;) {
         if (r->pos >= r->len && !RdRefill(r)) {
@@ -2173,8 +2178,8 @@ static void OutFlush(void)
 
 static void OutLine(const WCHAR *text)
 {
-    // 单行最坏 1200 WCHAR → 3600 UTF-8 字节；余量不足先冲，别丢行
-    if (g_outLen + 3600 > (int)sizeof g_outBuf) OutFlush();
+    // 单行最坏 LINE_BYTES 字节；余量不足先冲，别丢行
+    if (g_outLen + LINE_BYTES > (int)sizeof g_outBuf) OutFlush();
     int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, (char *)g_outBuf + g_outLen,
                                 (int)sizeof g_outBuf - g_outLen, NULL, NULL);
     if (n > 0) g_outLen += n - 1;      // 不写结尾 NUL
@@ -2182,7 +2187,7 @@ static void OutLine(const WCHAR *text)
 
 static void FmtLine(const WCHAR *fmt, ...)
 {
-    WCHAR line[1200];
+    WCHAR line[LINE_MAX];
     va_list ap;
     va_start(ap, fmt);
     wfmtv(line, ACNT(line), fmt, ap);
@@ -2284,7 +2289,7 @@ static void LoadConfig(void)
     g_opacity = 100;
     g_gridLines = TRUE;
 
-    WCHAR line[1200], section[32] = L"";
+    WCHAR line[LINE_MAX], section[32] = L"";
     WCHAR rect[64] = L"";
     // 无配置文件时循环条件直接为假：保持默认分组。这里不能提前 return——
     // 会跳过 SetDefaultRect，首启创建出 0x0 的不可见窗口
@@ -3631,18 +3636,24 @@ static void PaintWindow(HDC dc, const RECT *clip)
     SelectObject(dc, old);
 }
 
-// comdlg32 手写延迟加载："浏览"按钮才用到。/DELAYLOAD 要拖 delayimp 与 load
-// config 依赖，自己 LoadLibrary 更干净——导入表上也彻底没有 comdlg32 这一项
+// comdlg32 手写延迟加载：“浏览”/“选色”才用到。/DELAYLOAD 要拖 delayimp 与 load
+// config 依赖，自己 LoadLibrary 更干净——导入表上也彻底没有 comdlg32 这一项。
+// 抛回 NULL 就是给调用方的降级信号（按钮置灰），不弹错
+static FARPROC LazyProc(FARPROC *slot, const char *name)
+{
+    if (!*slot) {
+        HMODULE h = LoadLibraryW(L"comdlg32.dll");
+        if (h) *slot = GetProcAddress(h, name);
+    }
+    return *slot;
+}
+
 typedef BOOL (WINAPI *PFN_GetOpenFileNameW)(LPOPENFILENAMEW);
 
 static PFN_GetOpenFileNameW GetOpenFileProc(void)
 {
-    static PFN_GetOpenFileNameW p;
-    if (!p) {
-        HMODULE h = LoadLibraryW(L"comdlg32.dll");
-        if (h) p = (PFN_GetOpenFileNameW)GetProcAddress(h, "GetOpenFileNameW");
-    }
-    return p;
+    static FARPROC p;
+    return (PFN_GetOpenFileNameW)LazyProc(&p, "GetOpenFileNameW");
 }
 
 // ---------------------------------------------------------------- 对话框
@@ -3665,16 +3676,12 @@ static DlgCtx *DlgCtxOf(HWND h)
     return (g_set.hwnd && h == g_set.hwnd) ? &g_set : &g_dlg;
 }
 
-// comdlg32 与浏览框同路：手写延迟加载，导入表里也不出现 comdlg32
+// 取色器：与浏览框同一套延迟加载
 typedef BOOL (WINAPI *PFN_ChooseColorW)(LPCHOOSECOLORW);
 static PFN_ChooseColorW GetChooseColorProc(void)
 {
-    static PFN_ChooseColorW p;
-    if (!p) {
-        HMODULE h = LoadLibraryW(L"comdlg32.dll");
-        if (h) p = (PFN_ChooseColorW)GetProcAddress(h, "ChooseColorW");
-    }
-    return p;
+    static FARPROC p;
+    return (PFN_ChooseColorW)LazyProc(&p, "ChooseColorW");
 }
 
 // 颜色字段：手输 RRGGBB 或点「选色...」走系统取色器，两条路写同一格式。
