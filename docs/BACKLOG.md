@@ -310,3 +310,13 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   先翻译一遍才知道说的是哪条。
 - 逐条对齐：脚本 3c→12、12→13（含 12b→13b）、16→15、15→16；文档补上第 16 条
   「区域判据单一来源」（这条从 R20 起就在跑，只是没写进清单）。
+## R26 · 窗口不透明度收成 ApplyAlpha + 拖放解锁单出口（不变量 17）
+
+- `SetLayeredWindowAttributes` 原来有六处手写：淡入步进、淡出步进、起淡、主题落地、
+  建窗、拖放稳住面板。其中两处各自算一遍 `AlphaMax()`，于是 `OnCreate` 把窗口写成
+  满不透明、而状态 `g_alpha` 还是 0 —— 这种「两个所有者」的不一致一直没人发现。
+- 收成显示段的 `ApplyAlpha()`（`g_alpha` 是唯一所有者），六处改调它；`OnCreate`
+  顺带把状态也对齐成 `AlphaMax()`。
+- `HandleShellIdList` 的两个 `GlobalUnlock` 合成一处：锁/解一对，新增分支时不会
+  漏解（漏解就是整块 HGLOBAL 泄漏）。
+- 新增不变量 17：`SetLayeredWindowAttributes` 只许出现在 `ApplyAlpha` 里。
