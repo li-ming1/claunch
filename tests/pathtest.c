@@ -87,6 +87,17 @@ int wmain(void)
         }
     }
 
+    // ---- PathCheckable：能不能去摸文件系统的安全边界 ----
+    // 返回 FALSE 表示「跳过存在性检查」，不是「路径必死」——跳过只会让条目被保留，
+    // 而错扣成 TRUE 会让 UI 线程卡在断连的网络盘上，或把真身剪掉。
+    {
+        if (PathCheckable(L"\\\\srv\\share\\a.exe")) { g_bad++; printf("FAIL PathCheckable: UNC 应跳过\n"); }
+        if (PathCheckable(L"https://a/b"))              { g_bad++; printf("FAIL PathCheckable: URL 应跳过\n"); }
+        if (PathCheckable(L"steam://run/123"))          { g_bad++; printf("FAIL PathCheckable: steam:// 应跳过\n"); }
+        if (!PathCheckable(L"tool.lnk"))                { g_bad++; printf("FAIL PathCheckable: 相对路径应可检查\n"); }
+        if (!PathCheckable(L"C:\\"))                   { g_bad++; printf("FAIL PathCheckable: 本地盘应可检查\n"); }
+    }
+
     printf("%s  (pathtest, %d failure(s))\n", g_bad ? "FAIL" : "ok", g_bad);
     return g_bad ? 1 : 0;
 }
