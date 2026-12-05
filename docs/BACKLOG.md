@@ -93,6 +93,13 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 
 ## 已完成
 
+- [x] **R18 配置行长度上限归一 + 最长字段往返门**。`LINE_MAX=1200` /
+      `LINE_BYTES=LINE_MAX*3+1`：写包行缓冲、冲盘余量 3600、读包行缓冲 4096、
+      LoadConfig 行缓冲 1200 是同一规则的四个副本（只靠注释约束，调大字段上限
+      就静默截断字段 = 数据丢失）。cfgtest 新增第 6 项：四字段全填到结构体上限
+      且全中文的往返；变异验证（LINE_MAX→400 立刻红）。
+- [x] **`LazyProc`**：comdlg32 延迟加载（LoadLibrary+GetProcAddress+缓存）
+      两份逐字相同合并为一处，含「为何不用 /DELAYLOAD」的注释也只留一份。
 - [x] **R17 纵向几何四个入口**。`RowPitch()` / `RowTop(row)` / `RowAt(y)` /
       `HitCol(p)`：行距（`g_cell+g_gap`，原 12 处裸算式）、行顶（原 4 处）、
       行号反函数、`SlotAt`/`CellAt` 共用的命中开头（区域判断 + 列估计 + 余数
