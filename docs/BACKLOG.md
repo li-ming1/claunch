@@ -15,8 +15,9 @@
 验证三件套（每轮结束前必须全绿）：
 
 ```bat
-build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 95232）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–14
+build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 96256）
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–22（含 3b/6b/13b/19b）
+pwsh -File docs\canary.ps1                  :: 门禁自检：每颗雷必须让对应不变量变红
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
 
@@ -180,7 +181,9 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
       - `DropAllIcons`：四处「遍历丢图标缓存」。体积 96256 → 95744 B。
       两例看过但**不归一**（Deletion Test 不通过）：
       `wr.right = wr.left + w; wr.bottom = wr.top + h; FitRectToWorkArea(...)` 三处——
-      抽出来只是重命名两行赋值，不封装任何复杂性；
+      当时判定为「只是重命名两行赋值」，带着缺陷在用：SettleDocked 得写一行
+      「宽度归一」解释为什么先摆 right/bottom。**R32 推翻了该结论**——要改的是
+      `FitRectToWorkArea` 的契约（in/out 矩形 → 返回唯一矩形），不是那两行赋值；
       `g_dragging=FALSE; g_dropCell=-1; g_dropIn=FALSE` 两处——两处的 `g_pressCell`
       处置不同（一处在 `UndoPop` 前后须保存/恢复），合一个入口反而遮住差异；
       键盘导航的 Home/End/Page 分支与方向键分支共享末尾三行「置悬停」——但两者的越界
@@ -432,3 +435,26 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   不变量 19 加「一号一条」，ARCHITECTURE 对应条目写清墓碑规矩。
 - **验证**：build 96256 B；invariants all hold；13 个探针绿；canary 24/24。负向自测：
   `-Only zzz` 红、重复 ADR 号红、裸 `memcpy` 尺寸红。
+
+## R32 · 定位路径的矩形只有一个来源（`FitRectToWorkArea` 改契约）
+
+- **病灶**：`FitRectToWorkArea(RECT *wr, const RECT *wa)` 是 in/out，于是**每个**调用方
+  都得先把 `wr.right/wr.bottom` 自己摆好（`wr.right = wr.left + w; wr.bottom = wr.top + h;`），
+  函数体开头再把宽高读回来。这个形状让「矩形字段」在调用方与函数之间双份维护：
+  `SettleDocked` 得写一行「宽度归一：下面只挪 left/top」解释为何先摆，贴完边又得
+  「重算右边/下边：FitRect 按 right-left 取宽高」。更实际的是 `MoveToPoint` 的
+  `SetWindowPos(..., w, h, ...)` 传的是钳制**前**的尺寸——面板大于工作区时被 FitRect
+  缩小，位置按新矩形走了、尺寸没跟着走。
+- **做法**：改成 `static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h)`——
+  调用方只回答「想放哪、多大」，返回唯一矩形，宽高由函数算。四条定位路径
+  （`ShowDocked` / `MoveToPoint` / `ClampToWorkArea` / `SettleDocked`）全部改成
+  「取当前尺寸 → 算 x/y → 一次调用 → SetWindowPos 用返回的矩形」。
+- **收益**：三处 4 行「先摆 right/bottom / 后重算」连同两条解释性注释消失（净 −8 行），
+  `MoveToPoint` 的尺寸漏同步一并修掉；四处调用点不再需要知道 `FitRectToWorkArea`
+  内部怎么算宽高。
+- **验证**：build 96256 B 不变；invariants 23 条 all hold；13 探针绿；canary 27/27。
+- **防回归**：新增不变量 23（`FitRectToWorkArea` 必须是 `(RECT wa, x, y, w, h)`、
+  不得出现 `&` 实参）+ canary 雷；`canary.ps1` 新增**覆盖率断言**：比对
+  `invariants.ps1` 的编号集合与雷的编号集合，有检查无雷就红，除非显式写进
+  `$noCanary`（当前仅二进制级的 1 与 5）。负向自测：向副本的 `invariants.ps1`
+  追加一条假不变量 `# 99`，canary 当场红并点名 99。

@@ -16,7 +16,8 @@
 #
 # 不做 canary 的两条：不变量 1（导入表）与 5（体积预算）看的是编译产物，得先改
 # 源码再重建二进制才谈得上「种雷」，跑一轮要几秒×20，留给 CI 的整链路足够。
-# 它们本身是几十行的直读判定，看一眼就知道会不会失效。
+# 它们本身是几十行的直读判定，看一眼就知道会不会失效——但「不做」必须**显式登记**
+# （`$noCanary`），因为未覆盖的不变量和已失效的门禁长得一模一样。
 param([string[]]$Only)
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,7 @@ $canaries = @(
     @{ N = '3b SelfPath 唯一';  M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { GetModuleFileNameW(0, 0, 0); }'; E = 'GetModuleFileNameW 应只出现在' }
     @{ N = '4  单编译单元';     M = 'create';  F = 'canary_stray_tu.c'; V = 'int canary_stray;';                      E = 'translation units changed' }
     @{ N = '6  分段表逐条对应'; M = 'replace'; F = 'claunch.c'; Find = '// ---------------------------------------------------------------- 工具'; Rep = '// ---------------------------------------------------------------- 工具X'; E = '段对不上' }
+    @{ N = '6b 空段';       M = 'append';  F = 'claunch.c'; V = "`n// ---------------------------------------------------------------- 金丝雀空段"; E = '空段' }
     @{ N = '7  调色板 SSOT';    M = 'replace'; F = 'claunch.c'; Find = '    COLORREF btnPr;    // 按钮按下底'; Rep = "    COLORREF btnPr;    // 按钮按下底`n    COLORREF canaryColor;"; E = 'Palette 字段与 kPalKeys 不一致' }
     @{ N = '8  全局状态登记';   M = 'prepend'; F = 'claunch.c'; V = 'static int g_canaryState;';                      E = '全局状态未登记' }
     @{ N = '9  契约名存在性';   M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI CanaryContractFn`'; E = '契约名在代码里找不到' }
@@ -54,6 +56,7 @@ $canaries = @(
     @{ N = '12 容量字面量';     M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *p) { wcpy(p, 64, p); }';      E = '容量实参是字面量' }
     @{ N = '12b memcpy 尺寸字面量'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *a, WCHAR *b) { memcpy(a, b, 48); }'; E = '裸字面量当容量' }
     @{ N = '13 前置声明归位';   M = 'prepend'; F = 'claunch.c'; V = 'static void CanaryForward(void);';               E = '前置声明必须只在' }
+    @{ N = '13b 契约段不重复声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void ClampToWorkArea(void);'; Rep = "static void ClampToWorkArea(void);`nstatic void ClampToWorkArea(void);"; E = '跨段契约段重复声明' }
     @{ N = '14 构建开关 SSOT';  M = 'append';  F = 'README.md'; V = 'cl /c claunch.c /link';                          E = '抄了一份编译命令行' }
     @{ N = '15 单行文字入口';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(int dc) { SetBkMode(dc, TRANSPARENT); }'; E = '手写单行文字绘制' }
     @{ N = '16 区域判据';       M = 'prepend'; F = 'claunch.c'; V = 'int canary(POINT pt) { return pt.x < g_sideW; }'; E = '手写区域判据' }
@@ -64,7 +67,23 @@ $canaries = @(
     @{ N = '20 唤醒单一收尾';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { ShowWindow(g_hwnd, SW_SHOW); }'; E = '自己写面板显示' }
     @{ N = '21 清单与实现同步'; M = 'append';  F = 'docs/invariants.ps1'; V = '# 99 只在脚本里存在、文档里没有';       E = '已实现但没写进' }
     @{ N = '22 术语表与代码';   M = 'append';  F = 'docs/GLOSSARY.md'; V = '| 金丝雀 | `CanaryNoSuchId` | 无 | — |';  E = 'GLOSSARY 里的标识符' }
+    @{ N = '23 窗口几何单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(RECT *r) { (void)FitRectToWorkArea(&(*r), 0, 0, 0, 0); }'; E = '用指针形参' }
 )
+
+# 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。
+# 5（体积预算）与 1（导入表）在 canary 里跑不了：canary 用 -SkipBinary 跑不变量，
+# 这两条看的是编译产物，种雷得先改源码再重建二进制（每颗雷几秒×两条，收益极小）。
+$noCanary = @('5', '1')
+$implNums = @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#\s*(\d{1,2}[a-z]?)\s') |
+              ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$mineNums = @($canaries | ForEach-Object { ($_.N -split '\s+')[0] } | Sort-Object -Unique)
+foreach ($n in $implNums) {
+    if ($mineNums -notcontains $n -and $noCanary -notcontains $n) {
+        Write-Host "FAIL: 不变量 $n 没有对应的雷（在 canary.ps1 里加一颗，或写进 noCanary 并说明为何跑不了）"
+        exit 1
+    }
+}
+# 反向不查：11b/12b 这类子判据的雷名带后缀，与编号一一对齐反而会逼人拆散自然分组
 
 $bad = 0
 $ran = 0

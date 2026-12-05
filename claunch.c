@@ -458,7 +458,7 @@ typedef struct {
 static void ClampToWorkArea(void);
 static void MoveToPoint(POINT pt);
 static void BeginHide(BOOL force);
-static void FitRectToWorkArea(RECT *wr, const RECT *wa);   // ShowDocked 在定义之前用
+static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h);   // ShowDocked 在定义之前用
 static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒首绘重建
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
@@ -2819,31 +2819,27 @@ static void ShowDocked(POINT pt)
     InitOleDrop(g_hwnd);
     RECT wa;
     if (!WorkAreaAt(pt, MONITOR_DEFAULTTONEAREST, &wa)) return;
-    RECT wr;
-    GetWindowRect(g_hwnd, &wr);
-    int w = wr.right - wr.left, h = wr.bottom - wr.top;
+    RECT cur;
+    GetWindowRect(g_hwnd, &cur);
+    int w = cur.right - cur.left, h = cur.bottom - cur.top;
     int off = g_dockPos;                       // 跨屏共用一个偏移：小屏上越界由收底钳回
+    int x, y;
     if (g_dock == DOCK_TOP) {
-        wr.left = off >= 0 ? wa.left + off
-                           : wa.left + (wa.right - wa.left - w) / 2;
-        wr.top  = wa.top;
+        x = off >= 0 ? wa.left + off : wa.left + (wa.right - wa.left - w) / 2;
+        y = wa.top;
     } else if (g_dock == DOCK_LEFT) {
-        wr.left = wa.left;
-        wr.top  = off >= 0 ? wa.top + off
-                           : wa.top + (wa.bottom - wa.top - h) / 2;
+        x = wa.left;
+        y = off >= 0 ? wa.top + off : wa.top + (wa.bottom - wa.top - h) / 2;
     } else if (g_dock == DOCK_BOTTOM) {
-        wr.left = off >= 0 ? wa.left + off
-                           : wa.left + (wa.right - wa.left - w) / 2;
-        wr.top  = wa.bottom - h;
+        x = off >= 0 ? wa.left + off : wa.left + (wa.right - wa.left - w) / 2;
+        y = wa.bottom - h;
     } else {                                   // DOCK_RIGHT
-        wr.left = wa.right - w;
-        wr.top  = off >= 0 ? wa.top + off
-                           : wa.top + (wa.bottom - wa.top - h) / 2;
+        x = wa.right - w;
+        y = off >= 0 ? wa.top + off : wa.top + (wa.bottom - wa.top - h) / 2;
     }
-    wr.right = wr.left + w;
-    wr.bottom = wr.top + h;
-    FitRectToWorkArea(&wr, &wa);               // 兜底：面板不小于工作区时收进来
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT wr = FitRectToWorkArea(wa, x, y, w, h);   // 兜底：面板不小于工作区时收进来
+    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
     ShowPanel(SW_SHOWNOACTIVATE, FALSE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
 }
 
@@ -2936,31 +2932,33 @@ static void StepFade(void)
     }
 }
 
-// 把窗口矩形收进工作区：先缩到装得下，再四边推进去（两个定位路径共用）
-static void FitRectToWorkArea(RECT *wr, const RECT *wa)
+// 把窗口矩形收进工作区：先缩到装得下，再四边推进去（各定位路径共用）。
+// 尺寸由这里算 right/bottom——调用方只给「想要的左上角 + 现有尺寸」，
+// 不用先自己摆一遍矩形字段再让下一步读回宽高（那样漏改一处就静默错位）。
+static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h)
 {
-    int w = wr->right - wr->left, h = wr->bottom - wr->top;
-    if (w > wa->right - wa->left) w = wa->right - wa->left;
-    if (h > wa->bottom - wa->top) h = wa->bottom - wa->top;
-    if (wr->left < wa->left) wr->left = wa->left;
-    if (wr->top < wa->top) wr->top = wa->top;
-    if (wr->left + w > wa->right) wr->left = wa->right - w;
-    if (wr->top + h > wa->bottom) wr->top = wa->bottom - h;
-    wr->right = wr->left + w;
-    wr->bottom = wr->top + h;
+    if (w > wa.right - wa.left) w = wa.right - wa.left;
+    if (h > wa.bottom - wa.top) h = wa.bottom - wa.top;
+    if (x < wa.left) x = wa.left;
+    if (y < wa.top) y = wa.top;
+    if (x + w > wa.right) x = wa.right - w;
+    if (y + h > wa.bottom) y = wa.bottom - h;
+    RECT wr = { x, y, x + w, y + h };
+    return wr;
 }
 
 static void ClampToWorkArea(void)
 {
-    RECT wr;
-    GetWindowRect(g_hwnd, &wr);
+    RECT cur;
+    GetWindowRect(g_hwnd, &cur);
     // 收进"窗口中心所在显示器"的工作区（多显示器：副屏上的面板不该被
     // 钳回主屏——SPI_GETWORKAREA 只报主屏）。中心点不在任何显示器上
     // （窗口被拖到屏外）时 MONITOR_DEFAULTTONEAREST 取最近的那个
-    POINT c = { (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
+    POINT c = { (cur.left + cur.right) / 2, (cur.top + cur.bottom) / 2 };
     RECT wa;
     if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
-    FitRectToWorkArea(&wr, &wa);
+    RECT wr = FitRectToWorkArea(wa, cur.left, cur.top,
+                                cur.right - cur.left, cur.bottom - cur.top);
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top,
                  wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -2969,44 +2967,36 @@ static void MoveToPoint(POINT pt)
 {
     RECT wa;
     if (!WorkAreaAt(pt, MONITOR_DEFAULTTOPRIMARY, &wa)) return;
-    RECT wr;
-    GetWindowRect(g_hwnd, &wr);
-    int w = wr.right - wr.left, h = wr.bottom - wr.top;
-    wr.left = pt.x - w / 2;          // 以光标为中心，再收进该显示器工作区
-    wr.top  = pt.y - h / 2;
-    wr.right = wr.left + w;
-    wr.bottom = wr.top + h;
-    FitRectToWorkArea(&wr, &wa);
+    RECT cur;
+    GetWindowRect(g_hwnd, &cur);
+    int w = cur.right - cur.left, h = cur.bottom - cur.top;
+    // 以光标为中心，再收进该显示器工作区（拖到边上时被推回可视区内）
+    RECT wr = FitRectToWorkArea(wa, pt.x - w / 2, pt.y - h / 2, w, h);
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
-
-// 拖动落定（WM_EXITSIZEMOVE，确有移动才来，见 g_dockDrag）：贴边模式下面板吸附到
 // 离松手点最近的那条工作区边（DOCK_SNAP 内），垂直于边的一侧贴齐，沿边位置取用户
 // 松手处并记忆（DockPos=）——拖到哪条边就贴哪条，配置里的 Dock= 跟着改，不必先去
 // 设置页选边。纯点击不开拖动循环里的移动：热键呼出的临时位置不会被误吸走
 static void SettleDocked(void)
 {
     if (!g_dock || !g_dockDrag || !IsWindowVisible(g_hwnd)) return;
-    RECT wr;
-    GetWindowRect(g_hwnd, &wr);
-    POINT c = { (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
+    RECT cur;
+    GetWindowRect(g_hwnd, &cur);
+    POINT c = { (cur.left + cur.right) / 2, (cur.top + cur.bottom) / 2 };
     RECT wa;
     if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
-    int w = wr.right - wr.left, h = wr.bottom - wr.top;
-    wr.right  = wr.left + w;                   // 宽度归一：下面只挪 left/top，右边不能跟旧 right 飘
-    wr.bottom = wr.top + h;
+    int w = cur.right - cur.left, h = cur.bottom - cur.top;
     int od = g_dock, bd = DOCK_SNAP;
-    if (wr.top    - wa.top    < bd) { bd = wr.top - wa.top;            g_dock = DOCK_TOP; }
-    if (wa.bottom - wr.bottom < bd) { bd = wa.bottom - wr.bottom;      g_dock = DOCK_BOTTOM; }
-    if (wr.left   - wa.left   < bd) { bd = wr.left - wa.left;          g_dock = DOCK_LEFT; }
-    if (wa.right  - wr.right  < bd) {                                  g_dock = DOCK_RIGHT; }
-    if (g_dock == DOCK_TOP)         wr.top  = wa.top;
-    else if (g_dock == DOCK_BOTTOM) wr.top  = wa.bottom - h;
-    else if (g_dock == DOCK_LEFT)   wr.left = wa.left;
-    else                            wr.left = wa.right - w;
-    wr.right  = wr.left + w;                   // 贴完边重算右边/下边：FitRect 按 right-left 取宽高
-    wr.bottom = wr.top + h;
-    FitRectToWorkArea(&wr, &wa);               // 兜底：松手点太偏/面板超大时收进工作区
+    if (cur.top    - wa.top    < bd) { bd = cur.top - wa.top;            g_dock = DOCK_TOP; }
+    if (wa.bottom - cur.bottom < bd) { bd = wa.bottom - cur.bottom;      g_dock = DOCK_BOTTOM; }
+    if (cur.left   - wa.left   < bd) { bd = cur.left - wa.left;          g_dock = DOCK_LEFT; }
+    if (wa.right  - cur.right  < bd) {                                  g_dock = DOCK_RIGHT; }
+    int x = cur.left, y = cur.top;
+    if (g_dock == DOCK_TOP)         y = wa.top;
+    else if (g_dock == DOCK_BOTTOM) y = wa.bottom - h;
+    else if (g_dock == DOCK_LEFT)   x = wa.left;
+    else                            x = wa.right - w;
+    RECT wr = FitRectToWorkArea(wa, x, y, w, h);   // 兜底：松手点太偏/面板超大时收进工作区
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
     BOOL hor = (g_dock == DOCK_TOP || g_dock == DOCK_BOTTOM);
@@ -3444,6 +3434,32 @@ static void SetDropGroup(int gi)
     InvalidateGroup(g_dropGrp);
     InvalidateGroup(gi);
     g_dropGrp = gi;
+}
+
+// 拖动态只有这三个收尾入口，各自是它那几个字段唯一的清零处。这几个字段被内部
+// 拖动、落组、外部 OLE 拖放三路共用，任一调用点手写清零就得跟着记住全部字段——
+// 漏一个的表现是「松手后高亮不灭」或「下次拖动带着上一轮的落点」。高亮擦除走上面
+// 两个差量刷新：只重绘真正亮过的那格/那行。
+static void DropClear(void)          // 悬停落点（三路共用）
+{
+    SetDropCell(-1, FALSE);
+    SetDropGroup(-1);
+}
+
+static void DragEnd(void)            // 单元格拖动全部收尾（按下态 + 落点）
+{
+    g_pressCell = -1;
+    g_dragging = FALSE;
+    DropClear();
+}
+
+static void DragGroupEnd(void)       // 分组重排收尾（按下态 + 落点）
+{
+    int from = g_pressGroup;
+    g_pressGroup = -1;
+    g_dragGroup = FALSE;
+    InvalidateGroup(from);           // 源行自己亮过（按下高亮），先擦再清零
+    SetDropGroup(-1);
 }
 
 static void InvalidateTitle(void)
@@ -5622,9 +5638,7 @@ static void OnLButtonDown(HWND h, LPARAM l)
             g_pressCell = g_hoverCell;
             g_pressPt = p;
             g_dragging = FALSE;
-            g_dropCell = -1;
-            g_dropIn = FALSE;
-            g_dropGrp = -1;
+            DropClear();
             SetCapture(h);
             return;
         }
@@ -5645,7 +5659,7 @@ static BOOL OnLButtonUp(void)
     if (g_pressGroup >= 0) {               // 侧栏分组重排落定（未拖动时按下已完成选中，无需处理）
         int from = g_pressGroup, to = g_dropGroup;
         BOOL wasDrag = g_dragGroup;
-        g_pressGroup = -1; g_dragGroup = FALSE; g_dropGroup = -1;
+        DragGroupEnd();
         ReleaseCapture();
         if (wasDrag && to >= 0 && to != from) MoveGroup(from, to);
         return TRUE;
@@ -5654,7 +5668,7 @@ static BOOL OnLButtonUp(void)
     int from = g_pressCell, to = g_dropCell;
     BOOL inGrid = g_dropIn, wasDrag = g_dragging;
     int toGrp = g_dropGrp;
-    g_pressCell = -1; g_dragging = FALSE; g_dropCell = -1; g_dropIn = FALSE; g_dropGrp = -1;
+    DragEnd();
     ReleaseCapture();
     if (!wasDrag) {
         LaunchView(from);
@@ -5704,21 +5718,12 @@ static BOOL OnLButtonUp(void)
 static void OnCaptureLost(void)
 {
     if (g_pressCell >= 0) {
-        int a = g_pressCell, b = g_dropCell;
-        g_pressCell = -1; g_dragging = FALSE; g_dropCell = -1; g_dropIn = FALSE;
+        int a = g_pressCell;
+        DragEnd();
         InvalidateCell(a);                    // 互换模型下高亮只有源/落点两格，逐格擦
-        if (b >= 0 && b != a) InvalidateCell(b);
     }
-    if (g_pressGroup >= 0) {
-        int a = g_pressGroup, b = g_dropGroup;
-        g_pressGroup = -1; g_dragGroup = FALSE; g_dropGroup = -1;
-        InvalidateGroup(a);                   // 先清状态再失效：重绘时已无高亮
-        if (b >= 0 && b != a) InvalidateGroup(b);
-    }
-    if (g_dropGrp >= 0) {
-        InvalidateGroup(g_dropGrp);         // 捕获被夺：落组高亮一并擦掉
-        g_dropGrp = -1;
-    }
+    if (g_pressGroup >= 0) DragGroupEnd();
+    DropClear();    // 外部拖放悬停只亮落点、没有按下态：捕获被夺时一并擦掉
 }
 
 static void OnRButtonUp(LPARAM l)
@@ -6117,14 +6122,9 @@ static void OleUpdateOver(POINTL ptl)
 
 static void OleClearOver(void)
 {
-    int oc = g_dropCell, og = g_dropGrp;
-    g_dropCell = -1;
-    g_dropIn = FALSE;
-    g_dropGrp = -1;
+    DropClear();
     g_oleAutoDir = 0;                  // 拖放结束：自动滚动一并停
     KillTimer(g_hwnd, TIMER_DRAGSCROLL);
-    InvalidateCell(oc);                // vi<0 内部早退，无需判
-    InvalidateGroup(og);
 }
 
 // 源允许集与目标偏好的交集：回收站这类虚拟项的拖放源可能只允许

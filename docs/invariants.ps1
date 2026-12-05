@@ -503,6 +503,19 @@ if (-not (Test-Path $gloss)) {
     }
 }
 
+# 23 窗口几何单一来源：`FitRectToWorkArea(RECT wa, x, y, w, h)` 收「想放哪 + 多大」，
+#    返回唯一矩形。它曾是 in/out（收 `&wr`，调用方先自己摆 right/bottom），于是
+#    四条定位路径各自维护一份矩形字段：SettleDocked 要写「先摆右边」的注释，
+#    MoveToPoint 钳制后位置按新矩形走、SetWindowPos 却仍传旧宽高（面板大于工作区
+#    时越界）。回到指针形参就是回到双份维护，故 `&` 实参出现即红。
+if ($src -notmatch 'static RECT FitRectToWorkArea\s*\(\s*RECT\s+\w+\s*,') {
+    $fail += '窗口几何助手 FitRectToWorkArea(RECT wa, x, y, w, h) 不见了（四条定位路径的唯一收进点）'
+}
+foreach ($m in [regex]::Matches($src, 'FitRectToWorkArea\s*\(\s*&')) {
+    $line = ($src.Substring(0, $m.Index) -split "`n").Count
+    $fail += "L$line FitRectToWorkArea 用指针形参（调用方又得在外部摆 right/bottom；传 x/y/w/h）"
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
