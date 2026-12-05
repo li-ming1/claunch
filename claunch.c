@@ -441,7 +441,9 @@ typedef struct {
     int    mode;      // 0 文本 / 1 带"浏览"按钮 / 2 带"选色"按钮
 } DlgField;
 
-// 前向声明：只保留使用点早于定义的函数
+// ---------------------------------------------------------------- 跨段契约
+// 前向声明：只保留使用点早于定义的函数。这是单编译单元里唯一允许的「反向依赖」
+// 形状，所以全部集中在这一个段——想知道某个后面的段被谁提前使上，只读这里
 static void ClampToWorkArea(void);
 static void MoveToPoint(POINT pt);
 static void BeginHide(BOOL force);
@@ -475,6 +477,8 @@ static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再
 static void ToggleAutostart(void);
 static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
+static void ApplyTheme(void);        // 设置落地要重建整套 GDI（定义在资源节）
+static void RefreshSettings(void);   // 缩放/主题落地后刷新已开的设置页读数
 
 // 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
 // 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它
@@ -2411,9 +2415,6 @@ static void SaveConfig(void)
     }
     g_cfgDirty = FALSE;   // 磁盘已与内存一致
 }
-
-static void RefreshSettings(void);   // 定义在后面：缩放也要刷新已开的设置页读数
-static void ApplyTheme(void);        // 定义在资源节：设置落地要重建整套 GDI
 
 // 设置落地后的统一收尾：主题/透明度/自定义色改完必须三件事一起做——重建 GDI、
 // 落盘、刷新设置页读数。少一件就是「界面没变」或「重启后回到旧值」，别再手写

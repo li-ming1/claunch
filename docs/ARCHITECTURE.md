@@ -40,6 +40,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 跨层调用必须走该层的**公开契约**（本文件第 3 节），不允许 L5 直接改 L2 的
 缓存字段再让 L4 猜（例：改主题必须走 `ApplyTheme()` 统一收尾）。
 
+反向依赖（前面的段调用定义在后面的段的函数）在单编译单元里只能通过前置声明，
+它们全部住在第 2 节的「跨段契约」段；不变量 13 只允许声明出现在那里。
+
 ## 2. 分段表（代码顺序即依赖顺序）
 
 | # | 段名 | 层 | 职责（单一） | 对外契约 |
@@ -48,44 +51,45 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 2 | 常量 | L1 | 尺寸/时长/上限/类名与私有消息 | `MAX_* APP_CLASS WM_APP_* TIMER_* IDM_*` |
 | 3 | 数据 | L2 | 条目/分组/视图索引的内存模型 | `Item Group ClipItem g_items g_groups g_viewIdx` |
 | 4 | 状态 | L2 | 全局可变状态（窗口、滚动、悬停、淡入淡出、托盘、拖放、热键） | 全部 `g_*` |
-| 5 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SameTextI` |
-| 6 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk SafeField FindTextI IsSepW` |
-| 7 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射 | `PinMapInit PinInitial NameInitials MatchScore` |
-| 8 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
-| 9 | 图标 | L2 | 图标按需解析与缓存（关联图标、虚拟项、文件夹） | `IconFor DropIcon EnsureIcon` |
-| 10 | .lnk 解析 | L2 | MS-SHLLINK 最小实现：只取 target/iconLoc/args | `LnkInfo ParseLnk ParseLnkBuf` |
-| 11 | 相对路径 | L2 | U 盘便携：绝对 ↔ 相对存储 | `AbsPath MakeRelative` |
-| 12 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw AddItemByPath AddNamedItem SetItemTarget RemoveItemAt MoveGroup` |
-| 13 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |
-| 14 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
-| 15 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
-| 16 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存） | `RdLine OutLine FmtLine IniPath` |
-| 17 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表 | `LoadConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette PaletteDerive` |
-| 18 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItemAt PasteItemNew` |
-| 19 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade ClampToWorkArea` |
-| 20 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色 | `ScaleMetrics MakeFontsAndBrushes ApplyTheme MixColor` |
-| 21 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
-| 22 | 悬停小卡片 | L4 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard` |
-| 23 | 绘制 | L4 | 整窗绘制与失效 | `PaintWindow InvalidateCell InvalidateSidebar FlashMsg LaunchView TogglePin` |
-| 24 | 标题栏按钮图形 | L4 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
-| 25 | 对话框 | L5 | 通用模态小窗的基础设施（字段描述、自绘、子类化） | `DlgField RunDialog` |
-| 26 | 设置页 | L5 | 非模态设置页：创建、自绘、命令分派 | `CreateSettingsPage HandleSettingsCommand DrawSettingsItem` |
-| 27 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `OnDlgCreate OnDlgPaint OnDlgNcHitTest …` |
-| 28 | 对话框：分发 | L5 | `DlgProc` 只做分派 | `DlgProc` |
-| 29 | 外观设置 | L5 | 自定义主题：表驱动颜色的录入 + 不透明度 | `ShowAppearanceDialog DlgResetColors` |
-| 30 | 开机自启 | L5 | HKCU Run 键是唯一事实源 | `QueryAutostart SetAutostart ToggleAutostart` |
-| 31 | 托盘 | L5 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon MakeTrayIcon` |
-| 32 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `ModsName RunHotkeyCapture CapProc` |
-| 33 | 菜单 | L5 | 四个右键菜单的构建与分派 | `PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu` |
-| 34 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc IsDesktopPoint` |
-| 35 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `HotkeyName OnCreate OnPaint OnMouseMove OnKeyDown …` |
-| 36 | 唤醒快捷键 | L6 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
-| 37 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish` |
-| 38 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop` |
-| 39 | 窗口过程：分发 | L6 | `WndProc` 只做分派 | `WndProc` |
-| 40 | 崩溃取证 | L7 | 未处理异常 → `claunch_crash.txt` | `CrashFilter` |
-| 41 | 程序入口 | L7 | 单实例、类注册、消息循环 | `AppMain FindLauncherWindow RegClass` |
-| 42 | 无 CRT 入口 | L7 | `CLAUNCH_NOCRT` 下的自举与 `__security_*` 桩 | `wWinMain wWinMainCRTStartup __security_check_cookie` |
+| 5 | 跨段契约 | L0 | 反向依赖的唯一声明区：定义在后面、却被前面的段调用的函数 | 全部前置声明（`static ...;`） |
+| 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SameTextI` |
+| 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk SafeField FindTextI IsSepW` |
+| 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射 | `PinMapInit PinInitial NameInitials MatchScore` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
+| 10 | 图标 | L2 | 图标按需解析与缓存（关联图标、虚拟项、文件夹） | `IconFor DropIcon EnsureIcon` |
+| 11 | .lnk 解析 | L2 | MS-SHLLINK 最小实现：只取 target/iconLoc/args | `LnkInfo ParseLnk ParseLnkBuf` |
+| 12 | 相对路径 | L2 | U 盘便携：绝对 ↔ 相对存储 | `AbsPath MakeRelative` |
+| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw AddItemByPath AddNamedItem SetItemTarget RemoveItemAt MoveGroup` |
+| 14 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |
+| 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
+| 16 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
+| 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存） | `RdLine OutLine FmtLine IniPath` |
+| 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表 | `LoadConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette PaletteDerive` |
+| 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItemAt PasteItemNew` |
+| 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade ClampToWorkArea` |
+| 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色 | `ScaleMetrics MakeFontsAndBrushes ApplyTheme MixColor` |
+| 22 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
+| 23 | 悬停小卡片 | L4 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard` |
+| 24 | 绘制 | L4 | 整窗绘制与失效 | `PaintWindow InvalidateCell InvalidateSidebar FlashMsg LaunchView TogglePin` |
+| 25 | 标题栏按钮图形 | L4 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
+| 26 | 对话框 | L5 | 通用模态小窗的基础设施（字段描述、自绘、子类化） | `DlgField RunDialog` |
+| 27 | 设置页 | L5 | 非模态设置页：创建、自绘、命令分派 | `CreateSettingsPage HandleSettingsCommand DrawSettingsItem` |
+| 28 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `OnDlgCreate OnDlgPaint OnDlgNcHitTest …` |
+| 29 | 对话框：分发 | L5 | `DlgProc` 只做分派 | `DlgProc` |
+| 30 | 外观设置 | L5 | 自定义主题：表驱动颜色的录入 + 不透明度 | `ShowAppearanceDialog DlgResetColors` |
+| 31 | 开机自启 | L5 | HKCU Run 键是唯一事实源 | `QueryAutostart SetAutostart ToggleAutostart` |
+| 32 | 托盘 | L5 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon MakeTrayIcon` |
+| 33 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `ModsName RunHotkeyCapture CapProc` |
+| 34 | 菜单 | L5 | 四个右键菜单的构建与分派 | `PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu` |
+| 35 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc IsDesktopPoint` |
+| 36 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `HotkeyName OnCreate OnPaint OnMouseMove OnKeyDown …` |
+| 37 | 唤醒快捷键 | L6 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
+| 38 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish` |
+| 39 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop` |
+| 40 | 窗口过程：分发 | L6 | `WndProc` 只做分派 | `WndProc` |
+| 41 | 崩溃取证 | L7 | 未处理异常 → `claunch_crash.txt` | `CrashFilter` |
+| 42 | 程序入口 | L7 | 单实例、类注册、消息循环 | `AppMain FindLauncherWindow RegClass` |
+| 43 | 无 CRT 入口 | L7 | `CLAUNCH_NOCRT` 下的自举与 `__security_*` 桩 | `wWinMain wWinMainCRTStartup __security_check_cookie` |
 新增代码必须放进上表已有的段；确实需要新段时，同一次提交里更新本表与
 `docs/invariants.ps1` 的白名单。
 
@@ -158,6 +162,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     写长了越界写，比较写错则把“已截断”当成“成功”。这一条由**签名**发现带缓冲的
     函数，不维护白名单：新加一个 `int cch` 函数，检查自动覆盖它。写进调用方
     缓冲的函数显式收 `int cch`，因为数组参数在函数内已退化成指针、`ACNT` 失效。
+13. 前置声明集中：`static ...(...);` 形式的前置声明只允许出现在第 2 节的「跨段契约」
+    段里。单编译单元中，前面的段要调后面的段只能靠前置声明（C 的硬要求），它是
+    唯一的合法「反向依赖」渠道；散在各处的声明让「谁提前使上了谁」无法在一处读完。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、

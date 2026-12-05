@@ -267,6 +267,24 @@ if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1) {
     }
 }
 
+# 12 前置声明集中：单编译单元里，前面的段要调后面的段只能靠前置声明（C 的硬
+#    要求）。它是唯一的「反向依赖」渠道，所以必须只住在「跨段契约」段里：散在
+#    各处的声明让「谁提前使上了谁」无法在一处读完，新声明也容易绕开评审。
+$cd0 = $src.IndexOf('// ---------------------------------------------------------------- 跨段契约')
+$cd1 = $src.IndexOf('// ---------------------------------------------------------------- 工具')
+if ($cd0 -lt 0 -or $cd1 -lt $cd0) {
+    $fail += '跨段契约段找不到（段名改了？同步改 ARCHITECTURE.md 第 2 节与这里）'
+} else {
+    $stray = @()
+    foreach ($m in [regex]::Matches($src, '(?m)^static\s+[\w\*]+\s+\w+\s*\([^;\r\n]*\)\s*;')) {
+        if ($m.Index -lt $cd0 -or $m.Index -ge $cd1) {
+            $line = ($src.Substring(0, $m.Index) -split "`n").Count
+            $stray += "L$line $($m.Value.Trim())"
+        }
+    }
+    if ($stray.Count) { $fail += "前置声明必须只在「跨段契约」段，以下在别处: $($stray -join ' | ')" }
+}
+
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
