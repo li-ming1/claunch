@@ -808,23 +808,23 @@ static const WCHAR *PINYIN_GROUPS[26] = {
     L"杂灾栽宰载再在咱攒暂赞脏葬遭糟凿枣早藻皂灶责择泽贼怎增扎渣闸眨诈摘宅窄债寨沾粘盏斩展崭占战站张章涨掌丈帐账障招着找召赵照罩遮折哲者这浙针侦珍真诊枕阵振镇蒸争征挣睁整正证政症之支枝知织脂汁直值职植止只旨址纸指志制治质秩智置中忠终钟肿众种仲周洲州粥轴肘皱骤朱珠株诸竹烛逐主煮嘱住助注贮驻柱祝筑铸抓爪专砖转赚庄桩装壮状撞追准捉拙卓桌浊姿资滋子紫自字宗综棕踪总纵走奏揍租足族阻组祖钻醉最罪尊遵昨左佐作坐座做", // z
 };
 
-static unsigned char g_pinMap[0x9FA5 - 0x4E00 + 1];   // 0=无读音，否则 'a'..'z'
+static unsigned char g_pyMap[0x9FA5 - 0x4E00 + 1];   // 0=无读音，否则 'a'..'z'
 
-static void PinMapInit(void)
+static void PyMapInit(void)
 {
     for (int l = 0; l < 26; l++)
         for (const WCHAR *p = PINYIN_GROUPS[l]; *p; p++) {
             unsigned c = *p;
-            if (c >= 0x4E00 && c <= 0x9FA5 && !g_pinMap[c - 0x4E00])
-                g_pinMap[c - 0x4E00] = (unsigned char)('a' + l);
+            if (c >= 0x4E00 && c <= 0x9FA5 && !g_pyMap[c - 0x4E00])
+                g_pyMap[c - 0x4E00] = (unsigned char)('a' + l);
         }
 }
 
-static unsigned char PinInitial(WCHAR c)
+static unsigned char PyInitial(WCHAR c)
 {
     static BOOL ready = FALSE;
-    if (!ready) { PinMapInit(); ready = TRUE; }
-    return (c >= 0x4E00 && c <= 0x9FA5) ? g_pinMap[c - 0x4E00] : 0;
+    if (!ready) { PyMapInit(); ready = TRUE; }
+    return (c >= 0x4E00 && c <= 0x9FA5) ? g_pyMap[c - 0x4E00] : 0;
 }
 
 // 名字的拼音首字母序列：ASCII 原样小写、CJK 查首字母表、其余（符号）跳过。
@@ -838,7 +838,7 @@ static int NameInitials(const WCHAR *name, WCHAR *out, int cch)
         if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) {
             out[n++] = c;
         } else {
-            unsigned char ini = PinInitial(c);
+            unsigned char ini = PyInitial(c);
             if (ini) out[n++] = ini;
         }
     }

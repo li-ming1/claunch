@@ -3,6 +3,9 @@
 本文件是**唯一的架构事实源**。代码里的 `// ---- 段名` 分段标记必须与本文件的
 「分段表」逐条对应；`docs/invariants.ps1` 与 CI 会检查这件事，改代码不改这里会红。
 
+命名是另一份单一事实源：`docs/GLOSSARY.md` 给出「概念 → 唯一标识符」的对照。
+写代码前先查那里，术语表里没有的概念先补一行（不变量 22 会卡住幻觉标识符）。
+
 ## 0. 项目定位与硬约束
 
 单文件、单编译单元、不链 CRT 的 Win32 桌面启动器（x64，约 90KB）。
@@ -54,7 +57,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 5 | 跨段契约 | L0 | 反向依赖的唯一声明区：定义在后面、却被前面的段调用的函数 | 全部前置声明（`static ...;`） |
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk SafeField FindTextI IsSepW` |
-| 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射 | `PinMapInit PinInitial NameInitials MatchScore` |
+| 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
 | 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
 | 10 | 图标 | L2 | 图标按需解析与缓存（关联图标、虚拟项、文件夹） | `IconFor DropIcon EnsureIcon` |
 | 11 | .lnk 解析 | L2 | MS-SHLLINK 最小实现：只取 target/iconLoc/args | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
@@ -124,7 +127,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
 | 数据 | `g_items g_nItems g_groups g_nGroups g_viewIdx g_viewN g_viewEnd g_viewValid` |
 | 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_scrollMemo g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleOk g_oleAllow g_oleAutoDir g_oleAutoPt g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
-| 拼音首字母 | `g_pinMap` |
+| 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
 | 配置 I/O | `g_outFile g_outBuf g_outLen g_outErr` |
@@ -191,6 +194,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     自己消失」；`SW_HIDE` 不在此列（隐藏另有出口）。cmd 的差异由调用方就近写理由。
 21. 清单与实现同步：本文件的编号列表 == `docs/invariants.ps1` 里 `# <n>` 形式的检查编号
     （双向）。只加了检查不写文档，读者就看不到这条约束；写了文档没实现就是假承诺。
+22. 术语表与代码同步：`docs/GLOSSARY.md` 反引号里的标识符必须在代码里真实存在。
+    术语表的价值是「概念 → 唯一标识符」；写个不存在的名字就成了幻觉，反而引着后来者
+    去造一个平行的新实现（正是它要治的病）。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、
@@ -217,6 +223,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
   抄一份（不变量 14 卡住）；CI 跑的就是你本地跑的那一份。
 - **加一个菜单项**：`IDM_*` 常量 + 对应 `Show*Menu` 的 `AppendMenuW` + 同一函数
   里的 `switch (cmd)`。菜单只做分派，业务放在被调用的函数里。
+- **命名与术语**：先查 `docs/GLOSSARY.md`（概念 → 唯一标识符 + 禁用同义词）。
+  新概念就补一行；那里没有自己的行，就先给它定词再写代码——同义词是平行实现
+  的入口。反引号里的名字必须真实存在（不变量 22）。
 - **加一个 `Item` 字段**：四处代码 + 两处持久化。代码侧是 `Item` 声明（尺寸的
   唯一来源，`AddItemRaw`/`ItemToClip`/`PasteItem*` 的容量全取 `ACNT`）、
   `AddItemRaw` 的参数与赋值、`ClipItem` 结构 + `ItemToClip`/粘贴两侧赋值、

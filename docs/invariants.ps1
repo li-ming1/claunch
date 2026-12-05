@@ -463,6 +463,24 @@ if ($docNums.Count -eq 0 -or $implNums.Count -eq 0) {
     }
 }
 
+# 22 术语表与代码同步：docs/GLOSSARY.md 反引号里的标识符必须在 claunch.c 里真实存在。
+#    术语表的作用是「概念 → 唯一标识符」：写个不存在的名字就成了幻觉，后来者按它
+#    找不到实现，就会另起一个平行实现（正是术语表要治的病）。
+$gloss = 'docs/GLOSSARY.md'
+if (-not (Test-Path $gloss)) {
+    $fail += '缺少 docs/GLOSSARY.md：概念到标识符的唯一来源'
+} else {
+    $toks = @([regex]::Matches((Get-Content $gloss -Raw), '`([^`]+)`') |
+              ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique |
+              Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*$' })
+    if ($toks.Count -lt 20) { $fail += "GLOSSARY 只解析出 $($toks.Count) 个标识符（表格格式变了？）" }
+    foreach ($t in $toks) {
+        if ($src -notmatch "\b$([regex]::Escape($t))\b") {
+            $fail += "GLOSSARY 里的标识符在代码里不存在: $t（改了名就同步术语表）"
+        }
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
