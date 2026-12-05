@@ -57,7 +57,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射 | `PinMapInit PinInitial NameInitials MatchScore` |
 | 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
 | 10 | 图标 | L2 | 图标按需解析与缓存（关联图标、虚拟项、文件夹） | `IconFor DropIcon EnsureIcon` |
-| 11 | .lnk 解析 | L2 | MS-SHLLINK 最小实现：只取 target/iconLoc/args | `LnkInfo ParseLnk ParseLnkBuf` |
+| 11 | .lnk 解析 | L2 | MS-SHLLINK 最小实现：只取 target/iconLoc/args | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 12 | 相对路径 | L2 | U 盘便携：绝对 ↔ 相对存储 | `AbsPath MakeRelative` |
 | 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw AddItemByPath AddNamedItem SetItemTarget RemoveItemAt MoveGroup` |
 | 14 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |

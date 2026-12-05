@@ -266,3 +266,16 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   \SetDropCell\/\SetDropGroup\（失效段），落组目标 \g_dragToGrp\+\g_oleGrp\ 合并为 \g_dropGrp\。
 - 删掉 \OleUpdateOver\ 里的 \if (ng < 0) ng = -1;\（对 \GroupAt\ 返回值再钳一次的废话）。
 - 不变量 15：布局段外禁止手写 \p.x ? g_sideW\（合成串自测过）。体积 95232 B 不变。
+## R21-R22 · 定时器/钩子回调按职责拆分；.lnk 字符串截取归一（ADR-021）
+
+- `OnTimer` 的 TIMER_HIDE 分支（45 行隐藏策略）搬成 `StepHeartbeat(h, setOpen)`，落在
+  显示/隐藏段（`StepFade` 旁）；`MouseProc` 的四个动作拆成 `HookButtonDown` / `HookDragWake`
+  / `HookEdgeWake` / `HookWheel`，回调本体只剩分发。两者都是 100+ 行的多职责函数，
+  改一个特性得在一堆别的特性里找位置。
+- `ParseLnkBuf` 里「把缓冲里的一段字符串截进定长字段」原本有六份手写实现（StringData
+  的 U/A 两份、LocalBasePath 的 U/A、CommonPathSuffix 的 U/A），钳制与收尾 NUL 的写法
+  各不相同；收进 `LnkPutW`/`LnkPutA`（遇 NUL 即停 → 规范含尾 NUL 与 WScript 不含两种
+  写法通吃）。函数从 119 行降到 88 行。
+- 顺带被不变量 11 抓了一次：新函数容量实参写成 `MAX_PATH` 字面量 → 红，改
+  `ACNT(li->target)`（容量必须从数组派生）。体积 95232 B 不变，12 探针（含 parsefuzz /
+  proptest 的 .lnk 页保护模糊）全绿。

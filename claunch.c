@@ -1250,6 +1250,30 @@ typedef struct {
     WCHAR work[MAX_PATH];
 } LnkInfo;
 
+// 从 .lnk 缓冲里截一段字符串进定长字段：avail 是源可用字符数上限（遇 NUL 就停，
+// 故带不带尾 NUL 两种写法通吃），写到 dst 的第 at 个 WCHAR 起（at>0 即接着前半段
+// 写），超 cch 就截断并保证收尾 0。三处路径字段（StringData / LocalBasePath /
+// CommonPathSuffix）各自 Unicode/ANSI 两份——六份手写循环的差别只在参数里
+static void LnkPutW(WCHAR *dst, int cch, int at, const WCHAR *s, int avail)
+{
+    int m = 0;
+    while (m < avail && s[m]) m++;
+    if (at < 0 || at >= cch) return;
+    if (at + m > cch - 1) m = cch - 1 - at;
+    if (m > 0) memcpy(dst + at, s, (size_t)m * sizeof(WCHAR));
+    dst[at + m] = 0;
+}
+
+static void LnkPutA(WCHAR *dst, int cch, int at, const char *s, int avail)
+{
+    int m = 0;
+    while (m < avail && s[m]) m++;
+    if (at < 0 || at >= cch) return;
+    if (at + m > cch - 1) m = cch - 1 - at;
+    if (m > 0) MultiByteToWideChar(CP_ACP, 0, s, m, dst + at, cch - at - 1);
+    dst[at + m] = 0;
+}
+
 static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
 {
     if (n < 0x4C) return FALSE;
@@ -1291,21 +1315,9 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
         if (nb && p + nb > end) return FALSE;
         if (ss[i].dst && cch) {
             // cch 有两种实现：规范含尾 NUL、WScript/PowerShell 不含。
-            // 尾字符为 0 就当含 NUL 处理，两种写法通吃（字段总长都是 cch*2）。
-            if (uni) {
-                DWORD cnt = cch;
-                if (*(const WCHAR *)(p + (cnt - 1) * 2) == 0) cnt--;
-                int m = (int)cnt;
-                if (m > ss[i].cch - 1) m = ss[i].cch - 1;
-                memcpy(ss[i].dst, p, (size_t)m * 2);
-                ss[i].dst[m] = 0;
-            } else {
-                int m = (int)cch;
-                if (p[m - 1] == 0) m--;
-                if (m > ss[i].cch - 1) m = ss[i].cch - 1;
-                MultiByteToWideChar(CP_ACP, 0, (const char *)p, m, ss[i].dst, ss[i].cch);
-                ss[i].dst[ss[i].cch - 1] = 0;
-            }
+            // LnkPutW/LnkPutA 遇 NUL 即停，两种写法通吃
+            if (uni) LnkPutW(ss[i].dst, ss[i].cch, 0, (const WCHAR *)p, (int)cch);
+            else     LnkPutA(ss[i].dst, ss[i].cch, 0, (const char *)p, (int)cch);
         }
         p += nb;
     }
@@ -1318,21 +1330,12 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
             DWORD offu = (lhs >= 0x24 && lisz >= 0x20) ? *(const DWORD *)(linfo + 0x1C)
                                        : 0;                 // LocalBasePathOffsetUnicode（lhs 是自称头长，越界判据看 lisz）
             if (offu && offu + 2 <= lisz) {
-                const WCHAR *s  = (const WCHAR *)(linfo + offu);
-                const WCHAR *se = (const WCHAR *)(linfo + lisz);
-                int m = 0;
-                while (s + m < se && s[m] && m < MAX_PATH - 1) { li->target[m] = s[m]; m++; }
-                li->target[m] = 0;
+                LnkPutW(li->target, ACNT(li->target), 0, (const WCHAR *)(linfo + offu),
+                        (int)((lisz - offu) / 2));
             } else {
                 DWORD off = *(const DWORD *)(linfo + 0x10); // LocalBasePathOffset（ANSI）
-                if (off && off < lisz) {
-                    const char *s  = (const char *)(linfo + off);
-                    const char *se = (const char *)(linfo + lisz);
-                    int m = 0;
-                    while (s + m < se && s[m] && m < MAX_PATH - 1) m++;
-                    MultiByteToWideChar(CP_ACP, 0, s, m, li->target, MAX_PATH - 1);
-                    li->target[MAX_PATH - 1] = 0;
-                }
+                if (off && off < lisz)
+                    LnkPutA(li->target, ACNT(li->target), 0, (const char *)(linfo + off), (int)(lisz - off));
             }
         }
         // CommonPathSuffix：本地路径的后半段（路径被拆开存时 LocalBasePath 只是
@@ -1340,23 +1343,12 @@ static BOOL ParseLnkBuf(const BYTE *b, DWORD n, LnkInfo *li)
         DWORD sfxoff = *(const DWORD *)(linfo + 0x18);
         if (lhs >= 0x24 && lisz >= 0x24) {   // 同上：读 0x20..0x23，得块里真有这 4 字节（真实 Unicode .lnk 的 lhs 就是 0x24）
             DWORD soffu = *(const DWORD *)(linfo + 0x20);
-            if (soffu && soffu + 2 <= lisz) {
-                const WCHAR *s = (const WCHAR *)(linfo + soffu);
-                const WCHAR *se = (const WCHAR *)(linfo + lisz);
-                int m = (int)wlen_(li->target);
-                while (s < se && *s && m < MAX_PATH - 1) li->target[m++] = *s++;
-                li->target[m] = 0;
-            }
+            if (soffu && soffu + 2 <= lisz)
+                LnkPutW(li->target, ACNT(li->target), (int)wlen_(li->target),
+                        (const WCHAR *)(linfo + soffu), (int)((lisz - soffu) / 2));
         } else if (sfxoff && sfxoff < lisz) {
-            const char *s  = (const char *)(linfo + sfxoff);
-            const char *se = (const char *)(linfo + lisz);
-            int r = 0;
-            while (s + r < se && s[r]) r++;
-            int m = (int)wlen_(li->target);
-            if (r) {
-                MultiByteToWideChar(CP_ACP, 0, s, r, li->target + m, MAX_PATH - m);
-                li->target[MAX_PATH - 1] = 0;
-            }
+            LnkPutA(li->target, ACNT(li->target), (int)wlen_(li->target),
+                    (const char *)(linfo + sfxoff), (int)(lisz - sfxoff));
         }
     }
     // ICON_LOCATION 的 ",N" 后缀 → 图标索引；没有则用头部 IconIndex
