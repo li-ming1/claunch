@@ -396,7 +396,7 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   U 盘/光盘没插时盘符还在、文件"不存在"，按失效删掉就是数据丢失）。
   两者意图不同，不合并成一个带 flag 的函数；两处各有一段注释写明理由。
 
-## R26 · 命名 SSOT：术语表 + Py/Pin 消歧 + 不变量 22（ADR-028）
+## R26 · 命名 SSOT：术语表 + Py/Pin 消歧 + 不变量 22（ADR-026）
 
 - **病灶**：`Pin*` 同时指两件事——`PinInitial`/`PinMapInit`/`g_pinMap` 是拼音首字母，
   `g_pinned`/`BTN_PIN`/`DrawPinGlyph` 是置顶。同一前缀两个语义，读代码得靠猜，
