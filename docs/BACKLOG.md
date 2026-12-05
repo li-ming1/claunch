@@ -320,3 +320,12 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 - `HandleShellIdList` 的两个 `GlobalUnlock` 合成一处：锁/解一对，新增分支时不会
   漏解（漏解就是整块 HGLOBAL 泄漏）。
 - 新增不变量 17：`SetLayeredWindowAttributes` 只许出现在 `ApplyAlpha` 里。
+### R27-R28 · 菜单命令与错误处理收敛（2026-02-xx）
+
+- **R27 `RunCommand`**：托盘/标题栏菜单与外发 `WM_COMMAND` 两条消费路径合并成一张
+  `IDM_* → 动作` 表（五位与 IDM_EXIT 同源）。此前托盘菜单与窗口消息各写一遍开关，
+  改一处漏一处就会让"菜单点了没反应"。体积持平。
+- **R28 错误处理巡检（无改动，留档）**：`StringCch*`/`wcscpy`/`sprintf` 已全部退场
+  （只剩注释提到它们）；15 处 `memcpy` 全部按派生尺寸调用（快照段由 `SZ_*` 算长、
+  PIDL 两段拼接有对齐处理）；`WriteFile`/`ReadFile`/`MoveFileEx`/`RegSetValueEx` 的
+  返回值全部检查，INI 走"临时文件 + 原子换名"。**结论：错误处理面没有待收敛项。**

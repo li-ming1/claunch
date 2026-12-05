@@ -4822,6 +4822,23 @@ static int PopupAt(HMENU m)
     return cmd;
 }
 
+// 无上下文的菜单命令只在这里落一次：托盘/标题栏菜单的 TrackPopupMenu 返回值和外部
+// WM_COMMAND 都走它，所以「退出前弹确认」这类改动只有一个落点。带上下文的（格子/
+// 分组菜单要目标下标）留在各自菜单里——它们不是全局命令
+static BOOL RunCommand(UINT id)
+{
+    switch (id) {
+    case IDM_TRAY_SHOW:    ShowLauncher();                          return TRUE;
+    case IDM_SETTINGS:     ShowSettingsDialog();                    return TRUE;
+    case IDM_THEME_DARK:   SetThemePreset(THEME_DARK);              return TRUE;
+    case IDM_THEME_LIGHT:  SetThemePreset(THEME_LIGHT);             return TRUE;
+    case IDM_THEME_CUSTOM: ShowAppearanceDialog(g_hwnd);            return TRUE;
+    case IDM_UNDO:         UndoCmd();                               return TRUE;
+    case IDM_EXIT:         ExitApp();                               return TRUE;
+    default:                                                        return FALSE;
+    }
+}
+
 // 托盘菜单只留入口与退出：开关类设置统一收敛到设置页（标题栏齿轮 /「设置...」）
 static void TrayShowMenu(void)
 {
@@ -4830,10 +4847,7 @@ static void TrayShowMenu(void)
     AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
-    int cmd = PopupAt(m);
-    if (cmd == IDM_TRAY_SHOW)     ShowLauncher();
-    else if (cmd == IDM_SETTINGS) ShowSettingsDialog();
-    else if (cmd == IDM_EXIT)     ExitApp();
+    RunCommand(PopupAt(m));
 }
 
 // 格子右键菜单：有程序的格子给启动/属性等；空格也给槽位菜单（插入/删除）。
@@ -4866,6 +4880,7 @@ static void ShowCellMenu(int vi)
     // 条目指针定死，后续读 path / 对话框原地编辑都走它——NULL 分支
     // 即是"没有条目"的菜单项。属性对话框要原地改字段：指针非 const
     Item *it = (ii >= 0 && ii < g_nItems) ? &g_items[ii] : NULL;
+    if (RunCommand(cmd)) return;          // 全局命令（撤销）与其它菜单同一张表
     switch (cmd) {
     case IDM_LAUNCH: Launch(ii, FALSE); break;      // Launch 自带下标边界守卫
     case IDM_ADMIN:  Launch(ii, TRUE); break;
@@ -4873,7 +4888,6 @@ static void ShowCellMenu(int vi)
     case IDM_INS_SLOT: InsertSlotAt(vi); break;
     case IDM_DEL_SLOT: DeleteSlotAt(vi); break;
     case IDM_CLR_SLOT: ClearSlotAt(vi); break;
-    case IDM_UNDO:     UndoCmd(); break;
     case IDM_PROPS: if (it) {
         WCHAR oldPath[MAX_PATH];
         wcpy(oldPath, ACNT(oldPath), it->path);
@@ -4932,9 +4946,7 @@ static void ShowTitleMenu(void)
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     }
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
-    int cmd = PopupAt(m);
-    if (cmd == IDM_UNDO) { UndoCmd(); }
-    else if (cmd == IDM_EXIT) ExitApp();
+    RunCommand(PopupAt(m));
 }
 
 // ---------------------------------------------------------------- 全局双击唤醒
@@ -6339,15 +6351,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_CHAR:              OnChar(w);                                return 0;
     case WM_IME_SETCONTEXT:                                              return 0;
     case WM_CLOSE:             CloseToTray();                            return 0;
-    // 外观命令走 WndProc 一条路：托盘菜单与外部 WM_COMMAND 共用，行为不可分叉
-    case WM_COMMAND:           switch (LOWORD(w)) {
-                               case IDM_EXIT:         ExitApp();                return 0;
-                               case IDM_SETTINGS:     ShowSettingsDialog();      return 0;
-                               case IDM_THEME_DARK:   SetThemePreset(THEME_DARK);  return 0;
-                               case IDM_THEME_LIGHT:  SetThemePreset(THEME_LIGHT); return 0;
-                               case IDM_THEME_CUSTOM: ShowAppearanceDialog(g_hwnd); return 0;
-                               }
-                               break;
+    // 菜单命令走一张表：托盘/标题栏菜单与外部 WM_COMMAND 共用，行为不可分叉
+    case WM_COMMAND:           RunCommand(LOWORD(w));                    return 0;
     case WM_DROPFILES:         OnDropFiles(h, w);                        return 0;
     case WM_TIMER:             OnTimer(h, w);                            return 0;
     // 淡出途中面板仍“可见”（IsWindowVisible 为真）：这时热键是唤回不是再隐藏，
