@@ -2124,10 +2124,25 @@ static void NewGroup(void)
 // 常规启动一律 CreateProcess：ShellExecuteW 会把 WinRT 启动栈
 // （Windows.System.Launcher → Windows.Storage 等约 15MB）拉进进程且常驻不卸。
 // ShellExecuteW 只留给 runas 提权和 CreateProcess 不认识的目标兜底。
+
+// 命令行容量：exe 路径与参数两个字段的最坏宽度 + 两枚引号 + 一个空格 + NUL 的余量。
+// 从前四处各写一个手算值（CreateRun 的 MAX_PATH+208、OpenLocation 的 +16、Run 注册表值
+// 的 +4 与读取侧的 +8），四个都是「args 字段宽 192」这条知识的副本：字段一改宽，
+// 命令行就在别处静默截断——而截断后的命令行会去启动另一个程序
+#define CMD_MAX (ACNT(((Item *)0)->path) + ACNT(((Item *)0)->args) + 8)
+
+// 命令行的唯一构造点（CreateProcess 与 Run 注册表值共用）：exe 恒加引号（路径可含
+// 空格），args 非空才接在后面。wfmt 写满即停，返回 cch-1 与「刚好写满」不可区分——
+// 取保守侧报失败：宁可启动失败，也不拿半截命令行去跑别的程序
+static BOOL CmdLine(WCHAR *dst, int cch, const WCHAR *exe, const WCHAR *args)
+{
+    return wfmt(dst, cch, L"\"%s\"%s%s", exe, args[0] ? L" " : L"", args) < cch - 1;
+}
+
 static BOOL CreateRun(const WCHAR *exe, const WCHAR *args, const WCHAR *work)
 {
-    WCHAR cmd[MAX_PATH + 208];
-    wfmt(cmd, MAX_PATH + 208, L"\"%s\"%s%s", exe, args[0] ? L" " : L"", args);
+    WCHAR cmd[CMD_MAX];
+    if (!CmdLine(cmd, ACNT(cmd), exe, args)) return FALSE;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof si);
@@ -2178,9 +2193,9 @@ static BOOL Launch(int idx, BOOL asAdmin)
 
 static void OpenLocation(const WCHAR *path)
 {
-    WCHAR abs[MAX_PATH], args[MAX_PATH + 16];
+    WCHAR abs[MAX_PATH], args[CMD_MAX];
     path = AbsPath(path, abs, ACNT(abs));
-    wfmt(args, MAX_PATH + 16, L"/select,\"%s\"", path);
+    wfmt(args, ACNT(args), L"/select,\"%s\"", path);
     CreateRun(L"explorer.exe", args, L"");
 }
 
@@ -2500,14 +2515,16 @@ static void SaveConfig(void)
     FmtLine(L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
     FmtLine(L"[Groups]\r\n");
     for (int i = 0; i < g_nGroups; i++) {
-        WCHAR nm[96];
+        WCHAR nm[ACNT(((Group *)0)->name)];
         FmtLine(L"G%d=%s\r\n", i, SafeField(nm, ACNT(nm), g_groups[i].name));
     }
     FmtLine(L"[Items]\r\n");
     // 条目行五字段：名|路径|组|参数|提示。四个字段必须各有各的缓冲——参数求值
-    // 顺序不确定，共用一块就会互相覆盖；用栈上的局部量而非函数静态，省 BSS
+    // 顺序不确定，共用一块就会互相覆盖；用栈上的局部量而非函数静态，省 BSS。
+    // 缓冲宽按字段自己的声明派生（SafeField 只就地把 '|' 换成 '_'，不会拉长）
     for (int i = 0; i < g_nItems; i++) {
-        WCHAR nm[96], pa[MAX_PATH + 8], ag[MAX_PATH + 8], tp[128];
+        WCHAR nm[ACNT(((Item *)0)->name)], tp[ACNT(((Item *)0)->tip)];
+        WCHAR pa[ACNT(((Item *)0)->path)], ag[ACNT(((Item *)0)->args)];
         FmtLine(L"I%d=%s|%s|%d|%s|%s\r\n", i,
                 SafeField(nm, ACNT(nm), g_items[i].name),
                 SafeField(pa, ACNT(pa), g_items[i].path), g_items[i].group,
@@ -4537,8 +4554,8 @@ static void ShowSettingsDialog(void)
         return;
     }
     // 自启以 HKCU Run 键为准：别处（任务管理器/注册表）改过也当场反映
-    WCHAR rp[MAX_PATH + 8];
-    g_autostart = QueryAutostart(rp, MAX_PATH + 8);
+    WCHAR rp[CMD_MAX];                          // Run 值里装的是命令行：按命令行容量收
+    g_autostart = QueryAutostart(rp, ACNT(rp));
 
     DlgCtx *c = &g_set;
     ZeroMemory(c, sizeof *c);
@@ -4679,11 +4696,14 @@ static BOOL SetAutostart(BOOL on)
         return FALSE;
     LONG r;
     if (on) {
-        WCHAR path[MAX_PATH], cmd[MAX_PATH + 4];
+        WCHAR path[MAX_PATH], cmd[CMD_MAX];
         SelfPath(path, ACNT(path));
-        wfmt(cmd, MAX_PATH + 4, L"\"%s\"", path);   // 路径可能含空格：加引号
-        r = RegSetValueExW(k, APPNAME, 0, REG_SZ, (const BYTE *)cmd,
-                           (DWORD)(wlen_(cmd) + 1) * sizeof(WCHAR));
+        // 与启动共用同一份引号规则（路径可含空格）；装不下就别写半截注册表值
+        if (CmdLine(cmd, ACNT(cmd), path, L""))
+            r = RegSetValueExW(k, APPNAME, 0, REG_SZ, (const BYTE *)cmd,
+                               (DWORD)(wlen_(cmd) + 1) * sizeof(WCHAR));
+        else
+            r = ERROR_INVALID_PARAMETER;
     } else {
         r = RegDeleteValueW(k, APPNAME);
         if (r == ERROR_FILE_NOT_FOUND) r = ERROR_SUCCESS;   // 本来就没有：算成功
@@ -4708,8 +4728,8 @@ static void ToggleAutostart(void)
 // （程序被移动/重装到别处）就地重写，免得登录时静默失效
 static void InitAutostart(void)
 {
-    WCHAR runPath[MAX_PATH + 8] = L"";
-    g_autostart = QueryAutostart(runPath, MAX_PATH + 8);
+    WCHAR runPath[CMD_MAX] = L"";               // 同 ShowSettingsDialog：按命令行容量收
+    g_autostart = QueryAutostart(runPath, ACNT(runPath));
     if (!g_autostart) return;
     WCHAR *q = runPath;                       // 写入时加了引号，比对前剥掉
     if (*q == L'"') { q++; WCHAR *e = wchr_(q, L'"'); if (e) *e = 0; }

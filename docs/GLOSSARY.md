@@ -25,6 +25,7 @@
 | 修剪 | `PruneInvalidItems` `g_needPrune`；手动体检 `SweepCmd` | 启动 / 菜单 | clean / validate / verify |
 | 撤销 | `Snap` `SnapSave` `SnapLoad` `UndoPush` `UndoCmd` `RedoCmd` | 撤销 | history / rollback / revert |
 | 剪贴板 | `ClipItem` `ClipGet` `ClipSet` `PasteItemAt` `PasteItemNew` | 剪贴板 | copy buffer / pasteboard |
+| 命令行 | `CmdLine` `CreateRun` `CMD_MAX`（exe + 参数的唯一拼装点与容量） | 启动 / 托盘 | command string / cmdline / lpCommandLine |
 | 托盘 | `g_nid` `TrayAdd` `TrayRemove` `TrayShowMenu` `BuildTrayTip` | 托盘 | notification area / systray |
 | 主题 | `g_theme` `ApplyTheme`；调色板 `Palette` `g_pal` `kPalKeys` `PaletteDerive` | 常量 / 资源 | skin / color scheme |
 | 相对路径 | `MakeRelative` `AbsPath`（ini 存相对、运行期拼绝对） | 相对路径 | relpath / normalize |

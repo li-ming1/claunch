@@ -468,3 +468,38 @@
   有检查无雷就红，除非显式写进 `$noCanary`（当前只有二进制级的 1 与 5）——
   未覆盖与已失效在输出上长得一模一样，所以「不做」也得登记。
 
+
+## ADR-028 · 命令行只有一个构造点，容量从字段声明派生（不变量 24）
+
+- 状态：已定（2026-02）
+- 背景：`lpCommandLine` 的拼装散在四处——`CreateRun`（`WCHAR cmd[MAX_PATH + 208]`）、
+  `OpenLocation`（`+16`）、`SetAutostart` 写 HKCU Run 值（`+4`）、两处 `QueryAutostart`
+  读回（`+8`）。四个值都对，但都没写出推导过程；它们真正的共同前提是「`Item.args`
+  字段宽 192」。而 `wfmt` 的契约是**写满即停、返回实际写入长度**——没人检查返回值，
+  于是容量算小了的后果不是报错，而是把半截命令行交给 `CreateProcessW`：
+  截断到 `"C:\Program Files\App\app.exe" /conf` 这种位置，启动的是另一个程序，
+  或者干脆启动失败，而两种都不留痕迹。这不是眼下的 bug（208 > 192 恰有余量），
+  而是**下一次改字段宽时四处各错一次**的定时炸弹——R18 的 `LINE_MAX` 就是这么爆的。
+- 决策：容量只有一个名字 `CMD_MAX`，由字段声明派生：
+  `#define CMD_MAX (ACNT(((Item *)0)->path) + ACNT(((Item *)0)->args) + 8)`
+  （8 = 两枚引号 + 一个空格 + NUL + 余量）。拼装收成
+  `BOOL CmdLine(WCHAR *dst, int cch, const WCHAR *exe, const WCHAR *args)`：
+  exe 恒加引号，`args` 非空才接在后面；`wfmt` 的返回值写满即**返回失败**。
+  `CreateRun` 与 `SetAutostart` 共用它，`OpenLocation` 的 `/select,"…"` 与两处
+  `QueryAutostart` 的缓冲改用 `CMD_MAX`/`ACNT`。
+- 为什么写满也算失败：`wfmt` 停写时 `dst[cch-1]` 恒为 NUL，返回值 `cch-1`
+  与「内容恰好 cch-1 个字符」不可区分（要区分得再算一遍长度，或让 `wfmt` 改契约）。
+  取保守侧：宁可一次启动失败（有 `FlashLaunch` 回执），也不拿半截命令行去跑。
+  代价是「恰好写满」的一例误判——`CMD_MAX` 从构造上留了 8 个字符余量，实际不会撞上。
+- 拒绝的替代方案：
+  - **只把四个数字换成 `CMD_MAX`、不抽 `CmdLine`**：容量对齐了，但拼装规则
+    （引号包谁、空参数要不要留空格、截断要不要报失败）仍是每处一份。
+  - **在 `CmdLine` 里用 `static_assert` 卡字段宽**：字段宽本来就只需要一个声明，
+    `ACNT` 已经把它变成唯一来源，再断言一次是重复。
+  - **把 `wfmt` 改成返回"是否截断"**：会动到 `wfmt` 的 40 余处调用点与探针
+    （`fmtfmt`），收益只是省掉这一次保守误判。
+- 后果：`Item.args` 调宽只需改结构体一处；启动路径上「静默截断」这一类失败模式
+  消失（写满 = 明确失败）；新增不变量 24 与 canary 雷两枚（`WCHAR cmd[MAX_PATH + 208]`
+  与 `CMD_MAX` 丢掉 `ACNT`），行为由 `tests/cmdtest.c` 钉住。
+  体积 96256 B 不变。顺带把 `SaveConfig` 那行四个 ini 写侧缓冲也改成 `ACNT(字段)`
+  ——同一类药物，`cfgtest` 的全宽往返证明收窄安全。

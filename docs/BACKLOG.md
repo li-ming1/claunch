@@ -16,7 +16,7 @@
 
 ```bat
 build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 96256）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–23（含 3b/6b/13b/19b）
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–24（含 3b/6b/12b/13b/13c/19b/20b/24a）
 pwsh -File docs\canary.ps1                  :: 门禁自检：每颗雷必须让对应不变量变红
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
@@ -50,6 +50,14 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 或需要真机交互验证的项）
 
 ## 待办（按价值排序，均已核实存在）
+
+- [ ] R36 回执通道按可见性自动选择：`FlashMsg` 画在**面板标题栏**上，面板隐藏时
+      什么也看不见。设置页（可从托盘菜单打开，此时面板隐藏）里改自启 / 改外观的
+      五处回执就是这么写的：点了没反应、也没有提示。同一页的热键被占用却用
+      `TrayBalloon`（`L4266`）——同一个页面两条通道。做法：`Notify()` =
+      `IsWindowVisible(g_hwnd) ? FlashMsg : TrayBalloon`，五处改调它；不变量卡
+      「设置页/对话框的 `case` 里禁止直呼 `Flash*`」。待做（本轮只做命令行容量，
+      不混两个闭环）。
 
 - [ ] R8 设置页四件套：**已评估，结论是不做表驱动**（ADR-008）——七个控件异构，
       表只会把 `switch` 变「表 + 解释器 + 函数指针」。已落地可执行的那半：不变量 10
@@ -490,3 +498,34 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 - **验证**：build 96256 B 不变；invariants 25 条 all hold；13 探针绿；canary 29/29。
 - **防回归**：不变量 13c——契约段内出现行首 `{`（函数体）即红；canary 雷在段内种一个
   `CanaryBody`；ARCHITECTURE 第 13 条写清「只装声明，不装实现」。
+
+## R35 · 命令行容量单一来源 + `CmdLine` 唯一构造点（不变量 24）
+
+- **病灶**：命令行容量是四个手算副本——`CreateRun` 的 `MAX_PATH + 208`、
+  `OpenLocation` 的 `+16`、`SetAutostart` 的 `+4`、两处 `QueryAutostart` 的 `+8`。
+  每一个都是「`Item.args` 字段宽 192」这条知识的复制品，而且四个值互不相同、没有
+  一处写出推导过程。真正的危险不是浪费：`wfmt` 写满即**静默截断**（返回实际写入
+  长度，没人看），而截断后的命令行会去**启动另一个程序**——比启动失败更难发现。
+  今天没炸只因为余量 208 > 192；谁把 `args` 调宽（比如给命令行加个开关），
+  这四处就会以四种不同的方式各错一次。
+- **做法**：`#define CMD_MAX (ACNT(((Item *)0)->path) + ACNT(((Item *)0)->args) + 8)`
+  从字段声明派生（与不变量 12 同源：容量不手抄）；五处缓冲全部改成 `CMD_MAX` /
+  `ACNT(缓冲)`。拼装点收成 `CmdLine(dst, cch, exe, args)`（exe 恒加引号、`args`
+  非空才接在后面），`CreateRun` 与 `SetAutostart` 共用；写满即返回失败——
+  `wfmt` 的返回值分不清「刚好写满」与「截断」，取保守侧（宁可启动失败）。
+  顺带：`SaveConfig` 那行四个 ini 写侧缓冲（`nm[96]`/`pa[MAX_PATH+8]`/
+  `ag[MAX_PATH+8]`/`tp[128]`）也是字段宽的手抄副本，一并改成 `ACNT(字段)`
+  （`SafeField` 只就地换 `|`，不拉长，所以收窄是安全的；`cfgtest` 的全宽往返
+  当场证明）。
+- **收益**：`Item.args` 从此只有一处宽度声明；「静默截断」这一类失败模式在
+  启动路径上消失（写满 = 明确失败 = `FlashLaunch` 报「启动失败」）。
+- **验证**：build 96256 B 不变（`CMD_MAX` 与旧值同量级，缓冲在栈上）；
+  invariants 26 条 all hold；14 探针绿；canary 31/31。
+- **防回归**：不变量 24 双向——`CMD_MAX` 必须从 `Item.path`/`Item.args` 派生
+  （改成字面量即红）、`WCHAR x[MAX_PATH + n]` 形式的手算容量出现即红；
+  `tests/cmdtest.c` 钉行为四条（最坏输入原样装下 / 空参数不留尾空格 /
+  参数原样接上 / 截断返回失败且越界哨兵不动 + 边界保守侧）。负向自测两个：
+  余量 `+8`→`+2` 报「满宽路径装不下」，`<`→`<=` 报「写满必须报失败」。
+  已知拓不到的一类：`CmdLine` 只保证**自己**不截断，`/select,"%s"` 那层
+  仍靠 `wfmt` 返回值（在 `OpenLocation` 里没检查）——但它的容量是 `CMD_MAX`、
+  输入是 `MAX_PATH` 的绝对路径，差 199 字符，已写进注释。

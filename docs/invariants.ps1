@@ -534,6 +534,26 @@ foreach ($m in [regex]::Matches($src, 'FitRectToWorkArea\s*\(\s*&')) {
     $fail += "L$line FitRectToWorkArea 用指针形参（调用方又得在外部摆 right/bottom；传 x/y/w/h）"
 }
 
+# 24 命令行容量单一来源：命令行缓冲（CreateProcess 的 lpCommandLine、HKCU Run 里登记的
+#    启动串、explorer /select 的参数）宽一律写 CMD_MAX；CMD_MAX 本身必须从 Item.path /
+#    Item.args 的字段声明派生。从前四处各写一个手算值（MAX_PATH+208/+16/+4/+8），每个都是
+#    「args 宽 192」的副本：字段一改宽，命令行就在别处静默截断，而 wfmt 写满即停不报错
+#    ——截断后的命令行会去启动另一个程序。
+$cmdDef = [regex]::Match($src, '(?m)^#define\s+CMD_MAX\s+([^\n]*)')
+if (!$cmdDef.Success) {
+    $fail += '命令行容量 CMD_MAX 不见了（命令行缓冲的唯一来源）'
+} else {
+    foreach ($f in 'path', 'args') {
+        if ($cmdDef.Groups[1].Value -notmatch [regex]::Escape("ACNT(((Item *)0)->$f)")) {
+            $fail += "CMD_MAX 没从 Item.$f 的字段声明派生（改了字段宽就跟不上）"
+        }
+    }
+}
+foreach ($m in [regex]::Matches($src, 'WCHAR\s+\w+\s*\[[^\]\r\n]*MAX_PATH\s*\+')) {
+    $line = ($src.Substring(0, $m.Index) -split "`n").Count
+    $fail += "L$line 手算命令行容量（写 CMD_MAX：它从 Item.path/args 派生）: $($m.Value.Trim())"
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

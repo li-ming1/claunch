@@ -28,7 +28,7 @@ static void Case(const char *what, int cur, const WCHAR *gname, BOOL pin, BOOL a
     WCHAR tip[64];
     g_nGroups = 1;
     g_curGroup = cur;
-    wcpy(g_groups[0].name, 48, gname);
+    wcpy(g_groups[0].name, ACNT(g_groups[0].name), gname);
     g_pinned = pin;
     g_autostart = auto_;
     BuildTrayTip(tip, 64);
@@ -66,7 +66,7 @@ int wmain(void)
         WCHAR buf[16];
         for (int i = 0; i < 16; i++) buf[i] = 0x5A5A;
         g_nGroups = 1; g_curGroup = 0;
-        wcpy(g_groups[0].name, 48, L"很长很长的组名用于触发截断");
+        wcpy(g_groups[0].name, ACNT(g_groups[0].name), L"很长很长的组名用于触发截断");
         g_pinned = TRUE; g_autostart = TRUE;
         BuildTrayTip(buf, 8);
         BOOL nul = FALSE;
