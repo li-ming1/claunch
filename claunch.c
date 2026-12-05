@@ -2771,6 +2771,17 @@ static void HotkeyRetry(void)
     TrayBalloon(msg);
 }
 
+// 面板唤醒的唯一收尾：隐藏就显示（cmd 决定抢不抢激活）+ 淡入 + 重启隐藏心跳。
+// 四条唤醒路径（热键、贴边、拖放兜底、钩子）都走这里：少写一处就是「面板弹出来了，
+// 但心跳没重启，三秒后自己消失」。cmd 用哪个由调用方就近写理由。
+static void ShowPanel(DWORD cmd, BOOL activate)
+{
+    if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, cmd);
+    if (activate) ForceForeground(g_hwnd);
+    StartFadeIn();
+    SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);   // 隐藏期间定时器是停的，这里才重启
+}
+
 static void ShowLauncher(void)
 {
     HotkeyRetry();
@@ -2783,10 +2794,7 @@ static void ShowLauncher(void)
     if (!PtInRect(&wr, pt)) MoveToPoint(pt);
     else ClampToWorkArea();
 
-    if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOW);
-    ForceForeground(g_hwnd);
-    StartFadeIn();
-    SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);   // 隐藏期间定时器是停的，这里才重启
+    ShowPanel(SW_SHOW, TRUE);
 }
 
 // 贴边停靠弹出（issue #1）：面板在触发沿口所在屏滑出，沿边落位在用户拖定的地方
@@ -2836,9 +2844,7 @@ static void ShowDocked(POINT pt)
     wr.bottom = wr.top + h;
     FitRectToWorkArea(&wr, &wa);               // 兜底：面板不小于工作区时收进来
     SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-    if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
-    StartFadeIn();
-    SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);
+    ShowPanel(SW_SHOWNOACTIVATE, FALSE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
 }
 
 static void BeginHide(BOOL force)
@@ -6192,9 +6198,7 @@ static ULONG __stdcall DtRelease(IDropTarget *self) { UNREF(self); return 2; }
 static void DragSteadyShow(void)
 {
     if (!IsWindowVisible(g_hwnd)) {
-        ShowWindow(g_hwnd, SW_SHOWNOACTIVATE);
-        StartFadeIn();                             // 从 0 起淡入并重置 3s 宽限
-        SetTimer(g_hwnd, TIMER_HIDE, HEARTBEAT_MS, NULL);   // StartFadeIn 不重启心跳：这里补上
+        ShowPanel(SW_SHOWNOACTIVATE, FALSE);
     } else if (g_fadeDir < 0) {                    // 淡出中：就地回满，不再眨眼
         g_fadeDir = 0;
         KillTimer(g_hwnd, TIMER_FADE);
@@ -6359,9 +6363,7 @@ static void OnTimer(HWND h, WPARAM w)
         // 就地显示但不抢前台（SW_SHOWNA：前台一抢，拖放源的拖动就断了），位置不动
         InitOleDrop(h);      // 先注册拖放目标再显示：可被命中时目标必已就位
         WakePrune();
-        ShowWindow(h, SW_SHOWNA);
-        StartFadeIn();
-        SetTimer(h, TIMER_HIDE, HEARTBEAT_MS, NULL);
+        ShowPanel(SW_SHOWNA, FALSE);   // SW_SHOWNA：抢了前台拖放就断了
     }
 }
 

@@ -423,6 +423,27 @@ foreach ($doc in 'docs/BACKLOG.md', 'docs/ARCHITECTURE.md', 'README.md', 'README
     }
 }
 
+# 20 面板唤醒单一收尾：带「显示」命令的 `ShowWindow(g_hwnd, ...)` 与 `StartFadeIn()` 都只允许
+#    出现在 `ShowPanel()` 里。四条唤醒路径（热键/贴边/拖放兜底/钩子）曾各写一遍「显示 +
+#    淡入 + 重启心跳」，漏一处就是面板弹出来三秒后自己消失。SW_HIDE 不在此列（隐藏另有出口）。
+$sp = [regex]::Match($src, 'static void ShowPanel\(')
+if (!$sp.Success) {
+    $fail += '显示段找不到 ShowPanel（面板唤醒的唯一收尾被删了？）'
+} else {
+    $spEnd = $src.IndexOf("`n}", $sp.Index)
+    foreach ($m in [regex]::Matches($src, 'ShowWindow\s*\(\s*g_hwnd\s*,\s*(\w+)')) {
+        if ($m.Groups[1].Value -eq 'SW_HIDE') { continue }   # 隐藏另有出口（BeginHide/OnDestroy）
+        if ($m.Index -ge $sp.Index -and $m.Index -lt $spEnd) { continue }
+        $line = ($src.Substring(0, $m.Index) -split "`n").Count
+        $fail += "L$line 自己写面板显示（应用 ShowPanel，否则淡入/隐藏心跳会漏）"
+    }
+    foreach ($m in [regex]::Matches($src, '(?<!static void )StartFadeIn\s*\(\s*\)')) {
+        if ($m.Index -ge $sp.Index -and $m.Index -lt $spEnd) { continue }
+        $line = ($src.Substring(0, $m.Index) -split "`n").Count
+        $fail += "L$line 直接调 StartFadeIn（淡入只经 ShowPanel，否则心跳不跟）"
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

@@ -352,3 +352,18 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 - **顺带结构修复**：`ARCHITECTURE.md` 的不变量 17 之前被追加到文件末尾（落在
   第 5 节扩展手册之后），列表 1..16 断了——已归位成 1..18，并补上 19。
   这类「列表中间缺一条、尾巴多一条」肉眼很难发现，值得警觉。
+
+## R28 · 唤醒收尾归一 `ShowPanel` + 不变量 20
+
+- **发现**：面板有 4 条唤醒路径（热键 `ShowLauncher`、贴边 `ShowDocked`、拖放兜底
+  `DragSteadyShow`、钩子 `WM_APP_DRAGWAKE`），每条末尾都手写同一串
+  `ShowWindow + StartFadeIn + SetTimer(TIMER_HIDE, HEARTBEAT_MS)`，只差 show 命令
+  （SW_SHOW / SW_SHOWNOACTIVATE / SW_SHOWNA，三种差异都有理由）。少写一处就是
+  「面板弹出来了，但隐藏心跳没重启，三秒后自己消失」——最难复现的那种。
+- **归一**：`ShowPanel(cmd, activate)` 收下全部收尾；`activate` 取代热键路径里显式的
+  `ForceForeground`。四条路径各剩一行，show 命令的差异留在调用处就近注明。
+- **防回归（不变量 20）**：带显示命令的 `ShowWindow(g_hwnd, …)` 与 `StartFadeIn()`
+  只许出现在 `ShowPanel` 体内；`SW_HIDE` 例外（隐藏另有出口）。
+  反向验证过：注入一行直呼即红并报行号，恢复即绿。
+- **顺带**：`ForceForeground` 的调用点从 4 处降到 1 处（`ShowPanel` 内），
+  前台抢占策略从此只有一处可改。
