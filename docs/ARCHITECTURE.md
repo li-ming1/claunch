@@ -49,7 +49,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 3 | 数据 | L2 | 条目/分组/视图索引的内存模型 | `Item Group ClipItem g_items g_groups g_viewIdx` |
 | 4 | 状态 | L2 | 全局可变状态（窗口、滚动、悬停、淡入淡出、托盘、拖放、热键） | 全部 `g_*` |
 | 5 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SameTextI` |
-| 6 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行） | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase IconSize SafeField FindTextI IsSepW` |
+| 6 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk SafeField FindTextI IsSepW` |
 | 7 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射 | `PinMapInit PinInitial NameInitials MatchScore` |
 | 8 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
 | 9 | 图标 | L2 | 图标按需解析与缓存（关联图标、虚拟项、文件夹） | `IconFor DropIcon EnsureIcon` |

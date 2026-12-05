@@ -7,7 +7,7 @@
 验证三件套（每轮结束前必须全绿）：
 
 ```bat
-build.bat                                   :: 体积红线 ≤ 100000（当前 95744）
+build.bat                                   :: 体积红线 ≤ 100000（当前 96256）
 pwsh -File docs\invariants.ps1              :: 架构不变量 1–11
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
@@ -72,6 +72,16 @@ pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
 - [ ] 是否对外提供「导出/导入配置」？（会引入新的文件契约与校验面）
 
 ## 已完成
+
+- [x] **R14 域归一：每个域一个钳制函数/合法域谓词**（ADR-013）。不透明度 `30..100`
+      原先五处各写一遍比较式（ini 读取、设置页步进、两个按钮可用态、外观对话框校验
+      连提示文案），现全部走 `ClampOpacity()` + `OPACITY_MIN/MAX`；唤醒快捷键的合法性
+      原先在 `LoadConfig` 与 `CapProc` 各写一遍且口径不同（捕获框挡 Win/CapsLock，
+      ini 不挡——能被读进来却注册必失败，表现为按了唤不醒），现统一为
+      `HotkeyOk(mods, vk)`。新增行为门禁 `tests/hotkeytest.c`：钉住四个拒绝分支
+      （无 Ctrl/Alt、混入其它修饰位、键本身是修饰键、越界 vk），负向实测——把
+      掩码改成只剩 `MOD_CONTROL` 即 `FAIL hotkeytest (rc=1)`。体积 96256 B
+      （+512，两个小函数 + 一个探针）；不变量 1–11 与 12 个探针全绿。
 
 - [x] **注册表 Run 值：信任边界上解析成纯函数 `RegValueToPath()`**（ADR-011）。
       `QueryAutostart` 原先直接信任 `RegQueryValueExW`：类型不看、长度不看、

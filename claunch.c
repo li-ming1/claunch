@@ -145,6 +145,10 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define CELL_BASE_MAX   160
 #define ICON_SIZE_MIN   12
 #define ICON_SIZE_MAX   64
+// 面板不透明度（百分比）。域只在这里定义一次：读配置、步进、外观对话框校验、
+// 按钮可用态都走 ClampOpacity()，不再各自写 30/100
+#define OPACITY_MIN     30
+#define OPACITY_MAX     100
 
 #define IDM_LAUNCH      1001
 #define IDM_ADMIN       1002
@@ -662,6 +666,28 @@ static int ClampCellBase(int v)
     return v < CELL_BASE_MIN ? CELL_BASE_MIN : v > CELL_BASE_MAX ? CELL_BASE_MAX : v;
 }
 
+// 不透明度的唯一钳制点（与 ClampCellBase 同构）：域改了只改 OPACITY_MIN/MAX
+static int ClampOpacity(int v)
+{
+    return v < OPACITY_MIN ? OPACITY_MIN : v > OPACITY_MAX ? OPACITY_MAX : v;
+}
+
+
+// 快捷键的合法域：唯一实现，配置读取（LoadConfig）与捕获框（CapProc）共用。
+// 必须含 Ctrl/Alt 之一——裸字母会被别的程序吃掉；键本身不能是修饰键，
+// 否则 RegisterHotKey 必失败，表现为“按了唤不醒”
+static BOOL IsModVk(UINT vk)
+{
+    return vk == VK_CONTROL || vk == VK_MENU || vk == VK_SHIFT ||
+           vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
+}
+
+static BOOL HotkeyOk(UINT mods, UINT vk)
+{
+    return (mods & (MOD_CONTROL | MOD_ALT)) != 0 &&
+           (mods & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) == 0 &&
+           vk > 0 && vk <= 0xFF && !IsModVk(vk);
+}
 // 图标尺寸随缩放等级走：加载（EnsureIcon）与绘制（PaintGrid）共用同一公式，
 // 保证拿到的图标就是绘制尺寸，不重采样；只跟 g_cellBase 走而不跟 g_cell 走，
 // 窗口缩放时图标尺寸不变，不会引发重新加载
@@ -2245,11 +2271,7 @@ static void LoadConfig(void)
             else if (!wcmp_(key, L"DockPos")){ int v = wToI(val); g_dockPos = v >= 0 ? v : -1; }
             else if (!wcmp_(key, L"Hotkey")) {           // Hotkey=<mods> <vk>
                 unsigned mm = 0, vv = 0;
-                if (wScanU2(val, &mm, &vv) == 2 &&
-                    (mm & (MOD_CONTROL | MOD_ALT)) &&                 // 至少 Ctrl/Alt 之一
-                    !(mm & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) &&    // 不许混入别的位
-                    vv > 0 && vv <= 0xFF &&                            // 合法虚拟键
-                    vv != VK_CONTROL && vv != VK_MENU && vv != VK_SHIFT) {
+                if (wScanU2(val, &mm, &vv) == 2 && HotkeyOk(mm, vv)) {
                     g_hotMods = mm;
                     g_hotVk = vv;
                 }
@@ -2264,7 +2286,7 @@ static void LoadConfig(void)
                 g_pal = *PresetPalette(g_theme);   // 颜色键在此之上覆盖
             } else if (!wcmp_(key, L"Alpha")) {
                 int v = wToI(val);
-                g_opacity = v < 30 ? 30 : v > 100 ? 100 : v;
+                g_opacity = ClampOpacity(v);
             } else if (!wcmp_(key, L"GridLines")) {
                 g_gridLines = wToI(val) ? TRUE : FALSE;
             } else {
@@ -3843,8 +3865,8 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
 // 数值行两侧按钮的可用态：到边界就禁掉（点不动的按钮比“点了没反应”好懂）
 static void StepLimits(HWND h)
 {
-    EnableWindow(GetDlgItem(h, IDS_OPACITY_DEC), g_opacity > 30);
-    EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), g_opacity < 100);
+    EnableWindow(GetDlgItem(h, IDS_OPACITY_DEC), g_opacity > OPACITY_MIN);
+    EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), g_opacity < OPACITY_MAX);
     EnableWindow(GetDlgItem(h, IDS_CELL_DEC),    g_cellBase > CELL_BASE_MIN);
     EnableWindow(GetDlgItem(h, IDS_CELL_INC),    g_cellBase < CELL_BASE_MAX);
 }
@@ -3969,7 +3991,7 @@ static void HandleSettingsCommand(HWND h, int id, int code)
     case IDS_OPACITY_DEC:
     case IDS_OPACITY_INC: {
         int v = g_opacity + (id == IDS_OPACITY_INC ? 5 : -5);
-        v = v < 30 ? 30 : v > 100 ? 100 : v;     // 与 ini 读取同钳制
+        v = ClampOpacity(v);                     // 与 ini 读取同钳制
         if (v == g_opacity) break;               // 碰上下限：不写盘、不闪结果
         g_opacity = v;
         CommitSettings();                        // 稳态 alpha 收敛 + 落盘 + 读数/按钮态
@@ -4371,7 +4393,10 @@ static void ShowAppearanceDialog(HWND owner)
         }
     }
     int op = wToI(buf[iOpacity]);
-    if (op < 30 || op > 100) { FlashMsg(L"不透明度应为 30-100"); return; }
+    if (ClampOpacity(op) != op) {
+        FlashFmt(L"不透明度应为 %d-%d", OPACITY_MIN, OPACITY_MAX);
+        return;
+    }
 
     BOOL colorsSame = TRUE;
     for (int i = 0; i < iOpacity; i++)
@@ -4603,12 +4628,6 @@ static UINT LiveMods(void)
     return mods;
 }
 
-static BOOL IsModVk(UINT vk)
-{
-    return vk == VK_CONTROL || vk == VK_MENU || vk == VK_SHIFT ||
-           vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
-}
-
 static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
@@ -4619,7 +4638,7 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         UINT vk = (UINT)w;
         if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }
         if (IsModVk(vk)) { InvalidateRect(h, NULL, FALSE); return 0; }   // 修饰键：刷新预览
-        if (!(mods & (MOD_CONTROL | MOD_ALT))) return 0;   // 裸字母/功能键不收
+        if (!HotkeyOk(mods, vk)) return 0;   // 裸字母/功能键不收（规则见 HotkeyOk）
         g_capMods = mods; g_capVk = vk; g_capOk = TRUE;
         DestroyWindow(h);
         return 0;
