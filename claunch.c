@@ -556,6 +556,16 @@ static void wcat(WCHAR *d, int cch, const WCHAR *s)
     d[n] = 0;
 }
 
+// 按 '|' 切一刀：NUL 掉分隔符、返回后半段（无分隔符返回 NULL）。两个调用族共用：
+// 设置页文案「主文案|右侧提示」，配置行 I(n)_名称|路径|组|参数|提示 的字段游走
+static WCHAR *SplitField(WCHAR *s)
+{
+    WCHAR *b = wchr_(s, L'|');
+    if (!b) return NULL;
+    *b = 0;
+    return b + 1;
+}
+
 // 大小写不敏感的整串比较，只折叠 ASCII。替代 _wcsicmp——后者走 locale 表
 //（nlsdata/lcidtoname 一整条链，几十 KB），而这里的用途只有扩展名比对
 // ASCII 大写转小写（只用于比较/匹配）：三个比较器同款，免得三份字符表各自腐烂
@@ -2367,16 +2377,10 @@ static void LoadConfig(void)
             if (key[0] != L'I') continue;
             int idx = wToI(key + 1);
             if (key[1] < L'0' || key[1] > L'9' || idx != g_nItems) continue;
-            WCHAR *f[5] = { 0, 0, 0, 0, 0 };
-            int nf = 0;
-            WCHAR *p = val;
-            while (nf < 5) {
-                f[nf++] = p;
-                WCHAR *b = wchr_(p, L'|');
-                if (!b) break;
-                *b = 0;
-                p = b + 1;
-            }
+            WCHAR *f[5];
+            int nf = 1;
+            f[0] = val;
+            while (nf < 5 && (f[nf] = SplitField(f[nf - 1]))) nf++;   // 名|路径|组|参数|提示
             if (nf < 2) {         // 坏行也占位：否则 g_nItems 卡住，后面所有 I(n) 行全对不上被丢
                 AddItemRaw(L"", L"", DefaultGroup(), NULL, NULL);
                 continue;
@@ -3861,15 +3865,6 @@ static HWND SettingsBtn(HWND h, const WCHAR *txt, int x, int y, int w, int ht, i
     return b;
 }
 
-// '|' 分隔主文案与右侧次要提示（如 "Ctrl+Alt+F|点击修改"）
-static WCHAR *SplitHint(WCHAR *s)
-{
-    WCHAR *b = wchr_(s, L'|');
-    if (!b) return NULL;
-    *b = 0;
-    return b + 1;
-}
-
 // 圆角填充+描边：rad<=0 表示全胶囊（半高半径），否则按给定像素半径
 static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen, int rad)
 {
@@ -3932,7 +3927,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         Ellipse(dc, kx - kr, top + sh / 2 - kr, kx + kr, top + sh / 2 + kr);
         SelectObject(dc, op); SelectObject(dc, ob);
 
-        WCHAR *hint = SplitHint(txt);
+        WCHAR *hint = SplitField(txt);
         HFONT old = (HFONT)SelectObject(dc, g_font);
         SetBkMode(dc, TRANSPARENT);
         RECT lr = { tr.right + S_(10), r.top, r.right, r.bottom };
@@ -3956,7 +3951,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     case IDS_HOTKEY: {                // 键名左对齐 + 右侧提示
         DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
                       hov ? g_penAccent : g_penLine, 0);
-        WCHAR *hint = SplitHint(txt);
+        WCHAR *hint = SplitField(txt);
         RECT lr = r;
         InflateRect(&lr, -S_(12), 0);
         HFONT old = (HFONT)SelectObject(dc, g_font);
