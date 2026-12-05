@@ -405,6 +405,24 @@ if (!$pm.Success) {
     }
 }
 
+# 19 ADR 引用必须落地：BACKLOG/ARCHITECTURE 里写的 `ADR-NNN` 指向 docs/DECISIONS.md 的决策记录。
+#    背景：这个仓库已经两次出现「引用了一个不存在的 ADR」（ADR-007 与 ADR-023/024），
+#    读者跳过去发现空——决策记录断链就是 SSOT 漏洞。
+$decisions = Get-Content 'docs/DECISIONS.md' -Raw
+$defined = @([regex]::Matches($decisions, '(?m)^## ADR-(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
+if ($defined.Count -eq 0) { $fail += 'docs/DECISIONS.md 里没解析出任何 ADR 定义' }
+foreach ($doc in 'docs/BACKLOG.md', 'docs/ARCHITECTURE.md', 'README.md', 'README.en.md') {
+    if (!(Test-Path $doc)) { continue }
+    $raw = Get-Content $doc -Raw
+    foreach ($m in [regex]::Matches($raw, 'ADR-(\d+)')) {
+        $n = [int]$m.Groups[1].Value
+        if ($defined -notcontains $n) {
+            $line = ($raw.Substring(0, $m.Index) -split "`n").Count
+            $fail += "$doc L$line 引用了不存在的 ADR-$('{0:000}' -f $n)（在 docs/DECISIONS.md 补写，或改引用）"
+        }
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

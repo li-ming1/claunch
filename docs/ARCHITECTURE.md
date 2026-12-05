@@ -182,6 +182,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     于是「窗口写成满不透明、状态里却是 0」的不一致活了下来。
 18. 探针清单与文件同步：`tests/run.ps1` 的 `$probes` 必须与 `tests/*.c` 一一对应。
     新增一个 `tests/xxx.c` 却忘了登记，探针就永不运行——比没有探针更糟（假绿）。
+19. ADR 引用必须落地：`BACKLOG.md` / 本文件 / README 里写的 `ADR-NNN` 必须在
+    `DECISIONS.md` 里有定义。这个仓库已两次出现「引用了不存在的 ADR」（ADR-007、
+    ADR-023/024）：读者跳过去发现空，等于把决策上下文丢了。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、
@@ -214,8 +217,3 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
   `UndoPush`/`UndoPop` 的 `SZ_*` 与读写、属性对话框的 `DlgField f[...]`；
   持久化侧是 `SaveConfig`/`LoadConfig` 的 `Items` 五字段行。抄错其中任意一处都是
   静默数据丢失，所以不变量 2/11/12 与 `_Static_assert` 各自卡一段。
-
-17. 窗口不透明度单一入口：`g_alpha` 是唯一所有者，落到窗口只经显示段的
-    `ApplyAlpha()`（`SetLayeredWindowAttributes` 只许出现在它内部）。从前六处
-    各写一遍，其中两处各自算 `AlphaMax()`，于是「窗口是满不透明、状态里是 0」
-    的不一致（`OnCreate`）能悄悄活下来。
