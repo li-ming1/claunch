@@ -82,8 +82,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 33 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `ModsName RunHotkeyCapture CapProc` |
 | 34 | 菜单 | L5 | 四个右键菜单的构建与分派 | `PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu` |
 | 35 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc IsDesktopPoint` |
-| 36 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `HotkeyName OnCreate OnPaint OnMouseMove OnKeyDown …` |
-| 37 | 唤醒快捷键 | L6 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
+| 36 | 唤醒快捷键 | L6 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
+| 37 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown …` |
 | 38 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish` |
 | 39 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop` |
 | 40 | 窗口过程：分发 | L6 | `WndProc` 只做分派 | `WndProc` |

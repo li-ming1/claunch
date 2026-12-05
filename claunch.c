@@ -5102,9 +5102,6 @@ static DWORD WINAPI HookThread(LPVOID arg)
     return 0;
 }
 
-// ---------------------------------------------------------------- 窗口过程：消息处理
-// 每条消息一个小函数，WndProc 只做分发；顺序与 switch 分发表一致
-
 // ---------------------------------------------------------------- 唤醒快捷键
 static void ModsName(WCHAR *out, int cch, UINT mods)
 {
@@ -5152,6 +5149,8 @@ static BOOL ApplyHotkey(HWND h)
     return RegisterHotKey(h, HOTKEY_ID, g_hotMods | MOD_NOREPEAT, g_hotVk);
 }
 
+// ---------------------------------------------------------------- 窗口过程：消息处理
+// 每条消息一个小函数，WndProc 只做分发；顺序与 switch 分发表一致
 static void OnCreate(HWND h)
 {
     g_hwnd = h;

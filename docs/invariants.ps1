@@ -151,6 +151,19 @@ for ($i = 0; $i -lt [Math]::Min($wantSec.Count, $gotSec.Count); $i++) {
         break
     }
 }
+# 6b 空段：段头下得真住东西。一段只剩一行注释就跟着下一个段头，说明它在某次
+#    拆分里被“搬空”了——剩下的名字会把人（和 agent）引到错的地方找函数。
+#    三者取一：段头连同空壳删掉，或者把内容搬回来
+$secHdr = [regex]::Matches($src, '(?m)^// -{4,} (.+?)\s*$')
+for ($i = 0; $i -lt $secHdr.Count; $i++) {
+    $from = $secHdr[$i].Index + $secHdr[$i].Length
+    $to   = if ($i + 1 -lt $secHdr.Count) { $secHdr[$i + 1].Index } else { $src.Length }
+    $body = $src.Substring($from, $to - $from)
+    $codeLines = ($body -split "\r?\n" | Where-Object { $_.Trim() -ne '' -and $_.Trim() -notmatch '^//' }).Count
+    if ($codeLines -lt 3) {
+        $fail += "空段（内容 $codeLines 行）: $($secHdr[$i].Groups[1].Value)"
+    }
+}
 
 # 7 调色板 SSOT：Palette 的每个字段必须在 kPalKeys 里恰好出现一次（反之亦然）。
 #   漏一行 = 这个颜色不落盘，重启就回到预设值——肉眼看代码看不出来
