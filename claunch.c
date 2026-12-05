@@ -787,7 +787,7 @@ static int MatchScore(const WCHAR *name, const WCHAR *path, const WCHAR *q)
     }
     // 拼音首字母命中（jsb → 记事本），计分并入词首/子串档
     WCHAR ini[64];
-    if (NameInitials(name, ini, 64)) {
+    if (NameInitials(name, ini, ACNT(ini))) {
         int pp = FindTextI(ini, q);
         if (pp == 0) return 3;
         if (pp > 0) return 2;
@@ -2123,7 +2123,7 @@ static void FmtLine(const WCHAR *fmt, ...)
     WCHAR line[1200];
     va_list ap;
     va_start(ap, fmt);
-    wfmtv(line, 1200, fmt, ap);
+    wfmtv(line, ACNT(line), fmt, ap);
     va_end(ap);
     OutLine(line);
 }
@@ -2226,7 +2226,7 @@ static void LoadConfig(void)
     WCHAR rect[64] = L"";
     // 无配置文件时循环条件直接为假：保持默认分组。这里不能提前 return——
     // 会跳过 SetDefaultRect，首启创建出 0x0 的不可见窗口
-    while (r.f != INVALID_HANDLE_VALUE && RdLine(&r, line, 1200)) {
+    while (r.f != INVALID_HANDLE_VALUE && RdLine(&r, line, ACNT(line))) {
         if (line[0] == L'[') {
             int n = 0;
             for (int i = 1; line[i] && line[i] != L']' && n < 31; i++) section[n++] = line[i];
@@ -3209,7 +3209,7 @@ static void FlashFmt(const WCHAR *fmt, ...)
     WCHAR t[128];
     va_list ap;
     va_start(ap, fmt);
-    wfmtv(t, 128, fmt, ap);
+    wfmtv(t, ACNT(t), fmt, ap);
     va_end(ap);
     FlashMsg(t);
 }
@@ -4496,7 +4496,7 @@ static void UpdateTrayTip(void)
 {
     if (!g_trayIcon) return;
     WCHAR tip[64];
-    BuildTrayTip(tip, 64);
+    BuildTrayTip(tip, ACNT(tip));
     if (!wcmp_(tip, g_nid.szTip)) return;
     wcpy(g_nid.szTip, ACNT(g_nid.szTip), tip);
     // NIF_SHOWTIP 不能省：NOTIFYICON_VERSION_4 行为下不带它，shell 存下
@@ -4566,7 +4566,7 @@ static void TrayAdd(void)
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     g_nid.uCallbackMessage = WM_TRAY;
     g_nid.hIcon = g_trayIcon;
-    BuildTrayTip(g_nid.szTip, 64);
+    BuildTrayTip(g_nid.szTip, ACNT(g_nid.szTip));
     // NIM_ADD 失败=图标已存在（Explorer 没重启但 TaskbarCreated 误报、
     // 或重复添加）：静默失败会让托盘里什么都没有，回落 NIM_MODIFY 刷内容
     if (!Shell_NotifyIconW(NIM_ADD, &g_nid))

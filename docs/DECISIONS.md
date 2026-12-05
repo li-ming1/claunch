@@ -154,3 +154,8 @@
 - 后果：新增定长字段时只改声明一处；`MAX_PATH + 8` 这种派生表达式（`SafeField`
   的转义缓冲）仍允许手写，因为它是转义膨胀上界而非数组尺寸的副本。
   截断判定那行（`< 300`）是同一份容量的第三个副本，不变量 12 一并卡住。
+- 追记：第一版不变量把函数名写成白名单，漏了 `FmtLine`/`FlashFmt`/`LoadConfig`/
+  `MatchScore`/`UpdateTrayTip`/`AddTrayIcon` 六处（同一个 1200/128/64 各写两遍）。
+  改成从签名里发现 `int cch/cap` 形参后，这六个位置自动被覆盖；白名单只留给
+  签名不在本文件的系统 API（`ExpandEnvironmentStringsW`）与两处非调用处
+  （`DlgField` 初始化列、截断比较）。

@@ -89,8 +89,40 @@ if ($selfCalls -ne 1) {
 #    （读短=静默截断，读长=越界写）。DlgField 初始化的容量列同理。
 #    参数里现算的派生表达式（如 ACNT(tmp) - (len - iniLen)）不受此限
 $capSites = @()
-$capSites += [regex]::Matches($src, '(?m)\b(wcpy|wcat|wfmt|SafeField|HotkeyName|ModsName|SelfPath)\([^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*[,)]')
-$capSites += [regex]::Matches($src, '(?m)\b(NameFromPath|ExpandEnvironmentStringsW)\([^,\r\n]+,\s*[^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*[,)]')
+# 容量形参（int cch/cap）由签名自己发现——新加一个带缓冲的函数，检查自动跟上来
+$capFns = @{}
+foreach ($m in [regex]::Matches($src, '(?m)^static\s+[^;{(]*?\b(\w+)\s*\(([^)]*)\)\s*\{')) {
+    $parts = $m.Groups[2].Value -split ','
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        if ($parts[$i] -match '\bint\s+(cch|cap)\b') { $capFns[$m.Groups[1].Value] = $i }
+    }
+}
+foreach ($fn in $capFns.Keys) {
+    $idx = $capFns[$fn]
+    foreach ($m in [regex]::Matches($src, '\b' + [regex]::Escape($fn) + '\s*\(')) {
+        # 按顶层逗号切实参：字符串里的逗号、嵌套调用的逗号不算分隔符
+        $i = $m.Index + $m.Length
+        $depth = 1; $args = @(); $cur = New-Object System.Text.StringBuilder; $inStr = $false
+        while ($i -lt $src.Length -and $depth -gt 0) {
+            $c = $src[$i]
+            if ($inStr) { if ($c -eq '"') { $inStr = $false }; [void]$cur.Append($c) }
+            elseif ($c -eq '"') { $inStr = $true; [void]$cur.Append($c) }
+            elseif ($c -eq '(') { $depth++; [void]$cur.Append($c) }
+            elseif ($c -eq ')') { $depth--; if ($depth -gt 0) { [void]$cur.Append($c) } }
+            elseif ($c -eq ',' -and $depth -eq 1) { $args += $cur.ToString().Trim(); [void]$cur.Clear() }
+            else { [void]$cur.Append($c) }
+            $i++
+        }
+        if ($depth -ne 0) { continue }
+        $args += $cur.ToString().Trim()          # 最后一个实参没有尾逗号，循环退出后才收
+        if ($idx -ge $args.Count) { continue }
+        if ($args[$idx] -match '^(?:\d+|MAX_PATH)$') {
+            $fail += "$fn 的容量实参是字面量 $($args[$idx])（形参 cch）"
+        }
+    }
+}
+# 系统 API 的容量位（签名不在本文件里，只能点名）：ExpandEnvironmentStringsW(src, buf, cch)
+$capSites += [regex]::Matches($src, '(?m)\bExpandEnvironmentStringsW\([^,\r\n]+,\s*[^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*[,)]')
 $capSites += [regex]::Matches($src, '(?m)\{\s*L"[^"]*",\s*[^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*,')
 # 同一份容量的第三个副本：截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`
 $capSites += [regex]::Matches($src, '(?m)\b(wfmt|wcpy|wcat)\([^;\r\n]*\)\s*[<>]=?\s*(?:\d+|MAX_PATH)\b')

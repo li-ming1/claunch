@@ -150,13 +150,14 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 11. 撤销快照读写同构：`UndoPush` 写进去的字段宽度序列必须与 `UndoPop`
     读回来的一一对应，且算长表达式包含写进去的每种宽度（宽度由
     `SZ_* ((int)sizeof(...))` 从 `Item`/`Group` 派生，改字段尺寸不会再三处错位）。
-12. 容量参数不写字面量：`wcpy/wcat/wfmt/SafeField/HotkeyName/ModsName/SelfPath` 的第二参、
-    `NameFromPath/ExpandEnvironmentStringsW` 的第三参、`DlgField` 初始化的容量列、
-    以及截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`，都必须是 `ACNT(目标数组)`
-    （现算的派生表达式除外）。否则结构体尺寸就有第二份手抄副本：写短了静默截断，
-    写长了越界写，比较写错则把“已截断”当成“成功”。写进调用方缓冲的函数
-    （`SelfPath`/`AbsPath`）显式收 `int cch`，因为数组参数在函数内已退化成指针、
-    `ACNT` 就此失效。
+12. 容量参数不写字面量：形参名 `int cch/cap` 的函数（`wcpy/wcat/wfmt/wfmtv/SafeField/
+    NameInitials/NameFromPath/SelfPath/AbsPath/RdLine/RegValueToPath/QueryAutostart/
+    BuildTrayTip/ModsName/HotkeyName`）其容量实参、`DlgField` 初始化的容量列，以及
+    截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`，都必须是 `ACNT(目标数组)`
+    （现算的派生表达式除外）。否则数组尺寸就有第二份手抄副本：写短了静默截断，
+    写长了越界写，比较写错则把“已截断”当成“成功”。这一条由**签名**发现带缓冲的
+    函数，不维护白名单：新加一个 `int cch` 函数，检查自动覆盖它。写进调用方
+    缓冲的函数显式收 `int cch`，因为数组参数在函数内已退化成指针、`ACNT` 失效。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、
