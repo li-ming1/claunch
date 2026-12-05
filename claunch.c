@@ -122,6 +122,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define WAKE_GRACE_MS   500    // 唤醒后光标从未进过面板时的宽限：误唤醒不会立刻隐去
 #define HEARTBEAT_MS    120    // 心跳拍长（TIMER_HIDE）：隐藏/淡出/拖放判定的共同节拍
 #define HIDE_DELAY_MS   30     // 光标移出多久开始淡出（心跳 HEARTBEAT_MS 一拍才是主要延迟）
+#define WHEEL_ROWS      3      // 滚轮一格＝几行（格子区的滚动手感；箭头键则是一屏）
 #define FLASH_MS        1200   // 标题栏反馈消息的停留时间
 #define CURSOR_SLOP     2      // 光标在窗口判定上的外扩：贴边时不“卡”在边缘
 #define EDGE_TOUCH      2      // 触边唤出：光标离工作区边多近算“贴上”
@@ -853,9 +854,20 @@ static void UpdateCell(void)
     UpdateBtnRects();            // 标题栏按钮随窗口宽度重定位
 }
 
+// 行距与行顶：网格纵向几何的唯一来源（横向是 ColX/ColSnap）。行距同时是
+// 滚动的整数单位——ScrollMax 与滚轮步长都得是它的倍数，否则停在半行上
+static int RowPitch(void)
+{
+    return g_cell + g_gap;
+}
+static int RowTop(int row)
+{
+    return g_titleH + row * RowPitch() - g_scroll;
+}
+
 static int Rows(void)
 {
-    int r = (g_ch - g_titleH + g_gap) / (g_cell + g_gap);
+    int r = (g_ch - g_titleH + g_gap) / RowPitch();
     return r < 1 ? 1 : r;
 }
 
@@ -863,7 +875,7 @@ static int Rows(void)
 // 横向坐标的唯一来源——绘制/命中/卡片锚点全走这里，不会各算一套
 static int ColX(int col)
 {
-    return g_sideW + col * (g_cell + g_gap) + (col < g_gapR ? col : g_gapR);
+    return g_sideW + col * RowPitch() + (col < g_gapR ? col : g_gapR);
 }
 
 // 均匀步长除法给出的列估计 → 真实列号：摊匀后每列距偏差 ≤1px、累计不足一列，
@@ -880,7 +892,7 @@ static RECT CellRect(int vi)
     int c = g_cols, col = vi % c, row = vi / c;
     RECT r;
     r.left   = ColX(col);
-    r.top    = g_titleH + row * (g_cell + g_gap) - g_scroll;
+    r.top    = RowTop(row);
     r.right  = r.left + g_cell;
     r.bottom = r.top + g_cell;
     return r;
@@ -952,18 +964,31 @@ static int RealCount(void)
     return n;
 }
 
+// 光标落在哪一列；不在格子区（侧栏/标题栏/右缘窄带）返回 -1。
+// SlotAt 与 CellAt 共用这个开头：列估计的除法与余数摊平后的校正只写一遍
+static int HitCol(POINT p)
+{
+    if (p.x < g_sideW || p.y < g_titleH) return -1;
+    int col = (p.x - g_sideW) / RowPitch();
+    // 列数取整后右边缘可能剩一条窄带：落进去的 col 会等于 g_cols，算出的
+    // vi 就窜到下一行行首——拖放落点会指错格。拦在这里
+    if (col >= g_cols) return -1;
+    return ColSnap(p.x, col);     // 余数摊进间隙后列距不均匀：按真实列缘校正
+}
+
+// 第几行（RowTop 的逆）：两处纵向取整都走这里，与 RowTop 互为反函数
+static int RowAt(int y)
+{
+    return (y - g_titleH + g_scroll) / RowPitch();
+}
+
 // 原始格位：不筛已占项，空格也返回序号（拖动落点/末尾补格用）；超出可视格返回 -1。
 // 命中测试核心——CellAt 与拖动落点判定都基于它，不各写一遍除法
 static int SlotAt(POINT p)
 {
-    if (p.x < g_sideW || p.y < g_titleH) return -1;
-    int step = g_cell + g_gap;
-    int col = (p.x - g_sideW) / step;
-    // 列数取整后右边缘可能剩一条窄带：落进去的 col 会等于 g_cols，算出的
-    // vi 就窜到下一行行首——拖放落点会指错格。拦在这里
-    if (col >= g_cols) return -1;
-    col = ColSnap(p.x, col);     // 余数摊进间隙后列距不均匀：按真实列缘校正
-    int vi = ((p.y - g_titleH + g_scroll) / step) * g_cols + col;
+    int col = HitCol(p);
+    if (col < 0) return -1;
+    int vi = RowAt(p.y) * g_cols + col;
     return vi < g_slots ? vi : -1;
 }
 
@@ -971,13 +996,10 @@ static int SlotAt(POINT p)
 // 最高频路径，省掉多次除法。格子间隙里的点击不算命中（保持原语义）
 static int CellAt(POINT p)
 {
-    if (p.x < g_sideW || p.y < g_titleH) return -1;
-    int step = g_cell + g_gap;
-    int col = (p.x - g_sideW) / step;
-    if (col >= g_cols) return -1;
-    col = ColSnap(p.x, col);     // 余数摊进间隙后列距不均匀：按真实列缘校正
-    int row = (p.y - g_titleH + g_scroll) / step;
-    int x = ColX(col), y = g_titleH + row * step - g_scroll;
+    int col = HitCol(p);
+    if (col < 0) return -1;
+    int row = RowAt(p.y);
+    int x = ColX(col), y = RowTop(row);
     // 已保证 p.x >= x、p.y >= y（除法取整的构造），只需查右/下边界
     if (p.x >= x + g_cell || p.y >= y + g_cell) return -1;
     int vi = row * g_cols + col;
@@ -989,7 +1011,7 @@ static int ScrollMax(void)
     if (!g_viewValid) ViewRebuild();
     int need = g_viewEnd;        // 只算到最后一个非空条目：尾部空格不撑滚动范围
     int visible = g_slots;
-    return need > visible ? (need - visible + g_cols - 1) / g_cols * (g_cell + g_gap) : 0;
+    return need > visible ? (need - visible + g_cols - 1) / g_cols * RowPitch() : 0;
 }
 
 static void ClampScroll(void)
@@ -1018,7 +1040,7 @@ static BOOL ScrollCellIntoView(int vi)
 {
     if (vi < 0 || vi >= ViewCount()) return FALSE;
     int oldT = g_scrollTo;
-    int top = (vi / g_cols) * (g_cell + g_gap);
+    int top = (vi / g_cols) * RowPitch();   // 未减滚动的行顶：这里跟的是滚动终点
     int view = g_ch - g_titleH;
     if (top < g_scrollTo) g_scrollTo = top;
     else if (top + g_cell > g_scrollTo + view) g_scrollTo = top + g_cell - view;
@@ -3174,8 +3196,8 @@ static void InvalidateCells(int a, int b)
     RECT r;
     r.left   = ColX(lo);
     r.right  = ColX(hi) + g_cell;
-    r.top    = g_titleH + ra * (g_cell + g_gap) - g_scroll;
-    r.bottom = g_titleH + rb * (g_cell + g_gap) + g_cell - g_scroll;
+    r.top    = RowTop(ra);
+    r.bottom = RowTop(rb) + g_cell;
     InvalidateRect(g_hwnd, &r, FALSE);
 }
 
@@ -3502,7 +3524,6 @@ static void PaintTitle(HDC dc)
 
 static void PaintGrid(HDC dc, const RECT *clip)
 {
-    const int step   = g_cell + g_gap;
     const int isz    = IconSize();
     const int n      = ViewCount();               // 一次定表：循环里直读 g_viewIdx
     const int limit  = n > g_slots ? n : g_slots;
@@ -3522,7 +3543,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     RECT hit;
     for (int row = 0; row * g_cols < limit && row * g_cols < g_slots; row++) {   // 不画越过 g_slots 的半行：那里没有命中区，看着能点实际是死区
-        int y = g_titleH + row * step - g_scroll;
+        int y = RowTop(row);
         if (y >= g_ch) break;                       // 整行在可视区下方
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
         int vi = row * g_cols;
@@ -5563,7 +5584,7 @@ static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
     } else if (p.x >= g_sideW && p.y >= g_titleH) {
         int maxS = ScrollMax();     // 格子区：内容超过一屏先滚格子，到头再切组
         if (maxS > 0 && (d > 0 ? g_scrollTo > 0 : g_scrollTo < maxS)) {
-            int step = 3 * (g_cell + g_gap);
+            int step = WHEEL_ROWS * RowPitch();
             ScrollTo(g_scrollTo + (d > 0 ? -step : step));
             return;
         }
@@ -5633,7 +5654,7 @@ static void OnKeyDown(WPARAM w)
     if (c < 0 || c >= n) c = 0;                     // 悬停失效时从第一格起
     // 键盘悬停末界：内容末格与当前滚动下的可视末格取大者。滚动范围不再为
     // 尾部空格延伸，键盘也不能停到既无内容又滚不到的空格上
-    int visLast = g_slots + (g_scroll / (g_cell + g_gap)) * g_cols - 1;
+    int visLast = g_slots + (g_scroll / RowPitch()) * g_cols - 1;
     if (visLast > n - 1) visLast = n - 1;
     int contentLast = (g_viewEnd ? g_viewEnd : n) - 1;
     int navMax = contentLast > visLast ? contentLast : visLast;
