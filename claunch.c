@@ -100,6 +100,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define DLG_CLASS       L"ClaunchDialogWnd"
 #define APPNAME         L"claunch"
 #define ININAME         L"claunch.ini"
+#define TMPNAME         L"claunch.tmp"    // 与 ININAME 等长：原子写只需换尾名
 
 #define WM_APP_WAKE     (WM_APP + 1)
 #define WM_APP_WHEEL    (WM_APP + 3)   // 低级钩子转发的滚轮（面板置顶且未聚焦时也可用）
@@ -503,6 +504,9 @@ static void ExitApp(void)
 // 原实现走 MulDiv——一次 kernel32 调用约 30 周期，而 PaintGrid 每格要问 5 次；
 // 换成整数算式后 /96 被编译器折成乘移，调用点直接进寄存器
 #define S_(v) (((v) * g_dpi + 48) / 96)
+
+// 容量取“目标数组自己的声明”，不手写数字：改一次字段尺寸，所有拷贝点跟着变
+#define ACNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 // 定长宽字符拷贝：截断且必带 NUL。替代 wcsncpy_s——后者每次调用都走 CRT 的
 // 参数校验分支，热路径（悬停文字、每格字段）上纯属白付
@@ -1408,14 +1412,14 @@ static HICON AssocIcon(const WCHAR *path, int want)
     if (!ext || wlen_(ext) < 2 || wlen_(ext) > 30) return NULL;
     WCHAR key[300];
     WCHAR uc[300];
-    if (wfmt(uc, 300,
+    if (wfmt(uc, ACNT(uc),
                  L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\%s\\UserChoice",
-                 ext) < 300) {
+                 ext) < ACNT(uc)) {
         WCHAR up[128];
         DWORD cb = sizeof up;
         if (RegGetValueW(HKEY_CURRENT_USER, uc, L"ProgID", RRF_RT_REG_SZ,
                          NULL, up, &cb) == ERROR_SUCCESS && up[0]) {
-            if (wfmt(key, 300, L"%s\\DefaultIcon", up) < 300) {
+            if (wfmt(key, ACNT(key), L"%s\\DefaultIcon", up) < ACNT(key)) {
                 HICON h = IconFromDefaultKey(key, path, want);
                 if (h) return h;
             }
@@ -1425,7 +1429,7 @@ static HICON AssocIcon(const WCHAR *path, int want)
     DWORD cb = sizeof progid;
     if (RegGetValueW(HKEY_CLASSES_ROOT, ext, NULL, RRF_RT_REG_SZ,
                      NULL, progid, &cb) == ERROR_SUCCESS && progid[0]) {
-        if (wfmt(key, 300, L"%s\\DefaultIcon", progid) < 300)
+        if (wfmt(key, ACNT(key), L"%s\\DefaultIcon", progid) < ACNT(key))
             return IconFromDefaultKey(key, path, want);
     }
     return NULL;
@@ -1494,25 +1498,26 @@ static void RefreshVirtualIcons(void)
 
 // ---------------------------------------------------------------- 相对路径
 // 自身 exe 的完整路径。API 在超长时不写结尾 0，这里统一封一下——调用方不必各自记得
-static void SelfPath(WCHAR out[MAX_PATH])
+static void SelfPath(WCHAR *out, int cch)
 {
-    GetModuleFileNameW(NULL, out, MAX_PATH);
-    out[MAX_PATH - 1] = 0;
+    GetModuleFileNameW(NULL, out, cch);
+    out[cch - 1] = 0;
 }
 
 // 相对 → 绝对（以 exe 目录为基准）。盘符/UNC/URL/“::”解析名一律原样返回——
 // 相对路径的定义就是“不含冒号且不以 \\ 开头”。返回值可能指向入参也可能指向
 // out：调用方按只读用，不长期持有
-static const WCHAR *AbsPath(const WCHAR *p, WCHAR out[MAX_PATH])
+// out/cch：容量由调用方按自己的数组给（wcpy/wcat 同风格），不在这里再写一遍 MAX_PATH
+static const WCHAR *AbsPath(const WCHAR *p, WCHAR *out, int cch)
 {
     if (!p[0] || !g_exeDir[0]) return p;
     if (p[0] == L'\\' && p[1] == L'\\') return p;            // UNC
     for (const WCHAR *q = p; *q; q++)
         if (*q == L':') return p;                            // 盘符/URL/::{CLSID}
     // 拼不下就原样返回：截断后的路径可能指向另一个真实存在的文件（静默跑错程序）
-    if (wlen_(g_exeDir) + wlen_(p) >= MAX_PATH) return p;
-    wcpy(out, MAX_PATH, g_exeDir);
-    wcat(out, MAX_PATH, p);
+    if (wlen_(g_exeDir) + wlen_(p) >= (SIZE_T)cch) return p;
+    wcpy(out, cch, g_exeDir);
+    wcat(out, cch, p);
     return out;
 }
 
@@ -1602,7 +1607,7 @@ static void EnsureIcon(int i)
     g_items[i].iconTried = TRUE;
     if (!g_items[i].path[0]) return;
     WCHAR abs[MAX_PATH];
-    HICON h = IconFor(AbsPath(g_items[i].path, abs), IconSize());
+    HICON h = IconFor(AbsPath(g_items[i].path, abs, ACNT(abs)), IconSize());
     if (h) { g_items[i].icon = h; g_items[i].ownIcon = TRUE; }
     else    g_items[i].icon = LoadIconW(NULL, IDI_APPLICATION);   // 共享图标，不销毁
 }
@@ -1612,11 +1617,11 @@ static void EnsureIcon(int i)
 static void ItemSetText(Item *it, const WCHAR *name, const WCHAR *path,
                         const WCHAR *args, const WCHAR *tip)
 {
-    wcpy(it->name, 48, name);
-    wcpy(it->path, MAX_PATH, path);
+    wcpy(it->name, ACNT(it->name), name);
+    wcpy(it->path, ACNT(it->path), path);
     MakeRelative(it->path);   // exe 目录下的目标存相对：新建/换目标/粘贴/ini 读入四处共用此收敛
-    wcpy(it->args, 192, args ? args : L"");
-    wcpy(it->tip, 96, tip ? tip : L"");
+    wcpy(it->args, ACNT(it->args), args ? args : L"");
+    wcpy(it->tip, ACNT(it->tip), tip ? tip : L"");
 }
 
 static int AddItemRaw(const WCHAR *name, const WCHAR *path, int group,
@@ -1651,7 +1656,7 @@ static void NameFromPath(const WCHAR *path, WCHAR *out, int cch)
 static int AddItemByPath(const WCHAR *path, int group)
 {
     WCHAR name[48];
-    NameFromPath(path, name, 48);
+    NameFromPath(path, name, ACNT(name));
     return AddItemRaw(name, path, group, NULL, NULL);
 }
 
@@ -1669,7 +1674,7 @@ static int AddNamedItem(const WCHAR *path, const WCHAR *name, int group)
 static void SetItemTarget(int ii, const WCHAR *path, int group)
 {
     WCHAR name[48];
-    NameFromPath(path, name, 48);
+    NameFromPath(path, name, ACNT(name));
     DropIcon(ii);
     ItemSetText(&g_items[ii], name, path, L"", L"");   // 旧参数/提示描述的是旧目标
     g_items[ii].group = group;
@@ -1886,7 +1891,7 @@ static BOOL PruneInvalidItems(void)
     BOOL removed = FALSE;
     for (int i = 0; i < g_nItems; ) {
         WCHAR abs[MAX_PATH];
-        const WCHAR *p = AbsPath(g_items[i].path, abs);   // 相对路径不解析会被误判失效删除
+        const WCHAR *p = AbsPath(g_items[i].path, abs, ACNT(abs));   // 相对路径不解析会被误判失效删除
         if (!p[0] || !PathCheckable(p)) { i++; continue; }
         // 只修剪本地固定盘：U 盘/光盘没插时盘符还在、文件“不存在”，条目却是真身，
         // 按失效删掉就是不可恢复的数据丢失（下次插上还得重配）
@@ -1909,7 +1914,7 @@ static BOOL PruneInvalidItems(void)
 static int AddGroup(const WCHAR *name)
 {
     if (g_nGroups >= MAX_GROUPS) return -1;
-    wcpy(g_groups[g_nGroups].name, 48, name);
+    wcpy(g_groups[g_nGroups].name, ACNT(g_groups[g_nGroups].name), name);
     return g_nGroups++;
 }
 
@@ -1959,10 +1964,10 @@ static void NewGroup(void)
 {
     if (g_nGroups >= MAX_GROUPS) return;       // 预检：别弹了框再静默失败
     WCHAR name[48];
-    wfmt(name, 48, L"新分组%d", g_nGroups + 1);
-    DlgField f[1] = { { L"名称(N):", name, 48, 0 } };
+    wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
+    DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
     if (!RunDialog(g_hwnd, L"新建分组", f, 1)) return;
-    if (!name[0]) wfmt(name, 48, L"新分组%d", g_nGroups + 1);
+    if (!name[0]) wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
     int ni = AddGroup(name);
     if (ni < 0) return;
     SelectGroup(ni);      // 切过去：滚动位/侧栏可见性/悬停/卡片全套收尾
@@ -1997,7 +2002,7 @@ static BOOL Launch(int idx, BOOL asAdmin)
     if (idx < 0 || idx >= g_nItems) return FALSE;
     const Item *it = &g_items[idx];
     WCHAR abs[MAX_PATH];
-    const WCHAR *path = AbsPath(it->path, abs);
+    const WCHAR *path = AbsPath(it->path, abs, ACNT(abs));
     if (!path[0]) return FALSE;                  // 空格：没有可启动的目标
     if (!asAdmin) {
         if (HasExt(path, L".lnk")) {
@@ -2010,7 +2015,7 @@ static BOOL Launch(int idx, BOOL asAdmin)
                 // 白白退到 shell 兜底路径
                 WCHAR wexp[MAX_PATH];
                 const WCHAR *work = lnk.work;
-                if (work[0] && ExpandEnvironmentStringsW(work, wexp, MAX_PATH) && wexp[0])
+                if (work[0] && ExpandEnvironmentStringsW(work, wexp, ACNT(wexp)) && wexp[0])
                     work = wexp;
                 if (CreateRun(lnk.target, it->args[0] ? it->args : lnk.args, work))
                     return TRUE;
@@ -2029,7 +2034,7 @@ static BOOL Launch(int idx, BOOL asAdmin)
 static void OpenLocation(const WCHAR *path)
 {
     WCHAR abs[MAX_PATH], args[MAX_PATH + 16];
-    path = AbsPath(path, abs);
+    path = AbsPath(path, abs, ACNT(abs));
     wfmt(args, MAX_PATH + 16, L"/select,\"%s\"", path);
     CreateRun(L"explorer.exe", args, L"");
 }
@@ -2037,13 +2042,13 @@ static void OpenLocation(const WCHAR *path)
 // ---------------------------------------------------------------- 配置 I/O
 static void IniPath(void)
 {
-    SelfPath(g_ini);
+    SelfPath(g_ini, ACNT(g_ini));
     WCHAR *p = wrchr_(g_ini, L'\\');
     if (p) {
         p[1] = 0;
-        wcpy(g_exeDir, MAX_PATH, g_ini);   // 此刻 g_ini 恰为“目录\”：直接存作解析基准
+        wcpy(g_exeDir, ACNT(g_exeDir), g_ini);   // 此刻 g_ini 恰为“目录\”：直接存作解析基准
     }
-    wcat(g_ini, MAX_PATH, ININAME);
+    wcat(g_ini, ACNT(g_ini), ININAME);
 }
 
 typedef struct { HANDLE f; BYTE buf[4096]; int len, pos; BOOL first; } RdCtx;
@@ -2251,7 +2256,7 @@ static void LoadConfig(void)
             }
             else if (!wcmp_(key, L"Group"))   g_curGroup = wToI(val);
             else if (!wcmp_(key, L"Cell"))    g_cellBase = ClampCellBase(wToI(val));
-            else if (!wcmp_(key, L"Rect"))    wcpy(rect, 64, val);
+            else if (!wcmp_(key, L"Rect"))    wcpy(rect, ACNT(rect), val);
         } else if (!wcmp_(section, L"Theme")) {
             if (!wcmp_(key, L"Preset")) {
                 g_theme = !wcmp_(val, L"light")  ? THEME_LIGHT :
@@ -2316,11 +2321,14 @@ static void SaveConfig(void)
     // 原子写：先写等长换名的 claunch.tmp，成功后 MoveFileEx 原子替换 claunch.ini——
     // 写入中途崩溃/断电不会把配置撕成半截（直接覆盖写会）。
     // 换名取等长替换（claunch.ini→claunch.tmp 同 11 字符），无路径拼接溢出风险
+    const int iniLen = ACNT(ININAME) - 1;             // "claunch.ini" 的字符数
+    const int tmpLen = ACNT(TMPNAME) - 1;
     WCHAR tmp[MAX_PATH];
-    wcpy(tmp, MAX_PATH, g_ini);
+    wcpy(tmp, ACNT(tmp), g_ini);
     SIZE_T len = wlen_(tmp);
-    if (len < 11 || wcmp_(tmp + len - 11, L"claunch.ini")) return;   // ini 名不符预期：防呆不写
-    wcpy(tmp + len - 11, 12, L"claunch.tmp");
+    if (iniLen != tmpLen) return;                    // 等长是换名不挪窝的前提
+    if (len < iniLen || wcmp_(tmp + len - iniLen, ININAME)) return;   // ini 名不符预期：防呆不写
+    wcpy(tmp + len - iniLen, (int)(ACNT(tmp) - (len - iniLen)), TMPNAME);
     HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) { g_cfgDirty = TRUE; return; }   // 建不了临时件：保留 dirty 下次重试
@@ -2355,7 +2363,7 @@ static void SaveConfig(void)
     FmtLine(L"[Groups]\r\n");
     for (int i = 0; i < g_nGroups; i++) {
         WCHAR nm[96];
-        FmtLine(L"G%d=%s\r\n", i, SafeField(nm, 96, g_groups[i].name));
+        FmtLine(L"G%d=%s\r\n", i, SafeField(nm, ACNT(nm), g_groups[i].name));
     }
     FmtLine(L"[Items]\r\n");
     // 条目行五字段：名|路径|组|参数|提示。四个字段必须各有各的缓冲——参数求值
@@ -2363,10 +2371,10 @@ static void SaveConfig(void)
     for (int i = 0; i < g_nItems; i++) {
         WCHAR nm[96], pa[MAX_PATH + 8], ag[MAX_PATH + 8], tp[128];
         FmtLine(L"I%d=%s|%s|%d|%s|%s\r\n", i,
-                SafeField(nm, 96, g_items[i].name),
-                SafeField(pa, MAX_PATH + 8, g_items[i].path), g_items[i].group,
-                SafeField(ag, MAX_PATH + 8, g_items[i].args),
-                SafeField(tp, 128, g_items[i].tip));
+                SafeField(nm, ACNT(nm), g_items[i].name),
+                SafeField(pa, ACNT(pa), g_items[i].path), g_items[i].group,
+                SafeField(ag, ACNT(ag), g_items[i].args),
+                SafeField(tp, ACNT(tp), g_items[i].tip));
     }
     OutFlush();
     BOOL bad = g_outErr || !FlushFileBuffers(f);       // 写到设备：替换前的最后保障
@@ -2418,10 +2426,10 @@ static void ApplyCellBase(int v)
 // 没有悬停格就追加到当前组
 static void ItemToClip(const Item *it, ClipItem *ci)
 {
-    wcpy(ci->name, 48, it->name);
-    wcpy(ci->path, MAX_PATH, it->path);
-    wcpy(ci->args, 192, it->args);
-    wcpy(ci->tip, 96, it->tip);
+    wcpy(ci->name, ACNT(ci->name), it->name);
+    wcpy(ci->path, ACNT(ci->path), it->path);
+    wcpy(ci->args, ACNT(ci->args), it->args);
+    wcpy(ci->tip, ACNT(ci->tip), it->tip);
 }
 
 static BOOL ClipSet(const ClipItem *ci)
@@ -2478,7 +2486,7 @@ static BOOL ClipGet(ClipItem *ci)
             WCHAR *s = (WCHAR *)GlobalLock(h);
             if (s && s[0]) {
                 ZeroMemory(ci, sizeof *ci);
-                wcpy(ci->path, MAX_PATH, s);
+                wcpy(ci->path, ACNT(ci->path), s);
                 // 从终端/编辑器复制的路径常带换行与缩进：留着会让 CreateProcess
                 // 找不到目标，写进 ini 还会把条目拆成两行（| 尾段成孤儿行）
                 WCHAR *b = ci->path, *e = b + wlen_(ci->path);
@@ -2495,7 +2503,7 @@ static BOOL ClipGet(ClipItem *ci)
                     while ((*q++ = *s2++) != 0);
                 }
                 if (ci->path[0]) {
-                    NameFromPath(ci->path, ci->name, 48);
+                    NameFromPath(ci->path, ci->name, ACNT(ci->name));
                     ok = TRUE;
                 }
             }
@@ -2508,8 +2516,8 @@ static BOOL ClipGet(ClipItem *ci)
             WCHAR p[MAX_PATH];
             if (DragQueryFileW((HDROP)h, 0, p, MAX_PATH) > 0) {   // 取第一个文件
                 ZeroMemory(ci, sizeof *ci);
-                wcpy(ci->path, MAX_PATH, p);
-                NameFromPath(ci->path, ci->name, 48);
+                wcpy(ci->path, ACNT(ci->path), p);
+                NameFromPath(ci->path, ci->name, ACNT(ci->name));
                 ok = TRUE;
             }
         }
@@ -2605,8 +2613,8 @@ static void HotkeyRetry(void)
     if (!ApplyHotkey(g_hwnd)) return;     // 还被占着：静默，不刷气球
     WCHAR t[40], msg[128];
     g_hotOk = TRUE;
-    HotkeyName(t, 40);
-    wfmt(msg, 128, L"唤醒快捷键 %s 已恢复", t);
+    HotkeyName(t, ACNT(t));
+    wfmt(msg, ACNT(msg), L"唤醒快捷键 %s 已恢复", t);
     TrayBalloon(msg);
 }
 
@@ -2947,7 +2955,7 @@ static void ApplyTheme(void)
 static BOOL SetHover(const WCHAR *s, BOOL active)
 {
     BOOL chg = active != g_hoverActive || wcmp_(s, g_hoverText) != 0;
-    wcpy(g_hoverText, 80, s);
+    wcpy(g_hoverText, ACNT(g_hoverText), s);
     g_hoverActive = active;
     return chg;
 }
@@ -2963,7 +2971,7 @@ static BOOL UpdateHoverText(void)
             if (g_filter[0]) {
                 // 搜索中卡片：名字 + 所属分组——跨组搜索时用户需要知道条目住哪组
                 WCHAR txt[96];
-                wfmt(txt, 96, L"%s · %s", it->name, g_groups[it->group].name);
+                wfmt(txt, ACNT(txt), L"%s · %s", it->name, g_groups[it->group].name);
                 return SetHover(txt, TRUE);
             }
             return SetHover(it->tip[0] ? it->tip : it->name, TRUE);
@@ -3041,7 +3049,7 @@ static void UpdateCard(void)
     if (x + w > maxX) x = maxX - w;
     if (y < minY) y = minY;
     if (y + h > maxY) y = maxY - h;
-    wcpy(g_cardText, 80, txt);
+    wcpy(g_cardText, ACNT(g_cardText), txt);
     g_cardRect.left = x; g_cardRect.top = y;
     g_cardRect.right = x + w; g_cardRect.bottom = y + h;
     g_cardOn = TRUE;
@@ -3189,7 +3197,7 @@ static void InvalidateSidebar(void)
 // 标题栏闪现一条消息 FLASH_MS（时间戳驱动，不占新定时器；过期重绘由 TIMER_HIDE 顺带做）
 static void FlashMsg(const WCHAR *text)
 {
-    wcpy(g_flashText, 80, text);
+    wcpy(g_flashText, ACNT(g_flashText), text);
     g_flashColor = C_TEXT;       // 通用反馈中性色；FlashLaunch 随后按结果覆写
     g_flashAt = GetTickCount64();
     InvalidateTitle();
@@ -3443,7 +3451,7 @@ static void PaintTitle(HDC dc)
     } else if (g_filter[0]) {
         // 搜索中：标题栏让位给过滤词（左对齐 + 命中数），悬停详情看小卡片
         WCHAR txt[64];
-        wfmt(txt, 64, L"搜索: %s (%d·全部分组)", g_filter, ViewCount());
+        wfmt(txt, ACNT(txt), L"搜索: %s (%d·全部分组)", g_filter, ViewCount());
         SetTextColor(dc, C_TEXT);
         DrawTextW(dc, txt, -1, &ttl,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -3632,7 +3640,7 @@ static void PickColor(HWND owner, HWND edit)
     cc.Flags = CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR;
     PFN_ChooseColorW fn = GetChooseColorProc();
     if (!fn || !fn(&cc)) return;
-    wfmt(txt, 32, L"%06llX", (unsigned long long)RgbToHex(cc.rgbResult));
+    wfmt(txt, ACNT(txt), L"%06llX", (unsigned long long)RgbToHex(cc.rgbResult));
     SetWindowTextW(edit, txt);
 }
 
@@ -3879,8 +3887,8 @@ static void CreateSettingsPage(HWND h)
 
     // 行4：唤醒快捷键（键名 + 右侧“点击修改”）
     SettingsCtl(h, L"STATIC", L"唤醒键:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
-    HotkeyName(t, 40);
-    wfmt(key, 64, L"%s|点击修改", t);
+    HotkeyName(t, ACNT(t));
+    wfmt(key, ACNT(key), L"%s|点击修改", t);
     SettingsBtn(h, key, cx, y, S_(220), chipH, IDS_HOTKEY);
     y += rowH; ly += rowH;
 
@@ -3892,7 +3900,7 @@ static void CreateSettingsPage(HWND h)
     // 行6：不透明度（Ctrl+滚轮不管这个，取色框里还要手输 30..100）
     SettingsCtl(h, L"STATIC", L"不透明度:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
     SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_OPACITY_DEC);
-    wfmt(t, 40, L"%d", g_opacity);
+    wfmt(t, ACNT(t), L"%d", g_opacity);
     SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_OPACITY_VAL);
     SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_OPACITY_INC);
     y += rowH; ly += rowH;
@@ -3900,7 +3908,7 @@ static void CreateSettingsPage(HWND h)
     // 行7：格子大小（与 Ctrl+滚轮同一函数，只是这里才可发现）
     SettingsCtl(h, L"STATIC", L"格子大小:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
     SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_CELL_DEC);
-    wfmt(t, 40, L"%d", g_cellBase);
+    wfmt(t, ACNT(t), L"%d", g_cellBase);
     SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_CELL_VAL);
     SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_CELL_INC);
 
@@ -3921,7 +3929,7 @@ static void InvalidateDlgChildren(HWND h)
 static void StepValue(HWND h, int id, int v)
 {
     WCHAR t[8];
-    wfmt(t, 8, L"%d", v);
+    wfmt(t, ACNT(t), L"%d", v);
     SetWindowTextW(GetDlgItem(h, id), t);
 }
 
@@ -3993,8 +4001,8 @@ static void HandleSettingsCommand(HWND h, int id, int code)
             g_hotOk = TRUE;
             SaveConfig();
             WCHAR t[40], buf[64];
-            HotkeyName(t, 40);
-            wfmt(buf, 64, L"%s|点击修改", t);
+            HotkeyName(t, ACNT(t));
+            wfmt(buf, ACNT(buf), L"%s|点击修改", t);
             SetWindowTextW(GetDlgItem(h, IDS_HOTKEY), buf);
             InvalidateRect(GetDlgItem(h, IDS_HOTKEY), NULL, FALSE);
         } else {
@@ -4080,7 +4088,7 @@ static void DlgResetColors(DlgCtx *c)
     int k = 0;
     for (int i = 0, n = (int)_countof(kPalKeys); i < n && k < c->n; i++) {
         if (!kPalKeys[i].label) continue;
-        wfmt(t, 16, L"%06llX",
+        wfmt(t, ACNT(t), L"%06llX",
              (unsigned long long)RgbToHex(*(const COLORREF *)((const BYTE *)p + kPalKeys[i].off)));
         SetWindowTextW(c->ed[k++], t);
     }
@@ -4258,7 +4266,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     ZeroMemory(&g_dlg, sizeof g_dlg);
     for (int i = 0; i < n && i < 10; i++) g_dlg.f[i] = f[i];
     g_dlg.n = n;
-    wcpy(g_dlg.title, 64, title);
+    wcpy(g_dlg.title, ACNT(g_dlg.title), title);
     g_dlg.dlgW   = S_(540);
     g_dlg.titleH = S_(34);
     g_dlg.rowH   = S_(32);
@@ -4289,7 +4297,7 @@ static void ShowSettingsDialog(void)
 
     DlgCtx *c = &g_set;
     ZeroMemory(c, sizeof *c);
-    wcpy(c->title, 64, L"设置");
+    wcpy(c->title, ACNT(c->title), L"设置");
     c->dlgW    = S_(540);
     c->titleH  = S_(34);
     c->rowH    = S_(40);
@@ -4344,14 +4352,14 @@ static void ShowAppearanceDialog(HWND owner)
     for (int i = 0, m = (int)_countof(kPalKeys); i < m; i++) {
         if (!kPalKeys[i].label) continue;
         off[n] = kPalKeys[i].off;
-        wfmt(buf[n], 8, L"%06llX",
+        wfmt(buf[n], ACNT(buf[n]), L"%06llX",
              (unsigned long long)RgbToHex(*(COLORREF *)((BYTE *)&g_pal + off[n])));
         f[n] = (DlgField){ kPalKeys[i].label, buf[n], 8, 2 };
         n++;
     }
     int iOpacity = n;
-    wfmt(buf[n], 8, L"%d", g_opacity);
-    f[n] = (DlgField){ L"不透明度:", buf[n], 8, 0 };   // 数字不是颜色：保留键盘输入
+    wfmt(buf[n], ACNT(buf[n]), L"%d", g_opacity);
+    f[n] = (DlgField){ L"不透明度:", buf[n], ACNT(buf[n]), 0 };   // 数字不是颜色：保留键盘输入
     n++;
     if (!RunDialog(owner, L"外观设置（颜色按 RRGGBB，可带 #）", f, n)) return;
 
@@ -4424,7 +4432,7 @@ static BOOL SetAutostart(BOOL on)
     LONG r;
     if (on) {
         WCHAR path[MAX_PATH], cmd[MAX_PATH + 4];
-        SelfPath(path);
+        SelfPath(path, ACNT(path));
         wfmt(cmd, MAX_PATH + 4, L"\"%s\"", path);   // 路径可能含空格：加引号
         r = RegSetValueExW(k, APPNAME, 0, REG_SZ, (const BYTE *)cmd,
                            (DWORD)(wlen_(cmd) + 1) * sizeof(WCHAR));
@@ -4458,7 +4466,7 @@ static void InitAutostart(void)
     WCHAR *q = runPath;                       // 写入时加了引号，比对前剥掉
     if (*q == L'"') { q++; WCHAR *e = wchr_(q, L'"'); if (e) *e = 0; }
     WCHAR self[MAX_PATH];
-    SelfPath(self);
+    SelfPath(self, ACNT(self));
     if (wcmp_(q, self) != 0) SetAutostart(TRUE);
 }
 
@@ -4490,7 +4498,7 @@ static void UpdateTrayTip(void)
     WCHAR tip[64];
     BuildTrayTip(tip, 64);
     if (!wcmp_(tip, g_nid.szTip)) return;
-    wcpy(g_nid.szTip, 64, tip);
+    wcpy(g_nid.szTip, ACNT(g_nid.szTip), tip);
     // NIF_SHOWTIP 不能省：NOTIFYICON_VERSION_4 行为下不带它，shell 存下
     // szTip 却不弹悬停提示——鼠标浮动到托盘图标上什么都没有
     g_nid.uFlags = NIF_TIP | NIF_SHOWTIP;
@@ -4536,7 +4544,7 @@ static void TrayBalloon(const WCHAR *text)
     NOTIFYICONDATAW nid = g_nid;               // 结构拷贝：cbSize/hWnd/uID 等照旧
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO;               // 信息级：不发声不闪烁
-    wcpy(nid.szInfo, 256, text);
+    wcpy(nid.szInfo, ACNT(nid.szInfo), text);
     nid.uTimeout = 8000;
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
@@ -4634,18 +4642,18 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         SetTextColor(dc, C_DIM);
         RECT tr0 = { S_(20), S_(14), rc.right - S_(20), S_(38) };
         WCHAR cur[80];
-        HotkeyName(cur, 80);
+        HotkeyName(cur, ACNT(cur));
         WCHAR line0[96];
-        wfmt(line0, 96, L"当前唤醒快捷键：%s", cur);
+        wfmt(line0, ACNT(line0), L"当前唤醒快捷键：%s", cur);
         DrawTextW(dc, line0, -1, &tr0,
                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         // 预览行：实时修饰键 + 省略号（主键未按）——按着修饰键就能看到
         // 将要录用的组合，不用盲按
         UINT mods = LiveMods();
         WCHAR prev[48], pv[24];
-        ModsName(pv, 24, mods);
-        if (pv[0]) wfmt(prev, 48, L"%s…", pv);
-        else       wcpy(prev, 48, L"（等待按键）");
+        ModsName(pv, ACNT(pv), mods);
+        if (pv[0]) wfmt(prev, ACNT(prev), L"%s…", pv);
+        else       wcpy(prev, ACNT(prev), L"（等待按键）");
         SetTextColor(dc, C_TEXT);
         RECT tr1 = { S_(20), S_(44), rc.right - S_(20), S_(76) };
         DrawTextW(dc, prev, -1, &tr1,
@@ -4742,17 +4750,17 @@ static void ShowCellMenu(int vi)
     case IDM_UNDO:     UndoCmd(); break;
     case IDM_PROPS: if (it) {
         WCHAR oldPath[MAX_PATH];
-        wcpy(oldPath, MAX_PATH, it->path);
+        wcpy(oldPath, ACNT(oldPath), it->path);
         DlgField f[4] = {
-            { L"名称(N):",     it->name, 48,       0 },
-            { L"文件名(F):",   it->path, MAX_PATH, 1 },
-            { L"参数(P):",     it->args, 192,      0 },
-            { L"工具提示(T):", it->tip,  96,       0 },
+            { L"名称(N):",     it->name, ACNT(it->name),    0 },
+            { L"文件名(F):",   it->path, ACNT(it->path), 1 },
+            { L"参数(P):",     it->args, ACNT(it->args),    0 },
+            { L"工具提示(T):", it->tip,  ACNT(it->tip),  0 },
         };
         if (RunDialog(g_hwnd, L"格子属性", f, 4)) {
             MakeRelative(it->path);         // 同目录目标收敛成相对存储（与 ItemSetText 同一规则）
             if (!it->name[0])               // 名字被清空：回落按路径取名
-                NameFromPath(it->path, it->name, 48);
+                NameFromPath(it->path, it->name, ACNT(it->name));
             if (wcmp_(oldPath, it->path))   // 目标变了：丢掉旧图标，绘制时按新目标重载
                 DropIcon(ii);
             ViewDirty();                    // 名字/提示/路径都可能改了：过滤视图必须重建（与粘贴路径同一协议）
@@ -4775,9 +4783,9 @@ static void ShowGroupMenu(int gi)
     AppendMenuW(m, MF_STRING, IDM_GRP_NEW, L"新建分组");
     int cmd = PopupAt(m);
     if (cmd == IDM_GRP_RENAME && gi >= 0 && gi < g_nGroups) {
-        DlgField f[1] = { { L"名称(N):", g_groups[gi].name, 48, 0 } };
+        DlgField f[1] = { { L"名称(N):", g_groups[gi].name, ACNT(g_groups[gi].name), 0 } };
         if (RunDialog(g_hwnd, L"重命名分组", f, 1)) {
-            if (!g_groups[gi].name[0]) wcpy(g_groups[gi].name, 48, L"未命名");
+            if (!g_groups[gi].name[0]) wcpy(g_groups[gi].name, ACNT(g_groups[gi].name), L"未命名");
             SyncAndSave();
         }
     } else if (cmd == IDM_GRP_DEL) {
@@ -5093,16 +5101,16 @@ static void OnCreate(HWND h)
     // 被占用的提示静默丢掉，用户只看到“热键没反应”）
     if (!ApplyHotkey(h)) {
         WCHAR t[40], msg[128];
-        HotkeyName(t, 40);
-        wfmt(msg, 128, L"唤醒快捷键 %s 被其他程序占用：请从托盘菜单更换，或改用托盘/桌面双击唤醒", t);
+        HotkeyName(t, ACNT(t));
+        wfmt(msg, ACNT(msg), L"唤醒快捷键 %s 被其他程序占用：请从托盘菜单更换，或改用托盘/桌面双击唤醒", t);
         TrayBalloon(msg);
     } else {
         g_hotOk = TRUE;
     }
     if (g_firstRun) {
         WCHAR t[40], msg[160];
-        HotkeyName(t, 40);
-        wfmt(msg, 160, L"claunch 已驻留托盘：单击图标显示面板，%s 随时唤醒，双击桌面空白也可以", t);
+        HotkeyName(t, ACNT(t));
+        wfmt(msg, ACNT(msg), L"claunch 已驻留托盘：单击图标显示面板，%s 随时唤醒，双击桌面空白也可以", t);
         TrayBalloon(msg);
     }
 }
@@ -5692,7 +5700,7 @@ static void DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
     int ii = ItemAtView(s);
     if (ii >= 0) {
         SetItemTarget(ii, path, c->g);
-        if (name && name[0]) wcpy(g_items[ii].name, 48, name);
+        if (name && name[0]) wcpy(g_items[ii].name, ACNT(g_items[ii].name), name);
     } else {
         AddNamedItem(path, name, c->g);    // 条目数爆满兜底
         c->lo = c->hi = -1;                // 落到了列表末尾而非该格：区间作废，收尾整窗重绘
@@ -5833,7 +5841,7 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
                 if (SUCCEEDED(SHGetNameFromIDList(full, SIGDN_DESKTOPABSOLUTEPARSING, &parse))) {
                     WCHAR name[48] = L"";
                     if (SUCCEEDED(SHGetNameFromIDList(full, SIGDN_NORMALDISPLAY, &disp))) {
-                        wcpy(name, 48, disp);
+                        wcpy(name, ACNT(name), disp);
                         CoTaskMemFree(disp);
                     }
                     DropApply(&c, (int)k - 1, parse, name);   // 空名回落 NameFromPath
@@ -6349,10 +6357,10 @@ static int HexA(char *d, unsigned long long v, int width)
 static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
 {
     WCHAR path[MAX_PATH];
-    SelfPath(path);
+    SelfPath(path, ACNT(path));
     WCHAR *slash = wrchr_(path, L'\\');
     if (slash) slash[1] = 0;
-    wcat(path, MAX_PATH, L"claunch_crash.txt");
+    wcat(path, ACNT(path), L"claunch_crash.txt");
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f != INVALID_HANDLE_VALUE) {

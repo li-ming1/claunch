@@ -84,6 +84,18 @@ if ($selfCalls -ne 1) {
     $fail += "GetModuleFileNameW 应只出现在 SelfPath 里（实 $selfCalls 处）"
 }
 
+# 3c 容量参数必须用 ACNT(...) 取自目标数组自己的声明，不手写数字也不写 MAX_PATH：
+#    wcpy(dst, 48, ...) 里的 48 是结构体声明的第二份副本，改尺寸就错位
+#    （读短=静默截断，读长=越界写）。DlgField 初始化的容量列同理。
+#    参数里现算的派生表达式（如 ACNT(tmp) - (len - iniLen)）不受此限
+$capSites = @()
+$capSites += [regex]::Matches($src, '(?m)\b(wcpy|wcat|wfmt|SafeField|HotkeyName|ModsName|SelfPath)\([^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*[,)]')
+$capSites += [regex]::Matches($src, '(?m)\b(NameFromPath|ExpandEnvironmentStringsW)\([^,\r\n]+,\s*[^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*[,)]')
+$capSites += [regex]::Matches($src, '(?m)\{\s*L"[^"]*",\s*[^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*,')
+# 同一份容量的第三个副本：截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`
+$capSites += [regex]::Matches($src, '(?m)\b(wfmt|wcpy|wcat)\([^;\r\n]*\)\s*[<>]=?\s*(?:\d+|MAX_PATH)\b')
+foreach ($m in $capSites) { $fail += "裸字面量当容量: $($m.Value.Trim())" }
+
 # 4 单一大编译单元：拆文件会掉 /GL /LTCG 的跨函数优化，也动摇「单文件」卖点
 $tu = @(Get-ChildItem *.c, *.asm | ForEach-Object Name | Sort-Object)
 if (($tu -join ',') -ne 'claunch.asm,claunch.c') {
