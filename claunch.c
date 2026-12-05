@@ -531,6 +531,12 @@ static void ExitApp(void)
 // 窗口外沿圆角：描边与 SetWindowRgn 的裁剪区必须同值——一边 14 一边 10 时，
 // 四角那圈 1px 描边会被裁掉，看起来像没画边框
 #define WIN_RADIUS   S_(14)
+// 模态对话框的外沿与纵向节奏：窗口高度（RunDialog）与行/按钮位置（OnDlgCreate）
+// 分在两个段里，这几个数值必须双边一致
+#define DLG_PAD_TOP  S_(10)   // 标题栏下到首行的间距
+#define DLG_GAP_BTN  S_(12)   // 末行到按钮行的间距
+#define DLG_BTN_H    S_(27)   // 底部按钮高
+#define DLG_PAD      S_(14)   // 右、下边距（内容与按钮的外沿）
 
 // 定长宽字符拷贝：截断且必带 NUL。替代 wcsncpy_s——后者每次调用都走 CRT 的
 // 参数校验分支，热路径（悬停文字、每格字段）上纯属白付
@@ -3911,6 +3917,13 @@ static void StepLimits(HWND h)
     EnableWindow(GetDlgItem(h, IDS_CELL_INC),    g_cellBase < CELL_BASE_MAX);
 }
 
+// 一行的右对齐标签：左缘、右内缩、文字高三处几何只写在这一个函数里；
+// 设置页 8 行与模态框逐行共用（两边的 ly 由各自的节奏算）
+static HWND RowLabel(HWND h, const WCHAR *text, int ly, int labW, int id)
+{
+    return SettingsCtl(h, L"STATIC", text, SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), id);
+}
+
 static void CreateSettingsPage(HWND h)
 {
     DlgCtx *c = DlgCtxOf(h);
@@ -3924,43 +3937,43 @@ static void CreateSettingsPage(HWND h)
     WCHAR key[64], t[40];
 
     // 行1：外观 = 两枚选择胶囊 + 取色入口
-    SettingsCtl(h, L"STATIC", L"外观:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"外观:", ly, labW, 0);
     SettingsBtn(h, L"深色", cx, y, S_(72), chipH, IDS_THEME_DARK);
     SettingsBtn(h, L"浅色", cx + S_(80), y, S_(72), chipH, IDS_THEME_LIGHT);
     SettingsBtn(h, L"颜色与透明度...", cx + S_(168), y, S_(176), chipH, IDS_THEME_CUSTOM);
     y += rowH; ly += rowH;
 
     // 行2：置顶（开关 + 文案在同一自绘控件里）
-    SettingsCtl(h, L"STATIC", L"窗口:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"窗口:", ly, labW, 0);
     SettingsBtn(h, L"置顶窗口", cx, y, S_(200), chipH, IDS_PIN);
     y += rowH; ly += rowH;
 
     // 行3：格子线条（关掉后整个网格隐去，只留图标与文字）
-    SettingsCtl(h, L"STATIC", L"格子:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"格子:", ly, labW, 0);
     SettingsBtn(h, L"显示格子线条|关闭后只留图标", cx, y, S_(300), chipH, IDS_GRIDLINES);
     y += rowH; ly += rowH;
 
     // 行3：贴边唤出（五选一胶囊：四条边都能贴）
-    SettingsCtl(h, L"STATIC", L"贴边唤出:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"贴边唤出:", ly, labW, 0);
     static const WCHAR *docks[5] = { L"不贴边", L"贴上沿", L"贴左沿", L"贴右沿", L"贴下沿" };
     for (int i = 0; i < 5; i++)
         SettingsBtn(h, docks[i], cx + i * S_(72), y, S_(66), chipH, IDS_DOCK_OFF + i);   // 五枚要收窄：66+72=138 步进，整行仍在页内
     y += rowH; ly += rowH;
 
     // 行4：唤醒快捷键（键名 + 右侧“点击修改”）
-    SettingsCtl(h, L"STATIC", L"唤醒键:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"唤醒键:", ly, labW, 0);
     HotkeyName(t, ACNT(t));
     wfmt(key, ACNT(key), L"%s|点击修改", t);
     SettingsBtn(h, key, cx, y, S_(220), chipH, IDS_HOTKEY);
     y += rowH; ly += rowH;
 
     // 行5：开机自启动
-    SettingsCtl(h, L"STATIC", L"启动:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"启动:", ly, labW, 0);
     SettingsBtn(h, L"开机自启动|下次开机生效", cx, y, S_(300), chipH, IDS_AUTOSTART);
     y += rowH; ly += rowH;
 
     // 行6：不透明度（Ctrl+滚轮不管这个，取色框里还要手输 30..100）
-    SettingsCtl(h, L"STATIC", L"不透明度:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"不透明度:", ly, labW, 0);
     SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_OPACITY_DEC);
     wfmt(t, ACNT(t), L"%d", g_opacity);
     SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_OPACITY_VAL);
@@ -3968,7 +3981,7 @@ static void CreateSettingsPage(HWND h)
     y += rowH; ly += rowH;
 
     // 行7：格子大小（与 Ctrl+滚轮同一函数，只是这里才可发现）
-    SettingsCtl(h, L"STATIC", L"格子大小:", SS_RIGHT, S_(12), ly, labW - S_(8), S_(18), 0);
+    RowLabel(h, L"格子大小:", ly, labW, 0);
     SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_CELL_DEC);
     wfmt(t, ACNT(t), L"%d", g_cellBase);
     SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_CELL_VAL);
@@ -4086,50 +4099,46 @@ static void OnDlgCreate(HWND h)
 {
     DlgCtx *c = DlgCtxOf(h);
     if (c->settings) { CreateSettingsPage(h); return; }
-    int y = c->titleH + S_(10);
+    int y = c->titleH + DLG_PAD_TOP;
     for (int i = 0; i < c->n; i++) {
-        HWND st = CreateWindowExW(0, L"STATIC", c->f[i].label,
-                                  WS_CHILD | WS_VISIBLE | SS_RIGHT,
-                                  S_(12), y + S_(4), c->labW - S_(8), S_(18),
-                                  h, (HMENU)(INT_PTR)(2000 + i), g_inst, NULL);
+        RowLabel(h, c->f[i].label, y + S_(4), c->labW, 2000 + i);
         int ex = S_(16) + c->labW;
-        int ew = c->dlgW - ex - S_(14) - (c->f[i].mode ? c->browseW + S_(6) : 0);
+        int ew = c->dlgW - ex - DLG_PAD - (c->f[i].mode ? c->browseW + S_(6) : 0);
         HWND ed = CreateWindowExW(0, L"EDIT", c->f[i].buf,
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | ES_AUTOHSCROLL,
                                   ex, y, ew, S_(23), h,
                                   (HMENU)(INT_PTR)(ID_EDIT_BASE + i), g_inst, NULL);
-        if (st) SendMessageW(st, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageW(ed, WM_SETFONT, (WPARAM)g_font, TRUE);
         c->ed[i] = ed;
         if (c->f[i].mode) {
             HWND b = CreateWindowExW(0, L"BUTTON",
                                      c->f[i].mode == 2 ? L"选色..." : L"浏览(&B)...",
                                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                     c->dlgW - S_(14) - c->browseW, y, c->browseW, S_(23),
+                                     c->dlgW - DLG_PAD - c->browseW, y, c->browseW, S_(23),
                                      h, (HMENU)(INT_PTR)(DLG_BROWSE + i), g_inst, NULL);
             SendMessageW(b, WM_SETFONT, (WPARAM)g_font, TRUE);
         }
         y += c->rowH;
     }
-    int bw = S_(84), bh = S_(27);
-    int by = c->titleH + S_(10) + c->n * c->rowH + S_(12);
+    int bw = S_(84), bh = DLG_BTN_H;
+    int by = c->titleH + DLG_PAD_TOP + c->n * c->rowH + DLG_GAP_BTN;
     // 恢复默认：只有带颜色字段的框（外观设置）才建，属性/重命名框不该有
     BOOL hasColor = FALSE;
     for (int i = 0; i < c->n; i++) if (c->f[i].mode == 2) hasColor = TRUE;
     if (hasColor) {
         HWND rst = CreateWindowExW(0, L"BUTTON", L"恢复默认",
                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                   S_(14), by, S_(96), bh, h,
+                                   DLG_PAD, by, S_(96), bh, h,
                                    (HMENU)(INT_PTR)DLG_RESET, g_inst, NULL);
         SendMessageW(rst, WM_SETFONT, (WPARAM)g_font, TRUE);
     }
     HWND ok = CreateWindowExW(0, L"BUTTON", L"确定",
                               WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                              c->dlgW - S_(14) - bw * 2 - S_(8), by, bw, bh,
+                              c->dlgW - DLG_PAD - bw * 2 - S_(8), by, bw, bh,
                               h, (HMENU)(INT_PTR)DLG_OK, g_inst, NULL);
     HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消",
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                  c->dlgW - S_(14) - bw, by, bw, bh,
+                                  c->dlgW - DLG_PAD - bw, by, bw, bh,
                                   h, (HMENU)(INT_PTR)DLG_CANCEL, g_inst, NULL);
     SendMessageW(ok, WM_SETFONT, (WPARAM)g_font, TRUE);
     SendMessageW(cancel, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -4335,7 +4344,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     g_dlg.labW   = S_(100);
     g_dlg.browseW = S_(86);
 
-    int dlgH = g_dlg.titleH + S_(10) + n * g_dlg.rowH + S_(12) + S_(27) + S_(14);
+    int dlgH = g_dlg.titleH + DLG_PAD_TOP + n * g_dlg.rowH + DLG_GAP_BTN + DLG_BTN_H + DLG_PAD;
     // 对话框窗口类已在 wWinMain 注册一次，这里不再重复注册
     g_dlg.hwnd = RunModal(owner, DLG_CLASS, title, g_dlg.dlgW, dlgH, TRUE);
     if (!g_dlg.hwnd) return FALSE;
