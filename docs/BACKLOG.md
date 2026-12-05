@@ -1,0 +1,204 @@
+# 治理任务池与进度
+
+工作方式：每轮一个闭环 = 扫描 → 定方案 → 行为基线 → 迁移全部调用方 → 删旧实现
+→ 复审 → 验证（build + `docs/invariants.ps1` + `tmp/` 探针）→ 加防回归约束 →
+记进度。**禁止只建新抽象不迁调用方**。
+
+验证三件套（每轮结束前必须全绿）：
+
+```bat
+build.bat                                   :: 体积红线 ≤ 100000（当前 95744）
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–11
+pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
+```
+
+进门禁的两件是「形状」和「纯函数行为」。还有三层不进 CI，按需手动跑：
+
+```bat
+pwsh -File tests\smoke.ps1                  :: 启动冒烟（单实例 + 转唤醒）；需可建窗口的桌面会话
+pwsh -File docs\seqdup.ps1                  :: 找重复逻辑（发现工具，不是门禁）
+pwsh -File tmp\fnsizes.ps1                  :: 找大盘函数（同上）
+```
+
+`smoke.ps1` 不进门禁的原因和它的两个坑写在脚本头：「已有实例」不靠进程名猜，
+因为机器上可能装着同名旧程序（`CLaunch.exe`），而旧版本进程不持互斥体；
+真正权威的判据是同名互斥体 `claunch_single_instance`，脚本也是用它探的。
+
+前两件查「形状」，第三件查「行为」。`tests/` 是入库的门禁集（不碰窗口/键鼠，
+换机器能跑）；`tmp/` 是真机 UI 探针的实验台（键鼠驱动、截图差分），两者不要混。
+
+找「重复逻辑」用 `pwsh -File docs\seqdup.ps1`（发现工具，不是门禁）：报 3 语句序列
+在 ≥3 个函数里重现的地方，命中后每个都要过 Deletion Test 再决定是否归一。
+
+## 进行中
+
+（无。本文件末尾「收敛结论」记了稳态：高价值项已全部完成，再往下只剩需产品决策
+或需要真机交互验证的项）
+
+## 待办（按价值排序，均已核实存在）
+
+- [ ] R8 设置页四件套：**已评估，结论是不做表驱动**（ADR-008）——七个控件异构，
+      表只会把 `switch` 变「表 + 解释器 + 函数指针」。已落地可执行的那半：不变量 10
+      双向卡「建了没行为 / 行为没控件」，漏 `case` 当场红。剩`DrawSettingsItem`
+      与 `RefreshSettings` 的人工对齐（无非同构关系可推，参见 ADR-008）
+
+## 已核实并关闭（不形成重构）
+
+- 键盘翻页步长：`int page = g_slots / g_cols * g_cols;` 加一道 `if (page < g_cols)`
+  兜底——但 `g_slots` 恒等于 `g_cols * Rows()` 且 `Rows()` 保底为 1，这条式子
+  永远返回 `g_slots`，兜底也永不触发。已直接写成 `page = g_slots` 并去掉兜底
+  （不是行为变更，是把一条永远成立的重算换成语义名字）。
+
+- R9 图标解析链：`IconFor` 是决策树（虚拟项/网络/目录/lnk/普通文件），
+  `IconFromDefaultKey` 是供 `AssocIcon`/`FolderIcon` 复用的注册表取图子程序，
+  两者是上下层调用不是平行实现——没有可删的重复逻辑
+- R10 仓库卫生：`tmp_build.log` 已删；README 的体积/行数声明已核对——写「约 6500 行、
+  约 95 KB」，实测 6510 行 / 96256 B（94 KB），无需改
+- `g_*` 写侧归属：Ponytail 视角下没有对应缺陷。真实缺口是「谁写它/改它去哪改」，
+  已由 `ARCHITECTURE.md` 3.1 节 + 不变量 8 覆盖；写入方逐条建表只有审计价值，
+  改动成本与漂移风险大于收益
+- `s_*` 段私有的机器校验：需要逐函数解析作用域，成本高且与 3.1 节重叠，不做
+
+## 待确认（需产品决策，先记录不动）
+
+- [ ] **合并前清理历史**：`kbdump1.bmp` / `kbdump2.bmp`（各 1.3MB）/ `parsefuzz.ini`
+      在 `19b6d00` 被 `git add -A` 扫进仓库，已用 `git rm` 从 HEAD 移除并加进 `.gitignore`，
+      但 blobs 还在本分支历史里。分支未推送过，合并前用一次 `git filter-branch
+      --index-filter 'git rm -rc --cached --ignore-unmatch kbdump1.bmp kbdump2.bmp parsefuzz.ini'`
+      抹掉更干净（代价：所有 commit 哈希会变，文档里引用的短哈希要同步改）。净赚 2.7MB。
+      不做也不影响功能，只是仓库永久胖 2.7MB。
+
+- [ ] 自定义主题只暴露 7 个核心色，其余 9 色按基色派生。是否要暴露全部 16 色？
+- [ ] 是否对外提供「导出/导入配置」？（会引入新的文件契约与校验面）
+
+## 已完成
+
+- [x] **注册表 Run 值：信任边界上解析成纯函数 `RegValueToPath()`**（ADR-011）。
+      `QueryAutostart` 原先直接信任 `RegQueryValueExW`：类型不看、长度不看、
+      没带结尾 0 也不看，只看 `pathOut[0]` 非零。Run 键是任何程序都能写的
+      外来输入，于是一个 `REG_DWORD` 或半截 `REG_SZ` 会变成「读到了路径」，
+      被拿去跟自身 exe 比对、甚至进命令行。
+      改法：把「不可信字节 → 已校验路径」抽成纯函数（认 `REG_SZ`/`REG_EXPAND_SZ`、
+      认整数字节、缺 NUL 就补、装不下就不猜），注册表管道只剩六行；
+      边界全部可测——`tests/regpathtest.c` 十个案例（含同一缓冲柱、偶字节、
+      完整不带 0、越界不猜）。负向实测：抹掉类型检查即红。
+
+- [x] **自身 exe 路径：`SelfPath()` 归一 + 不变量 3b**。四处各写一遍
+      `GetModuleFileNameW`（`IniPath`、`SetAutostart`、`CheckAutostart`、`CrashFilter`），
+      而且只有两处记得它的坑：超长时 API **不写结尾 0**（另两处置信了）。
+      现归一到 `SelfPath(WCHAR out[MAX_PATH])`，查询 + 封口一处做。
+      防回归：不变量 3b 要求 `GetModuleFileNameW` 全库只出现 1 次（实测再手写一处即红）。
+      这是不变量 3「禁用原语」的同一机制：不仅禁清单里的名字，还禁重复实现一个已有符号。
+
+- [x] **撤销快照：宽度派生 + 不变量 11 + `tests/undotest.c`**（ADR-010）。
+      真正的问题不在「重复」而在 SSOT：`UndoPush` 的算长、`UndoPush` 的写、
+      `UndoPop` 的读三处各自写死 `96 / MAX_PATH*2 / 192*2 / 96*2`（byte 数），
+      而字宽的真源头是 `Item`/`Group` 的字段声明。谁改一次字段尺寸，三处不报错、
+      静静错位；而且 `UndoSnap.size` 写了从来没人读（死状态）。
+      改法：`SZ_ITEM_NAME/PATH/ARGS/TIP`、`SZ_GROUP_NAME` 全部 `(int)sizeof(...)`
+      派生，三处共用；删掉死字段。
+      防回归分两层：不变量 11 静态比对两侧的宽度名序列（含算长表达式是否覆盖每种
+      宽度——分配短一截就是堆越界）；`tests/undotest.c` 管字段级往返保真（满宽文本、
+      空槽 `has=0` 分支、LIFO 两层、深度上限）。四个负向测试实测：读侧宽度错位→不变量红，
+      算长漏字段→不变量红，读侧写错槽→探针红并报「参数没还原 / 提示没还原」。
+      已知拓不到的一类：单侧宽度写**小**时 UndoPop 的 `ZeroMemory` 会把尾巴补 0，
+      往返仍然正确——真正危险的是写大（堆越界），靠不变量 11 卡。已写进探针头。
+      顺带修 `tests/cfgtest.c` 两处 `wcpy(name, 96, ...)`：`name` 是 `WCHAR[48]`，
+      cch 应为 48。现在是短文本才没出事，而探针是 agent 拄的模板，错模板会被照拄。
+
+- [x] **启动冒烟入库**（`tests/smoke.ps1`）。`AppMain` 是唯一没有探针覆盖的可执行路径，
+      而它刚被 `WakeExistingInstance` 合并改过。脚本把 exe 复制到临时目录再跑（配置写在
+      exe 同目录，不能碰仓库里的开发用 ini），断言：首个实例活着、第二个 8 秒内以 rc=0
+      退出、并存实例数恰为 1。本机实测绿。CI 不跑（需要能建窗口的会话，且桌面会话里的
+      互斥体是每会话一个）。
+- [x] **小段重复四归一**（本轮，`f8eb3af`/`3986370`/`0a4d6ee`）。用新工具
+      `docs/seqdup.ps1`（3 语句序列在 >=3 个函数里重现）扫全文件，四例全部收掉：
+      - `CreateCenteredPopup`：模态小窗（`RunModal`）与常驻设置页各写一遍「宿主居中
+        建窗 + 14px 圆角裁剪」，现在只写一遍，两处只差建完做什么；
+      - `WakeExistingInstance`：启动路径两处「找旧窗 + 转前台权 + 发唤醒」；
+        顺带把「为何两道单实例判定」写清（互斥体权威，窗口搜索兜底旧版本进程）；
+      - `WorkAreaAt`：五处手填 `MONITORINFO` + `GetMonitorInfoW` + 取 `rcWork`
+        （含 LL 鼠标钩子里的触边唤出）；
+      - `LowW`：三处 ASCII 大小写折叠拷贝（`SameTextI`/`FindTextI`/`MakeRelative`）；
+      - `DropAllIcons`：四处「遍历丢图标缓存」。体积 96256 → 95744 B。
+      两例看过但**不归一**（Deletion Test 不通过）：
+      `wr.right = wr.left + w; wr.bottom = wr.top + h; FitRectToWorkArea(...)` 三处——
+      抽出来只是重命名两行赋值，不封装任何复杂性；
+      `g_dragging=FALSE; g_dropCell=-1; g_dropIn=FALSE` 两处——两处的 `g_pressCell`
+      处置不同（一处在 `UndoPop` 前后须保存/恢复），合一个入口反而遮住差异；
+      键盘导航的 Home/End/Page 分支与方向键分支共享末尾三行「置悬停」——但两者的越界
+      语义不同（翻页夹到边界，方向键越界直接返回不重绘），合并要把差异写进条件式，
+      比三行重复更难读。
+- [x] **R8 评估 + 不变量 10**（ADR-008）。扫描设置页四条路径的 13 个自绘控件：
+      建/画/行为/读数各一套，但七行语义各异（预设重绘、模态取色、系统状态、
+      ±5 钳制、±4 与滚轮同路径、五选一、热键回滚），表驱动不减少总复杂度 →
+      不抽表，改为机器校验：`CreateSettingsPage` 的 `SettingsBtn` id 集 ==
+      `HandleSettingsCommand` 的 `case` 集（双向，`IDS_DOCK_OFF + i` 展开五个，
+      `DLG_CANCEL` 是对话框自己的关闭不算设置项）。负向测试：删一行
+      `case IDS_GRIDLINES:`，立即报「建了但没行为」。
+- [x] **ADR 断链修复**：BACKLOG 引用了 ADR-007，而 `DECISIONS.md` 只有 001–006。
+      补齐 ADR-007（绘制/悬停/撤销归一，从 `ead4e37` 回推）、ADR-008（本轮）、
+      ADR-009（行为门禁入库）。决策记录被引用却不存在 = SSOT 漏洞。
+- [x] **托盘提示行为门禁：`tests/traytiptest.c`**。R11 把 `BuildTrayTip` 收成纯函数
+      后它仍只靠真鼠标悬停截图覆盖（`tmp/traytip4.exe`），CI 跑不了。新探针直接摆
+      `g_groups/g_curGroup/g_pinned/g_autostart` 四个输入，断言无组名、组名嵌括号、
+      置顶在前自启在后的固定顺序、越界组下标当空、以及 `cch` 很小时的截断安全
+      （cch 内必留 NUL、cch 外哨兵不动）。负向测试：把分隔符改成 ` — 置顶X`，
+      门禁如期 `FAIL traytiptest (rc=1)`。
+- [x] **行为门禁入库：`tests/` + `tests/run.ps1`，CI 同名调用**。此前 8 个纯函数
+      探针（`nametest searchtest cfgtest rdlinetest libtest fmtfmt parsefuzz proptest`）
+      只存在本机 `tmp/`（不入库），换机器/换 agent 就拿不到门禁——「Enforceable
+      Architecture」因此只剩 CI 那半截。现在探针入库，`tests/run.ps1` 负责找 MSVC
+      （PATH 上的 cl → 各盘 `Program Files` 下的 vcvars64/vsdevcmd）并逐个编译跑，
+      失败打印探针输出并 `exit 1`；CI 在 invariants 之后调同一条命令。负向测试：
+      故意把 `nametest` 的比较改成恒 0，门禁如期 `FAIL nametest (rc=1)`。
+- [x] **R11 `SyncAndSave()` 协议：8 处调用点逐个核对**。结论：视图侧
+      （`ViewDirty`/`ClampScroll`）无遗漏（粘贴、槽位操作、格子属性、撤销、
+      分组重排都先置脏再收尾）。但发现真 bug：**托盘提示是派生视图却没进收尾**——
+      `MoveGroup`、分组改名/删组/新建都会改 `g_curGroup` 或组名，悬停提示却
+      还写着旧组名。修法：`UpdateTrayTip()` 并入 `SyncAndSave()`（删掉
+      `UndoPop` 里那行显式调用），并在 `UpdateTrayTip` 里文本未变就提前返回，
+      免得每次粘贴都去敲 shell。`ARCHITECTURE.md` 状态所有权表新增
+      `g_nid.szTip` 行说明它是派生视图。体积 96256B 不变。
+- [x] **R3+R6+R7 绘制/悬停/撤销回执归一**（ADR-007）。悬停刷新收敛到
+      `RefreshHoverSpots()`；绘制与菜单各自留下单一入口；`UndoCmd()` 收掉
+      格子菜单/标题菜单/Ctrl+Z 三处内联的「UndoPop + FlashMsg」序列。
+      体积 96256B 不变；invariants 1–9 全绿。
+- [x] **状态清单与契约名入机器校验**（本轮）。`ARCHITECTURE.md` 3.1 节列出
+      全部 116 个跨段 `g_*` 及其声明段；不变量 8 双向比对代码与表（未登记 /
+      已删名字都会红），不变量 9 校验 §2 契约列里每个名字真实存在。两条均已
+      用改坏副本实测能报出具体名字。同时收口声明段：`g_once` 移入状态段、
+      删 `TrayBalloon` 重复前置声明、`SyncAndSave` 去掉会腐烂的「六处」计数。
+- [x] **R1+R2 调色板/主题 SSOT**（ADR-002/003）。删掉的平行实现：`PaletteField()`
+      的 16 支 if 链、`SaveConfig()` 的 16 行 `FmtLine`、`DlgResetColors()` 的 7 色
+      数组、`ShowAppearanceDialog()` 的 8 个 `DlgField`+8 支解析链+9 行派生色赋值、
+      `SetThemePreset()` 与 `DlgResetColors()` 两份预设硬编码。新增 `kPalKeys[]`、
+      `PresetPalette()`、`PaletteDerive()`、`CommitSettings()`。防回归：不变量 7
+      （`Palette` 字段集 == `kPalKeys` 键集）。验证：体积 94720B 不变；
+      `cfgtest/parsefuzz/proptest/searchtest/nametest/libtest/fmtfmt/rdlinetest` 全绿。
+- [x] **R4+R5 分段表与不变量脚本化**（ADR-006）。42 个段名归一（去括号噪音、
+      拆分同名段、补 `程序入口`/`无 CRT 入口`），`docs/ARCHITECTURE.md` 第 2 节成为
+      唯一分段事实源；`docs/invariants.ps1` 含 1–7 条不变量（含新的分段表检查 6 与
+      调色板检查 7），CI 只调用它。防回归：不变量 6 已实测（改一个段名即红，且报出
+      第几段、两边各叫什么）。
+
+## 收敛结论（2026-02，当轮收尾时的稳态）
+
+下一步想接着做，只能从这三个口进：
+
+1. **待确认的两条**（自定义主题是否暴露全 16 色、是否做配置导出/导入）——需产品
+   决策，不是重构能定的；
+2. **设置页 `DrawSettingsItem`/`RefreshSettings` 的人工对齐**——没有机器可推的同构
+   关系（ADR-008 已说明为何不表驱动），只能改的时候看；
+3. **新扫描的口子**：本轮扫了「落盘点（22 处，ADR-005 已定为立即写）」「用户可见
+   字面量重复（≥ 3 次的全是 Win32 类名/格式串，无重复文案）」「错误提示通道
+   （`MessageBoxW` 0 处，全部走 `FlashMsg`）」——这三个方向已见底，不必重扫。
+
+还值得盯的只剩随时间变质的量：体积红线（当前 96256/100000）、`g_*` 总数（116）、
+`tests/` 探针覆盖到哪个函数。这三个都被不变量或清单锁住，漂了会红。
+
+## 已知风险
+
+- 单文件：两人同时改同一段必冲突。缓解 = 分段边界 + 段内聚 + 不变量脚本。
+- `tests/`（入库，纯函数探针）与 `tmp/`（不入库，真机键鼠/截图探针）是两层，
+  不要混：CI 只能跑前者；后者换机器需从主工作树同步，它验证的是交互，不靠 CI 守。

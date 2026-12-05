@@ -24,3 +24,7 @@ desktop.ini
 
 # 探针套件里探针自建的种子配置/输出，源码与 README 入库、产物不入
 tmp/
+
+# 真机 UI 探针的截图与临时输入（曾经被 `git add -A` 扫进来过：两张 1.3MB 位图）
+kbdump*.bmp
+parsefuzz.ini

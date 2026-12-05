@@ -4,7 +4,7 @@
 
 A single-file, zero third-party-dependency, zero C-runtime Windows desktop grid launcher (x64 / Windows 10, 11).
 
-One ~6,450-line `claunch.c` plus an assembly stub compiles to roughly 95 KB,
+One ~6,500-line `claunch.c` plus an assembly stub compiles to roughly 95 KB,
 with only 7 system DLLs in the import table. It does one thing — a desktop grid launcher —
 and adds no runtime dependency beyond that.
 

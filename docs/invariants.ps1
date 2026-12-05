@@ -1,0 +1,230 @@
+# 架构不变量（Enforceable Architecture）
+#
+# 这里每一条都来自一次真实教训。CI 与本机跑同一份脚本：
+#   pwsh -File docs\invariants.ps1                 # 需先 build.bat（要 claunch.exe）
+#   pwsh -File docs\invariants.ps1 -SkipBinary     # 只做源码级检查
+#
+# 判据的唯一事实源在 docs/ARCHITECTURE.md（分段表、扩展手册）。本文件只是把
+# 它变成机器可执行的断言；两边冲突时先改文档再改这里。
+#
+# 新增规范的姿势：先写断言让它红，再改代码让它绿。断言必须能指出「哪个名字、
+# 哪个文件」，否则下一个人只会看到一条无信息量的失败。
+
+param(
+    [string]$Exe = "claunch.exe",
+    [switch]$SkipBinary
+)
+
+$ErrorActionPreference = "Stop"
+$fail = @()
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Set-Location $root
+$src = Get-Content claunch.c -Raw
+
+function Find-Dumpbin {
+    $c = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+    if ($c) { return $c.Source }
+    $cand = Get-ChildItem "D:/Program Files/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" `
+                          -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cand) { return $cand.FullName }
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vs = & $vswhere -latest -products * -property installationPath
+        $cand = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" `
+                              -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cand) { return $cand.FullName }
+    }
+    return $null
+}
+
+if (-not $SkipBinary) {
+    if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 build.bat" }
+
+    # 1 导入表恰好是这 7 个系统 DLL：多一个就是拖进了新的运行时
+    $want = @('kernel32.dll', 'user32.dll', 'shell32.dll', 'gdi32.dll', 'imm32.dll',
+              'advapi32.dll', 'ole32.dll')
+    $dumpbin = Find-Dumpbin
+    if (-not $dumpbin) { $fail += "import table: 找不到 dumpbin，无法检查（装 MSVC 或传 -SkipBinary）" }
+    else {
+        $got = [regex]::Matches((& $dumpbin /nologo /dependents $Exe | Out-String),
+                                '(?im)^\s+(\w+\.dll)\s*$') |
+               ForEach-Object { $_.Groups[1].Value.ToLower() } | Sort-Object -Unique
+        $diff = Compare-Object $want $got
+        if ($diff) { $fail += "import table drift: $($diff | Out-String)" }
+    }
+
+    # 5 体积预算：整程序小是卖点，慢一点漫涨看不出来，硬卡住
+    $sz = (Get-Item $Exe).Length
+    Write-Host "claunch.exe = $sz bytes"
+    if ($sz -gt 100000) { $fail += "size budget exceeded: $sz > 100000" }
+}
+
+# 2 配置读写必须一一对称（单一只为派生状态：曾经写过一个没人读的 Count）。
+#   调色板键现在由 kPalKeys 一张表同时驱动读写，故先并入表里的键再比对。
+$table = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette,') |
+         ForEach-Object { $_.Groups[1].Value }
+$r = @([regex]::Matches($src, 'wcmp_\(key, L"([A-Za-z0-9_]+)"\)') |
+       ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
+$w = @([regex]::Matches($src, 'FmtLine\(L"([A-Za-z0-9_]+)=') |
+       ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
+$drift = Compare-Object $r $w
+if ($drift) { $fail += "ini key drift (read vs written): $($drift | Out-String)" }
+
+# 3 禁 CRT 拼装原语：项目自带 wcpy/wcat/wfmt 与有界版本，混用会拖回 CRT 或漏 NUL
+foreach ($bad in '\bmalloc\s*\(', '\bsprintf\s*\(', '\bswprintf\s*\(', '\bstrcpy\s*\(',
+                 '\bwcscpy\s*\(', '\bstrcat\s*\(', '\bwcscat\s*\(') {
+    if ($src -match $bad) { $fail += "forbidden primitive: $bad" }
+}
+
+# 3b 唯一实现：自身 exe 路径只经 SelfPath()。曾经四个调用点各写一遍
+#    GetModuleFileNameW，只有两个记得超长时 API 不写结尾 0 —— 新增一处漏封口，
+#    就是未终止的路径拼进命令行 / 注册表
+$selfCalls = [regex]::Matches($src, '\bGetModuleFileNameW\s*\(').Count
+if ($selfCalls -ne 1) {
+    $fail += "GetModuleFileNameW 应只出现在 SelfPath 里（实 $selfCalls 处）"
+}
+
+# 4 单一大编译单元：拆文件会掉 /GL /LTCG 的跨函数优化，也动摇「单文件」卖点
+$tu = @(Get-ChildItem *.c, *.asm | ForEach-Object Name | Sort-Object)
+if (($tu -join ',') -ne 'claunch.asm,claunch.c') {
+    $fail += "translation units changed: $($tu -join ',')"
+}
+
+# 6 分段表：代码里的段标记必须与 docs/ARCHITECTURE.md 第 2 节逐条对应。
+#   段名是并行开发的地图：多一个未登记的段，下一个人就多一处「该放哪」的猜测
+$arch = Get-Content docs/ARCHITECTURE.md -Raw
+$wantSec = [regex]::Matches($arch, '(?m)^\| \d+ \| ([^|]+?) \| L\d') |
+           ForEach-Object { $_.Groups[1].Value.Trim() }
+$gotSec  = [regex]::Matches($src, '(?m)^// -{4,} (.+?)\s*$') |
+           ForEach-Object { $_.Groups[1].Value }
+if ($wantSec.Count -ne $gotSec.Count) {
+    $fail += "分段数量: 代码 $($gotSec.Count) 段 / 文档 $($wantSec.Count) 段"
+}
+for ($i = 0; $i -lt [Math]::Min($wantSec.Count, $gotSec.Count); $i++) {
+    if ($wantSec[$i] -ne $gotSec[$i]) {
+        $fail += "第 $($i+1) 段对不上：代码 '$($gotSec[$i])' / 文档 '$($wantSec[$i])'"
+        break
+    }
+}
+
+# 7 调色板 SSOT：Palette 的每个字段必须在 kPalKeys 里恰好出现一次（反之亦然）。
+#   漏一行 = 这个颜色不落盘，重启就回到预设值——肉眼看代码看不出来
+$palBody = [regex]::Match($src, '(?s)typedef struct \{\s*(.*?)\} Palette;').Groups[1].Value
+$fields  = [regex]::Matches($palBody, 'COLORREF (\w+);') | ForEach-Object { $_.Groups[1].Value }
+$rows    = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette, (\w+)\),') |
+           ForEach-Object { $_.Groups[2].Value }
+foreach ($dup in ($rows | Group-Object | Where-Object Count -gt 1)) {
+    $fail += "kPalKeys 重复行: $($dup.Name)"
+}
+$palDrift = Compare-Object ($fields | Sort-Object) ($rows | Sort-Object)
+if ($palDrift) { $fail += "Palette 字段与 kPalKeys 不一致: $($palDrift | Out-String)" }
+
+# 8 全局状态登记：每个文件级 g_* 都必须在 ARCHITECTURE.md 3.1 节登记（含声明段）。
+#   状态没登记 = 没人知道谁写它、改它该去哪改；反向也查，防止表里留下已删的名字
+$decl = @([regex]::Matches($src, '(?m)^static\s[^;{}]*;\s*(?://.*)?$') |
+        Where-Object { $_.Value -notmatch '\)\s*;' } |
+        ForEach-Object { [regex]::Matches($_.Value, '\b(g_[A-Za-z0-9_]+)') } |
+        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$regBlock = [regex]::Match($arch, '(?s)### 3\.1 .*?(?=\r?\n## )').Value
+$reg = @([regex]::Matches($regBlock, '`([^`]+)`') |
+       ForEach-Object { $_.Groups[1].Value -split '\s+' } |
+       Where-Object { $_ -match '^g_[A-Za-z0-9_]+$' } | Sort-Object -Unique)
+if (-not $decl.Count -or -not $reg.Count) { $fail += '不变量 8/9 解析失败：代码或 3.1 节没抽到名字（格式变了？）' }
+$stDrift = Compare-Object -ReferenceObject $decl -DifferenceObject $reg
+if ($stDrift) {
+    $miss  = @($stDrift | Where-Object SideIndicator -eq '<=' | ForEach-Object InputObject)
+    $stale = @($stDrift | Where-Object SideIndicator -eq '=>' | ForEach-Object InputObject)
+    if ($miss.Count)  { $fail += "全局状态未登记（代码有、3.1 节无）: $($miss -join ' ')" }
+    if ($stale.Count) { $fail += "3.1 节登记了代码里不存在的状态: $($stale -join ' ')" }
+}
+
+# 9 §2 契约名存在性：分段表「对外契约」列里写的每个标识符必须在代码里真存在。
+#   契约名是并行开发的路由表，改名不改表 = 下一个人按图索骥扑空
+$missing = @()
+foreach ($l in ($arch -split "`r?`n")) {
+    if ($l -notmatch '^\|\s*\d+\s*\|') { continue }
+    $cells = $l -split '\|'
+    if ($cells.Count -lt 6) { continue }
+    foreach ($m in [regex]::Matches($cells[5], '`([^`]+)`')) {
+        foreach ($t in ($m.Groups[1].Value -split '\s+')) {
+            if ($t -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+            if ($src -notmatch "\b$([regex]::Escape($t))\b") {
+                $missing += "$t （段$($cells[2].Trim())）"
+            }
+        }
+    }
+}
+if ($missing.Count) { $fail += "契约名在代码里找不到: $($missing -join ' ')" }
+
+# 10 设置页四条路径同步：自绘控件是在 CreateSettingsPage 里逐个建的，行为在
+#    HandleSettingsCommand 的 switch 里分派。漏一个 case = 点了没反应的死按钮，
+#    而编译器不报。两个方向都查：建了没处理、处理了没建。
+#    动态 id（`IDS_DOCK_OFF + i`）由下面的循环展开成五个 id；DLG_CANCEL 是对话框
+#    自己的「关闭」，走通用命令处理，不算设置项，两边都不计。
+$mk = $src.IndexOf("static void CreateSettingsPage(HWND h)")
+$hm = $src.IndexOf("static void HandleSettingsCommand(HWND h, int id, int code)")
+$he = $src.IndexOf("// ---------------------------------------------------------------- 对话框：消息处理")
+if ($mk -lt 0 -or $hm -lt 0 -or $he -lt $hm) {
+    $fail += "设置页函数找不到（CreateSettingsPage / HandleSettingsCommand 改名？）"
+} else {
+    $mkEnd = $src.IndexOf("static void InvalidateDlgChildren", $mk)
+    if ($mkEnd -lt 0) { $mkEnd = $hm }
+    $built = @([regex]::Matches($src.Substring($mk, $mkEnd - $mk),
+                 'SettingsBtn\([^;\r\n]*?,\s*(IDS_[A-Z0-9_]+)\s*\)') |
+               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    # 五枚贴边胶囊是循环建的（`IDS_DOCK_OFF + i`），正则只能看到基址，手工展开
+    if ($src.Substring($mk, $mkEnd - $mk) -match 'IDS_DOCK_OFF \+ i') {
+        $built += @('IDS_DOCK_OFF', 'IDS_DOCK_TOP', 'IDS_DOCK_LEFT',
+                    'IDS_DOCK_RIGHT', 'IDS_DOCK_BOTTOM')
+        $built = @($built | Sort-Object -Unique)
+    }
+    $done  = @([regex]::Matches($src.Substring($hm, $he - $hm),
+                 'case\s+(IDS_[A-Z0-9_]+)\s*:') |
+               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if (-not $built.Count -or -not $done.Count) {
+        $fail += "设置页扫描不到控件 id（建 $($built.Count) 个 / 处理 $($done.Count) 个）"
+    } else {
+        $noh = @($built | Where-Object { $done -notcontains $_ })
+        $nob = @($done  | Where-Object { $built -notcontains $_ })
+        if ($noh.Count) { $fail += "设置页控件建了但没行为（漏 case）: $($noh -join ' ')" }
+        if ($nob.Count) { $fail += "设置页有 case 但控件不存在（陈旧 id）: $($nob -join ' ')" }
+    }
+}
+
+# 11 撤销快照的读写同构：UndoPush 写进去的字段顺序与宽度，必须与 UndoPop 读回来
+#    的一一对应。两边都是手写字节流，改一边忘了另一边编译器不报——读短了是静默
+#    截断，读长了是堆越界。宽度名字由 sizeof 派生（SZ_*），这里只比两侧用到的
+#    名字序列（含 memcpy 与指针推进），顺序或宽度不一致当场红。
+$up0 = $src.IndexOf('static void UndoPush(void)')
+$up1 = $src.IndexOf('static BOOL UndoPop(void)')
+$up2 = $src.IndexOf('static void UndoCmd(void)')
+if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1) {
+    $fail += '撤销函数找不到（UndoPush / UndoPop / UndoCmd 改名？）'
+} else {
+    $tok = { param($t) @([regex]::Matches($t, '\bSZ_[A-Z_]+\b|\bMAX_PATH\b') |
+                        ForEach-Object { $_.Value }) }
+    $wb = $src.Substring($up0, $up1 - $up0)
+    $rb = $src.Substring($up1, $up2 - $up1)
+    $wi = $wb.IndexOf('memcpy'); $ri = $rb.IndexOf('memcpy')
+    if ($wi -lt 0 -or $ri -lt 0) {
+        $fail += '撤销快照扫描不到 memcpy（结构变了？）'
+    } else {
+        # 只比 memcpy 之后的宽度名序列（前面的算长表达式是同一个列表的另一遍）
+        $w = & $tok $wb.Substring($wi)
+        $r = & $tok $rb.Substring($ri)
+        if (($w -join ' ') -ne ($r -join ' ')) {
+            $fail += "撤销快照读写不同构：写[$($w -join ' ')] 读[$($r -join ' ')]"
+        }
+        # 算长表达式必须把写进快照的每种宽度都算上，否则分配短一截 = 堆越界
+        $sizeLine = [regex]::Match($wb, 'int size = [^;]+;').Value
+        foreach ($n in @($w | Sort-Object -Unique)) {
+            if ($sizeLine -notmatch "\b$n\b") { $fail += "撤销快照算长表达式漏了 $n（分配会短一截）" }
+        }
+    }
+}
+
+if ($fail) {
+    $fail | ForEach-Object { Write-Host "FAIL: $_" }
+    throw 'architecture invariants violated'
+}
+Write-Host 'architecture invariants: all hold'

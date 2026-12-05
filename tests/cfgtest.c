@@ -1,0 +1,139 @@
+// cfgtest.c — 配置落盘的失败语义（真实 bug ea072fa 的回归门）。
+// 动机：当年的 bug 是「落盘失败把改动静默丢掉」。修法是原子写 + 失败置脏让心跳
+// 重试。但这条语义全靠肉眼看代码，改一个 return 就能悄悄退化而套件全绿。
+// 做法：#include 主源码，用一个 STATIC 窗口骗过 GetWindowRect，然后把 ini 置只读
+// 制造替换失败，断言三件事：旧配置一字不改、脏位保留、临时件不残留。
+#define UNICODE
+#define _UNICODE
+#define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#include "../claunch.c"
+#include <stdio.h>
+
+static int g_fail;
+static void Chk(BOOL c, const char *what)
+{
+    if (!c) { printf("FAIL %s\n", what); fflush(stdout); g_fail = 1; }
+}
+
+// 字节级 substring / 比较：不走 CRT（本源码路径上 mem*/str* 是自备桩）
+static BOOL Has(const char *h, DWORD n, const char *nd)
+{
+    size_t m = 0;
+    while (nd[m]) m++;
+    if (!m || n < m) return FALSE;
+    for (DWORD i = 0; i + m <= n; i++) {
+        size_t k = 0;
+        while (k < m && h[i + k] == nd[k]) k++;
+        if (k == m) return TRUE;
+    }
+    return FALSE;
+}
+
+static BOOL Same(const char *a, DWORD na, const char *b, DWORD nb)
+{
+    if (na != nb) return FALSE;
+    for (DWORD i = 0; i < na; i++) if (a[i] != b[i]) return FALSE;
+    return TRUE;
+}
+
+static char g_buf[3][65536];
+static DWORD Slurp(const WCHAR *p, int slot)
+{
+    HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    DWORD got = 0;
+    ReadFile(f, g_buf[slot], sizeof g_buf[slot] - 1, &got, NULL);
+    CloseHandle(f);
+    g_buf[slot][got] = 0;
+    return got;
+}
+
+int main(void)
+{
+    // SaveConfig 靠 GetWindowRect 记 Rect，无窗直接返回——用 STATIC 窗骗过去
+    HWND w = CreateWindowExW(0, L"STATIC", L"cft", WS_OVERLAPPEDWINDOW,
+                             100, 100, 300, 200, NULL, NULL, NULL, NULL);
+    Chk(w != NULL, "建窗失败");
+    if (!w) { puts("== 有失败项 =="); return 1; }
+    g_hwnd = w;
+
+    CreateDirectoryW(L"cft", NULL);
+    wcpy(g_ini, MAX_PATH, L"cft\\claunch.ini");
+    DeleteFileW(g_ini);
+    g_nGroups = 1;
+    wcpy(g_groups[0].name, 48, L"主组");
+    g_nItems = 1;
+    wcpy(g_items[0].name, 48, L"记事本");
+    wcpy(g_items[0].path, MAX_PATH, L"C:\\Windows\\notepad.exe");
+    g_items[0].group = 0;
+    g_curGroup = 0;
+    char expDock[16], expNew[16];
+    sprintf(expDock, "Dock=%d", DOCK_LEFT);
+    sprintf(expNew, "Dock=%d", DOCK_RIGHT);
+
+    // 1) 正常落盘：文件出现、脏位清掉、内容完整
+    g_dock = DOCK_LEFT;
+    g_cfgDirty = TRUE;
+    SaveConfig();
+    Chk(GetFileAttributesW(g_ini) != INVALID_FILE_ATTRIBUTES, "正常落盘没写出文件");
+    Chk(g_cfgDirty == FALSE, "落盘成功后脏位没清");
+    DWORD n1 = Slurp(g_ini, 0);
+    Chk(n1 > 0 && Has(g_buf[0], n1, "[Items]"), "落盘内容缺 [Items]");
+    Chk(Has(g_buf[0], n1, expDock), "落盘内容里的 Dock 不是当前档位");
+
+    // 2) 替换失败（旧 ini 只读 → MoveFileEx 拒绝）：旧配置一字不改、脏位保留
+    SetFileAttributesW(g_ini, FILE_ATTRIBUTE_READONLY);
+    g_dock = DOCK_RIGHT;
+    g_cfgDirty = TRUE;
+    SaveConfig();
+    Chk(g_cfgDirty == TRUE, "替换失败后脏位被清（改动被静默丢弃，ea072fa 复发）");
+    DWORD n2 = Slurp(g_ini, 1);
+    Chk(n2 > 0 && Same(g_buf[0], n1, g_buf[1], n2), "替换失败时旧配置被改了");
+    Chk(GetFileAttributesW(L"cft\\claunch.tmp") == INVALID_FILE_ATTRIBUTES,
+        "替换失败后遗留 claunch.tmp");
+    Chk(!Has(g_buf[1], n2, expNew), "旧配置里出现了没写成功的新值");
+
+    // 3) 解除只读后重试（心跳重试路径）：脏位清掉、新值真落盘
+    SetFileAttributesW(g_ini, FILE_ATTRIBUTE_NORMAL);
+    SaveConfig();
+    Chk(g_cfgDirty == FALSE, "重试成功后脏位没清");
+    DWORD n3 = Slurp(g_ini, 2);
+    Chk(n3 > 0 && Has(g_buf[2], n3, expNew), "重试后新值没落盘");
+
+    // 4) 防呆：ini 名不符预期时一个字节都不写（避免把任意用户文件当配置覆盖）
+    WCHAR keep[MAX_PATH];
+    wcpy(keep, MAX_PATH, g_ini);
+    wcpy(g_ini, MAX_PATH, L"cft\\other.ini");
+    g_cfgDirty = TRUE;
+    SaveConfig();
+    Chk(GetFileAttributesW(L"cft\\other.ini") == INVALID_FILE_ATTRIBUTES,
+        "防呆失效：写了非 claunch.ini 的文件");
+    wcpy(g_ini, MAX_PATH, keep);
+
+    // 5) 落盘-读回闭环：写出来的东西 LoadConfig 能吃回去（含中文与五字段）
+    g_clipFmt = RegisterClipboardFormatW(L"ClaunchTestX");   // 给 LoadConfig 的剪贴板格式位
+    WCHAR itemName[96], itemPath[MAX_PATH];
+    wcpy(itemName, 96, g_items[0].name);
+    wcpy(itemPath, MAX_PATH, g_items[0].path);
+    g_items[0].name[0] = 0;
+    g_items[0].path[0] = 0;
+    g_nItems = 0;
+    LoadConfig();
+    Chk(g_nItems == 1 && wcmp_(g_items[0].name, itemName) == 0,
+        "落盘后 LoadConfig 读不回条目名");
+    Chk(wcmp_(g_items[0].path, itemPath) == 0, "落盘后 LoadConfig 读不回路径");
+    Chk(g_dock == DOCK_RIGHT, "落盘后 LoadConfig 读不回 Dock");
+    // CR 剥离失效时 \r 会停在行尾字段里，而 name/path 看起来完好——所以对每个
+    // 读回字段单独断言“不含 \r”，否则这条闭环对 CRLF 剥离全盲
+    Chk(!wcschr(g_items[0].name, L'\r') && !wcschr(g_items[0].path, L'\r') &&
+        !wcschr(g_items[0].args, L'\r') && !wcschr(g_items[0].tip, L'\r'),
+        "读回字段里混进 \\r（CR 剥离失效）");
+
+    DeleteFileW(g_ini);
+    RemoveDirectoryW(L"cft");
+    DestroyWindow(w);
+    printf("%s\n", g_fail ? "== 有失败项 ==" : "== 全部通过 ==");
+    fflush(stdout);
+    return g_fail ? 1 : 0;
+}
