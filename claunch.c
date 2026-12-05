@@ -3119,6 +3119,34 @@ static void PaletteDerive(Palette *p)
     p->btnPr   = MixColor(p->cell, RGB(0, 0, 0), 8);
 }
 
+typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+
+#define DWMWA_DARK_MODE    20    // DWMWA_USE_IMMERSIVE_DARK_MODE（Win10 2004+）
+#define DWMWA_CORNER_PREF  33    // DWMWA_WINDOW_CORNER_PREFERENCE（Win11 22000+）
+#define DWMWCP_ROUND        2
+
+// 非客户区（标题栏/边框/圆角）是 DWM 画的，主题改不到它：不告诉 DWM，暗色主题就
+// 顶着一条亮边框。dwmapi 动态取（不占导入表，老系统上没这项就静默跳过）；
+// 函数指针只查一次，查不到也不再有第二次 LoadLibrary
+static void ApplyDwmTheme(HWND h)
+{
+    static DwmSetAttrFn fn;
+    static BOOL probed;
+    if (!h) return;
+    if (!probed) {
+        probed = TRUE;
+        HMODULE dll = LoadLibraryW(L"dwmapi.dll");
+        if (dll) fn = (DwmSetAttrFn)GetProcAddress(dll, "DwmSetWindowAttribute");
+    }
+    if (!fn) return;
+    // 亮暗只看底色的感知亮度：自定义主题没有预设名可查，预设也不用特判
+    BOOL dark = (GetRValue(C_BG) * 30 + GetGValue(C_BG) * 59 +
+                 GetBValue(C_BG) * 11) / 100 < 128;
+    fn(h, DWMWA_DARK_MODE, &dark, sizeof dark);
+    int corner = DWMWCP_ROUND;      // 属性未知的旧系统直接失败返回，下面不检查
+    fn(h, DWMWA_CORNER_PREF, &corner, sizeof corner);
+}
+
 // 主题落地：GDI 整套重建 + 稳态不透明度收敛 + 整窗重绘。
 // 只在菜单/模态对话框回调里调用——此时没有绘制在途，删旧建新安全
 static void ApplyTheme(void)
@@ -3126,6 +3154,7 @@ static void ApplyTheme(void)
     MakeBrushes();
     MakeGdiObjects();
     g_flashColor = C_TEXT;
+    ApplyDwmTheme(g_hwnd);
     if (IsWindowVisible(g_hwnd) && g_fadeDir == 0) {
         g_alpha = AlphaMax();
         ApplyAlpha();
@@ -5281,6 +5310,7 @@ static void OnCreate(HWND h)
     MakeFontsAndBrushes();
     SetWindowPos(h, g_pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    ApplyDwmTheme(h);       // 首次显示前就把标题栏/圆角对齐主题（此后由 ApplyTheme 跟）
     g_alpha = AlphaMax();   // 状态与窗口一致：显示与否由 ShowWindow/淡入决定
     ApplyAlpha();
     DragAcceptFiles(h, TRUE);

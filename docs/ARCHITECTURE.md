@@ -67,7 +67,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表 | `LoadConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette PaletteDerive` |
 | 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItemAt PasteItemNew` |
 | 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ClampToWorkArea` |
-| 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色 | `ScaleMetrics MakeFontsAndBrushes ApplyTheme MixColor` |
+| 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyDwmTheme MixColor` |
 | 22 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 23 | 悬停小卡片 | L4 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard` |
 | 24 | 绘制 | L4 | 整窗绘制与失效 | `DrawText1 PaintWindow InvalidateCell SetDropCell SetDropGroup InvalidateSidebar FlashMsg LaunchView TogglePin` |

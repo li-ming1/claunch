@@ -369,3 +369,20 @@
 - 防回归：不变量 11 改为盯 `SnapSave`↔`SnapLoad`（原盯 `UndoPush`↔`UndoPop`）；
   `tests/undotest.c` 加「撤销后重做栈为 1」「来回走四次」「新破坏性操作清空重做栈」
   「空栈 RedoPop=FALSE」。
+
+## ADR-022 · 非客户区也归主题：DWM 两条属性只有一个落地口
+
+- 状态：已定（2026-02）
+- 背景：主题只能画客户区。Win11 的标题栏/边框/圆角是 DWM 画的——暗色主题下窗口仍
+  顶着一条亮边框、四角还是直角，与"整套换肤"的承诺不符。
+- 决策：
+  (a) `ApplyDwmTheme(hwnd)` 是**唯一**写 DWM 属性的地方：`DWMWA_USE_IMMERSIVE_DARK_MODE`
+  与 `DWMWA_WINDOW_CORNER_PREFERENCE`（圆角）。两个调用点：`OnCreate`（首次显示前）与
+  `ApplyTheme`（此后每次换肤跟随）。
+  (b) **亮暗不查 `g_theme`**，只看 `C_BG` 的感知亮度（`30/59/11` 加权）。理由：自定义
+  主题没有预设名，且预设色以后若调整，判据自动跟随，不需要两处同步。
+  (c) `dwmapi.dll` 动态加载（不占导入表），函数指针只查一次；老系统上属性未知时
+  `DwmSetWindowAttribute` 返回失败，错误直接忽略——**不引兼容层、不做版本判断**。
+- 代价：一个函数级 `static` 缓存（不进 ARCHITECTURE 3.1 的全局清单，与 `probed` 同域）。
+- 实测（`tmp/dwmcheck.ps1`，DwmGetWindowAttribute 读回）：暗色 `20=1`、亮色 `20=0`、
+  `33=2`（圆角）——两条属性都真的落地。
