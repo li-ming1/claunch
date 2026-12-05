@@ -444,6 +444,25 @@ if (!$sp.Success) {
     }
 }
 
+# 21 不变量清单与实现同步：ARCHITECTURE.md 第 4 节的编号列表 == 本文件里 `# <n>` 形式的检查编号。
+#    单向不够：只在本文件加一条检查却不写进文档，后来者读文档就不知道有这条约束；
+#    文档写了却没实现就是假承诺。不变量 17 曾被追加到文件末尾、列表断成 1..16，
+#    就是这么漏的——一批绿字面下藏着一个没人知道的约束。
+$docNums = @([regex]::Matches((Get-Content 'docs/ARCHITECTURE.md' -Raw), '(?m)^(\d{1,2})\. ') |
+             ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+$implNums = @([regex]::Matches((Get-Content $PSCommandPath -Raw), '(?m)^\s*#\s*(\d{1,2})\s') |
+              ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+if ($docNums.Count -eq 0 -or $implNums.Count -eq 0) {
+    $fail += "不变量清单解析为空（doc=$($docNums.Count) impl=$($implNums.Count)）"
+} else {
+    foreach ($n in $implNums) {
+        if ($docNums -notcontains $n) { $fail += "不变量 $n 已实现但没写进 ARCHITECTURE 第 4 节（读者看不到这条约束）" }
+    }
+    foreach ($n in $docNums) {
+        if ($implNums -notcontains $n) { $fail += "ARCHITECTURE 第 4 节写了不变量 $n，但本文件里没有对应检查（假承诺）" }
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
