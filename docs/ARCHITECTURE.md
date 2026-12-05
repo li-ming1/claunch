@@ -70,7 +70,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色 | `ScaleMetrics MakeFontsAndBrushes ApplyTheme MixColor` |
 | 22 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 23 | 悬停小卡片 | L4 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard` |
-| 24 | 绘制 | L4 | 整窗绘制与失效 | `PaintWindow InvalidateCell SetDropCell SetDropGroup InvalidateSidebar FlashMsg LaunchView TogglePin` |
+| 24 | 绘制 | L4 | 整窗绘制与失效 | `DrawText1 PaintWindow InvalidateCell SetDropCell SetDropGroup InvalidateSidebar FlashMsg LaunchView TogglePin` |
 | 25 | 标题栏按钮图形 | L4 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
 | 26 | 对话框 | L5 | 通用模态小窗的基础设施（字段描述、自绘、子类化） | `DlgField RunDialog` |
 | 27 | 设置页 | L5 | 非模态设置页：创建、自绘、命令分派 | `CreateSettingsPage HandleSettingsCommand DrawSettingsItem` |
@@ -169,6 +169,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     （`./build.ps1`），任何入库文件（`*.md/*.yml/*.ps1/*.c`）里再出现一行
     可粘贴的 `cl ... /link` / `ml64 ... /c` 即红。以前开关有三份副本（本地
     `build.bat`、workflow 的 `run:`、README），改一处另两处静默不跟。
+15. 单行文字绘制单一入口：选字体 + 透明底 + 单行垂直居中标志 + 文字色这四件套
+    只住在绘制段的 `DrawText1`（原来十几处各写一遍，漏一件就是白底或换行）。
+    只留两处「例外：」——`PaintWindow` 给三个绘制段共选一次正文字体、格子标签
+    不为每格加一次 `SelectObject`；例外处必须就近写明理由，否则红。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、

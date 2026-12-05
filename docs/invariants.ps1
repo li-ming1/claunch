@@ -348,6 +348,30 @@ if ($layStart -lt 0) {
     }
 }
 
+# 16 单行文字绘制单一入口：选字体/透明底/单行标志/颜色这四件套曾经在十几处各写
+#    一遍（漏一件就是白底或换行），收进绘制段的 DrawText1。只留两个例外：格子
+#    标签（每格一次 SelectObject 不值得）与设置页“量宽再画提示”（量宽与画字必须
+#    同一字体，DrawText1 用完即还原）。例外处必须紧跟着注释标明
+$dt = [regex]::Match($src, 'static void DrawText1\(')
+if (!$dt.Success) {
+    $fail += '绘制段找不到 DrawText1（单行文字的唯一入口被删了？）'
+} else {
+    $dtEnd = $src.IndexOf("`n}", $dt.Index)
+    if ($src -match '\bDrawCenteredText\s*\(') {
+        $fail += '出现 DrawCenteredText：它已被 DrawText1 取代，不许新旧并存'
+    }
+    foreach ($pat in @('SetBkMode\(dc, TRANSPARENT\)', 'DT_VCENTER')) {
+        foreach ($m in [regex]::Matches($src, $pat)) {
+            if ($m.Index -ge $dt.Index -and $m.Index -lt $dtEnd) { continue }
+            $line = ($src.Substring(0, $m.Index) -split "`n").Count
+            $ctx  = ($src.Substring(0, $m.Index) -split "`n")[([Math]::Max(0, $line - 16))..($line - 1)] -join "`n"
+            if ($ctx -notmatch '例外：') {
+                $fail += "L$line 手写单行文字绘制（应用 DrawText1；确需自选字体就就近写「例外：」并说明理由）"
+            }
+        }
+    }
+}
+
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

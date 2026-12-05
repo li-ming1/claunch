@@ -3227,6 +3227,17 @@ static void ClearFilter(void)
 }
 
 // ---------------------------------------------------------------- 绘制
+// 单行文字的唯一入口：字体/颜色走形参，恒透明底 + 垂直居中 + 单行 + 不改 & 前缀，
+// 调用方只补对齐与省略号。这四件套散在十几处写过，漏一件就是白底或换行
+static void DrawText1(HDC dc, HFONT f, RECT r, const WCHAR *txt, COLORREF col, UINT flags)
+{
+    HFONT old = (HFONT)SelectObject(dc, f);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, col);
+    DrawTextW(dc, txt, -1, &r, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
 // 字体沿用 PaintWindow 已选好的 g_font，这里只设文字色
 static void DrawCard(HDC dc)
 {
@@ -3243,8 +3254,7 @@ static void DrawCard(HDC dc)
     RoundRect(dc, panel.left, panel.top, panel.right, panel.bottom, rad, rad);   // 填充+边框一枚
     SelectObject(dc, op); SelectObject(dc, ob);
     SetTextColor(dc, C_TEXT);
-    DrawTextW(dc, g_cardText, -1, &panel,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    DrawText1(dc, g_font, panel, g_cardText, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
 }
 
 // 内缩 inset 的 1px 焦点框：格子拖动源/落点与分组重排落点共用同一强调色
@@ -3458,11 +3468,7 @@ static void DrawPinGlyph(HDC dc, RECT r, HBRUSH br)
 static void DrawGearGlyph(HDC dc, RECT r, HBRUSH br, HPEN pen, COLORREF col)
 {
     if (g_fontIcon) {
-        HFONT old = (HFONT)SelectObject(dc, g_fontIcon);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, col);
-        DrawTextW(dc, L"\xE713", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, old);
+        DrawText1(dc, g_fontIcon, r, L"\xE713", col, DT_CENTER);
         return;
     }
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
@@ -3559,12 +3565,11 @@ static void PaintSidebar(HDC dc, const RECT *clip)
             RoundRect(dc, bar.left, bar.top, bar.right, bar.bottom, g_grpSelBar, g_grpSelBar);
             SelectObject(dc, op); SelectObject(dc, ob);
         }
-        SetTextColor(dc, sel ? C_ACCEL : (hov ? C_TEXT : C_DIM));
         // 让开左指示条时两侧对称内缩：DT_CENTER 下选中行文字与未选中行保持同一中心
         int inset = sel ? S_(6) : 0;
         RECT tr = { r.left + pad + inset, r.top, r.right - pad - inset, r.bottom };
-        DrawTextW(dc, g_groups[i].name, -1, &tr,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawText1(dc, g_font, tr, g_groups[i].name, sel ? C_ACCEL : (hov ? C_TEXT : C_DIM),
+                  DT_CENTER | DT_END_ELLIPSIS);
         // 落组高亮：三种落点（重排/外部落组/内部落组）同一视觉语言，源行即当前
         // 选中行时已有底色，不重复画
         BOOL drop = i == g_dropGrp || (g_dragGroup && i == g_dropGroup && i != g_pressGroup);
@@ -3592,26 +3597,19 @@ static void PaintSidebar(HDC dc, const RECT *clip)
 
 static void PaintTitle(HDC dc)
 {
-    HFONT old = (HFONT)SelectObject(dc, g_fontT);
     RECT ttl = { g_sideW + S_(8), 0, g_cw - g_btnZoneW - S_(8), g_titleH };
     if (FlashActive()) {
         // 启动反馈优先：刚点过启动，先让用户看到结果（悬停/搜索都让位）
-        SetTextColor(dc, g_flashColor);
-        DrawTextW(dc, g_flashText, -1, &ttl,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawText1(dc, g_fontT, ttl, g_flashText, g_flashColor, DT_CENTER | DT_END_ELLIPSIS);
     } else if (g_filter[0]) {
         // 搜索中：标题栏让位给过滤词（左对齐 + 命中数），悬停详情看小卡片
         WCHAR txt[64];
         wfmt(txt, ACNT(txt), L"搜索: %s (%d·全部分组)", g_filter, ViewCount());
-        SetTextColor(dc, C_TEXT);
-        DrawTextW(dc, txt, -1, &ttl,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawText1(dc, g_fontT, ttl, txt, C_TEXT, DT_LEFT | DT_END_ELLIPSIS);
     } else {
-        SetTextColor(dc, g_hoverActive ? C_TEXT : C_DIM);
-        DrawTextW(dc, g_hoverText, -1, &ttl,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,
+                  DT_CENTER | DT_END_ELLIPSIS);
     }
-    SelectObject(dc, old);
     PaintTitleButtons(dc);    // 钉住/关闭：悬停底、按下底、字形
     // 标题栏底部 1px 分隔线：与侧栏右边线连贯，把头部与内容区从视觉上分开
     RECT ln = { 0, g_titleH - 1, g_cw, g_titleH };
@@ -3636,6 +3634,8 @@ static void PaintGrid(HDC dc, const RECT *clip)
     // 才临时换对象再还原——密集绘制路径不为美化加每格间接层
     HPEN   op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
+    // 例外：手写字体/颜色四件套——密集绘制路径不为每个格子加一次 SelectObject。
+    // 它只在格子标签这一处，与不变量 16 的其它点等价
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     RECT hit;
     for (int row = 0; row * g_cols < limit && row * g_cols < g_slots; row++) {   // 不画越过 g_slots 的半行：那里没有命中区，看着能点实际是死区
@@ -3688,6 +3688,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
             }
             RECT lr = { x + lblIn, y + g_cell - lblTop,
                         x + g_cell - lblIn, y + g_cell - lblBot };
+            // 例外：格子标签也手写四件套——每格一次 SelectObject 不值得，文字色循环外已设
             if (!clip || IntersectRect(&hit, &lr, clip))
                 DrawTextW(dc, g_items[ii].name, -1, &lr,
                           DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -3702,7 +3703,8 @@ static void PaintWindow(HDC dc, const RECT *clip)
 {
     RECT rc = { 0, 0, g_cw, g_ch };
     FillRect(dc, &rc, g_brBG);           // DC 带裁剪时本条只碰脏区
-    // 三个绘制段共用同一正文字体/透明背景：选一次就够，各段不再重复 SelectObject
+    // 例外：三个绘制段共用同一正文字体/透明背景，选一次就够——各段自绘文字（如格子
+    // 标签）直接用，不各自 SelectObject；单行文字仍然走 DrawText1（它自己选/还原）
     HFONT old = (HFONT)SelectObject(dc, g_font);
     SetBkMode(dc, TRANSPARENT);
 
@@ -3875,14 +3877,6 @@ static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen, int rad)
     SelectObject(dc, op); SelectObject(dc, ob);
 }
 
-static void DrawCenteredText(HDC dc, RECT r, const WCHAR *txt, COLORREF col)
-{
-    HFONT old = (HFONT)SelectObject(dc, g_font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, col);
-    DrawTextW(dc, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
-}
 
 // 设置页控件绘制：按控件 ID 分派（选择胶囊 / 滑动开关 / 文字胶囊）
 static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
@@ -3908,7 +3902,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
             on = g_dock == id - IDS_DOCK_OFF;
         DrawRoundFill(dc, r, on ? g_brAccent : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
                       on ? g_penAccent : g_penLine, 0);
-        DrawCenteredText(dc, r, txt, on ? C_ON_ACCENT : hov ? C_TEXT : C_DIM);
+        DrawText1(dc, g_font, r, txt, on ? C_ON_ACCENT : hov ? C_TEXT : C_DIM, DT_CENTER);
         break;
     }
     case IDS_PIN:
@@ -3928,6 +3922,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         SelectObject(dc, op); SelectObject(dc, ob);
 
         WCHAR *hint = SplitField(txt);
+        // 例外：量宽与画字必须同一字体，DrawText1 用完就还原字体，量不到
         HFONT old = (HFONT)SelectObject(dc, g_font);
         SetBkMode(dc, TRANSPARENT);
         RECT lr = { tr.right + S_(10), r.top, r.right, r.bottom };
@@ -3946,7 +3941,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     }
     case DLG_CANCEL:                  // 关闭 = 主按钮，强调色底
         DrawRoundFill(dc, r, g_brAccent, g_penAccent, 0);
-        DrawCenteredText(dc, r, txt, C_ON_ACCENT);
+        DrawText1(dc, g_font, r, txt, C_ON_ACCENT, DT_CENTER);
         break;
     case IDS_HOTKEY: {                // 键名左对齐 + 右侧提示
         DrawRoundFill(dc, r, prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell,
@@ -3954,15 +3949,8 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         WCHAR *hint = SplitField(txt);
         RECT lr = r;
         InflateRect(&lr, -S_(12), 0);
-        HFONT old = (HFONT)SelectObject(dc, g_font);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, C_TEXT);
-        DrawTextW(dc, txt, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        if (hint && hint[0]) {
-            SetTextColor(dc, C_DIM);
-            DrawTextW(dc, hint, -1, &lr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        SelectObject(dc, old);
+        DrawText1(dc, g_font, lr, txt, C_TEXT, DT_LEFT);
+        if (hint && hint[0]) DrawText1(dc, g_font, lr, hint, C_DIM, DT_RIGHT);
         break;
     }
     default: {                        // 「颜色与透明度...」等普通胶囊
@@ -3972,7 +3960,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         // 禁用 = 面板色无边框：比格子色凹一档，且少了描边，两套主题下都读得出“点不动”
         HPEN bp = off ? (HPEN)GetStockObject(NULL_PEN) : (on || hov) ? g_penAccent : g_penLine;
         DrawRoundFill(dc, r, off ? g_brPanel : prs ? g_brBtnPress : hov ? g_brCellHi : g_brCell, bp, 0);
-        DrawCenteredText(dc, r, txt, off ? C_DIM : on ? C_ACCEL : C_TEXT);
+        DrawText1(dc, g_font, r, txt, off ? C_DIM : on ? C_ACCEL : C_TEXT, DT_CENTER);
         break;
     }
     }
@@ -4256,7 +4244,7 @@ static void OnDlgDrawItem(const DRAWITEMSTRUCT *di)
     GetWindowTextW(di->hwndItem, txt, 64);
     RECT r = di->rcItem;
     InflateRect(&r, -S_(4), 0);           // 左右留白：文字贴边不好看
-    DrawCenteredText(di->hDC, r, txt, C_TEXT);
+    DrawText1(di->hDC, g_font, r, txt, C_TEXT, DT_CENTER);
 }
 
 static void OnDlgCommand(HWND h, WPARAM w)
@@ -4292,15 +4280,10 @@ static void OnDlgPaint(HWND h)
     FillRect(dc, &rc, g_brPanel);
     RECT sep = { 0, c->titleH, rc.right, c->titleH + 1 };
     FillRect(dc, &sep, g_brLine);
-    HFONT old = (HFONT)SelectObject(dc, g_fontT);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, C_TEXT);
     RECT tr = { S_(14), 0, rc.right - S_(14), c->titleH };
     WCHAR ttl[64] = L"";
     GetWindowTextW(h, ttl, 64);
-    DrawTextW(dc, ttl, -1, &tr,
-              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-    SelectObject(dc, old);
+    DrawText1(dc, g_fontT, tr, ttl, C_TEXT, DT_LEFT | DT_END_ELLIPSIS);
     // 外缘 1px 描边：圆角窗体在浅色桌面上也有清晰边界
     HPEN op = (HPEN)SelectObject(dc, g_penLine);
     HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
@@ -4781,16 +4764,12 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         HDC dc = BeginPaint(h, &ps);
         RECT rc;
         GetClientRect(h, &rc);
-        SetBkMode(dc, TRANSPARENT);
-        HFONT old = (HFONT)SelectObject(dc, g_font);
-        SetTextColor(dc, C_DIM);
         RECT tr0 = { S_(20), S_(14), rc.right - S_(20), S_(38) };
         WCHAR cur[80];
         HotkeyName(cur, ACNT(cur));
         WCHAR line0[96];
         wfmt(line0, ACNT(line0), L"当前唤醒快捷键：%s", cur);
-        DrawTextW(dc, line0, -1, &tr0,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawText1(dc, g_font, tr0, line0, C_DIM, DT_LEFT);
         // 预览行：实时修饰键 + 省略号（主键未按）——按着修饰键就能看到
         // 将要录用的组合，不用盲按
         UINT mods = LiveMods();
@@ -4798,15 +4777,10 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         ModsName(pv, ACNT(pv), mods);
         if (pv[0]) wfmt(prev, ACNT(prev), L"%s…", pv);
         else       wcpy(prev, ACNT(prev), L"（等待按键）");
-        SetTextColor(dc, C_TEXT);
         RECT tr1 = { S_(20), S_(44), rc.right - S_(20), S_(76) };
-        DrawTextW(dc, prev, -1, &tr1,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SetTextColor(dc, C_DIM);
+        DrawText1(dc, g_font, tr1, prev, C_TEXT, DT_LEFT);
         RECT tr2 = { S_(20), S_(88), rc.right - S_(20), S_(112) };
-        DrawTextW(dc, L"需要包含 Ctrl 或 Alt；按 Esc 取消", -1, &tr2,
-                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, old);
+        DrawText1(dc, g_font, tr2, L"需要包含 Ctrl 或 Alt；按 Esc 取消", C_DIM, DT_LEFT);
         EndPaint(h, &ps);
         return 0;
     }

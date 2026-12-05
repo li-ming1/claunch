@@ -288,3 +288,16 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   （`while (nf < 5 && (f[nf] = SplitField(f[nf - 1]))) nf++`），设置页两处调用换名。
   工具段在 L1，配置段/设置页都在其下，不需要跨段前置声明。
 - LoadConfig 107→101 行，12 探针 + 不变量全绿，体积 95232 B 不变。
+## R24 · 单行文字绘制收成 DrawText1 + 不变量 15（ADR-023）
+
+- 「选字体 + 透明底 + DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX + 文字色」这四件套在
+  12 处各写一遍：绘制（DrawCard）、标题栏按钮图形（DrawGearGlyph）、侧栏分组行、
+  标题栏文案（三路分支各一份）、设置页四种自绘项、对话框标题与按钮、热键捕获框
+  （三行）。漏一件就是白底方块或文字换行，而且字体靠「上一段选好了没」的隐式约定。
+- 收成绘制段的 `DrawText1(dc, font, r, txt, col, flags)`（恒定透明 + 垂直居中 +
+  单行 + 不改 & 前缀，调用方只补对齐与省略号），同时删掉设置页的 `DrawCenteredText`
+  （它就是这一个特例）。带「量宽再画」与「每格一次 SelectObject 不值得」的两处保留
+  手写，并就近标注「例外：」。
+- 新增不变量 15：`SetBkMode(dc, TRANSPARENT)` / `DT_VCENTER` 只许出现在 `DrawText1`
+  里，或出现在含「例外：」注释的 15 行内；`DrawCenteredText` 重现即红（禁止新旧并存）。
+- 体积 95232 → 94720 B（−512，删的是重复样板），12 探针全绿。
