@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path $out)) { New-Item -ItemType Directory $out | Out-Null }
 
-$probes = @('cfgtest','fmtfmt','hotkeytest','libtest','nametest','parsefuzz','proptest','rdlinetest','regpathtest','searchtest','traytiptest','undotest')
+$probes = @('cfgtest','fmtfmt','hotkeytest','libtest','nametest','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','traytiptest','undotest')
 if ($Only) { $probes = $probes | Where-Object { $Only -contains $_ } }
 
 $libs = 'user32.lib kernel32.lib gdi32.lib shell32.lib ole32.lib psapi.lib advapi32.lib winmm.lib'

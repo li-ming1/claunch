@@ -329,3 +329,13 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   （只剩注释提到它们）；15 处 `memcpy` 全部按派生尺寸调用（快照段由 `SZ_*` 算长、
   PIDL 两段拼接有对齐处理）；`WriteFile`/`ReadFile`/`MoveFileEx`/`RegSetValueEx` 的
   返回值全部检查，INI 走"临时文件 + 原子换名"。**结论：错误处理面没有待收敛项。**
+
+### R29 · 撤销/重做 + Win11 边框 + 失效项体检（2026-02-xx）
+
+- **撤销加重做（ADR-024，`13b6a4e`）**：`SnapStep` 一个函数服务两个方向；
+  `Ctrl+Y` / 菜单「重做」只在真撤销过之后出现。
+- **Win11 边框（`a02a2b3`）**：暗色标题栏 + 圆角走 `DwmSetWindowAttribute`，
+  未导出符号靠 `GetProcAddress` 兜底（Win10 上不崩）。
+- **失效项体检（`cd8ab57`）**：托盘菜单「清理失效项」直接调
+  `PruneInvalidItems`——与启动修剪同一套判定（U 盘/网络路径跳过），回执用托盘
+  气球（面板隐藏时 `FlashMsg` 看不见）。删除可撤销，不弹确认框。
