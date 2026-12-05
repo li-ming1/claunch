@@ -63,19 +63,19 @@ The following design constraints make this possible (details in the header comme
 
 ## Building
 
-Requires Visual Studio 2022 (with the C++ toolset) and the Windows SDK. From an
-*x64 Native Tools Command Prompt*, run:
+Requires Visual Studio 2022 (with the C++ toolset) and the Windows SDK. From the repo root:
 
-```bat
-ml64 /nologo /c /Fo claunch_chkstk.obj claunch.asm
-cl /nologo /std:c11 /W4 /O1 /GS /GL /utf-8 /D CLAUNCH_NOCRT claunch.c ^
-    /link /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS ^
-    /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:claunch.manifest /OUT:claunch.exe ^
-    claunch_chkstk.obj kernel32.lib user32.lib shell32.lib gdi32.lib imm32.lib advapi32.lib ole32.lib
+```powershell
+pwsh -File build.ps1
 ```
 
-CI ([.github/workflows/build.yml](.github/workflows/build.yml)) runs the same commands and
-additionally asserts the import table contains no CRT dependency.
+The script locates `cl.exe` / `vsdevcmd.bat` itself (it uses whatever is on `PATH` when you
+are already in a dev prompt), so you never type the compile line by hand: the flags live in
+`build.ps1` only, and CI runs that same script.
+
+Outputs: `claunch.exe` (no CRT dependency), `claunch.map` (RVA to symbol, used to name
+addresses in `claunch_crash.txt`), `claunch.pdb`. CI uploads only the exe and additionally
+asserts the import table contains no CRT dependency.
 
 > The `ml64` object name must be `/Fo claunch_chkstk.obj` — with a **space**, not `/Fo:…`.
 > The colon form silently produces no file yet returns 0.

@@ -10,7 +10,7 @@
 # 的开发用 claunch.ini。
 param([string]$Exe = (Join-Path $PSScriptRoot '..\claunch.exe'))
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先 build.bat" }
+if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 pwsh -File build.ps1" }
 
 # 已有实例就用它的权威判据（同名互斥体）而不是猜进程名：机器上可能有别的程序也叫
 # claunch.exe（例如老版的 CLaunch）。这里只探一下名字是否已被占用，随即释放

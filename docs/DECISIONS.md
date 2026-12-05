@@ -202,3 +202,24 @@
   段表从 42 段变 43 段，第 2 节行号重排（编号列由脚本 +1，名字与顺序不变）。
   负向实测：在 `CommitSettings` 上方插一行 `static void Stray(void);`，
   门禁如期 `FAIL: 前置声明必须只在「跨段契约」段，以下在别处: L2419 static void Stray(void);`。
+
+## ADR-015 · 构建开关只住在 build.ps1，CI 调同一份
+
+- 状态：已定（2026-02）
+- 背景：产品的编译/链接命令行曾有三份副本：本地的 `build.bat`（故意不入库，
+  因为旧版写死了 VS 路径）、`.github/workflows/build.yml` 的两个 `run:` 步骤、
+  README（中/英各一段）。三者靠人同步，没有任何东西会发现它们分叉；而 `/D
+  CLAUNCH_NOCRT`、`/MANIFESTINPUT` 这类开关一旦只在一处改，编出来的就不是同一个
+  程序——CI 的「导入表无 CRT」检查未必能抓住全部差异。
+- 决策：新增入库的 `build.ps1`（自己找 `cl.exe`/`vsdevcmd.bat`，不写死路径，
+  与 `tests/run.ps1` 的查找思路一致），作为唯一构建入口；CI 的构建步骤变成
+  `./build.ps1`（顺带删掉 `ilammy/msvc-dev-cmd`，脚本自己找）；README 只写
+  「跑 build.ps1 + 产物说明」；本地 `build.bat` 删除。不变量 14 双向卡：
+  CI 必须调它，且任何入库文件不得再出现可粘贴的 `cl … /link` / `ml64 … /c`。
+- 理由：这是仓库里第三个「本地命令 == CI 命令」的案例（`docs/invariants.ps1`、
+  `tests/run.ps1` 早就是这样），构建是最后一个例外——修它不需要新机制，只要把
+  既有的模式用完。开关不再是「契约」，而是「唯一实现里的常量」。
+- 后果：`git ls-files` 里第一次有了构建脚本；本地与 CI 的 exe 是同一组开关、
+  同一字节数（实测 96256）。负向实测：往 README 粘一行 `cl … /link` →
+  `FAIL: README.md 里抄了一份编译命令行`；把 workflow 的 `./build.ps1` 改名 →
+  `FAIL: CI 必须调 build.ps1`。

@@ -7,8 +7,8 @@
 验证三件套（每轮结束前必须全绿）：
 
 ```bat
-build.bat                                   :: 体积红线 ≤ 100000（当前 96256）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–11
+build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 96256）
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–13
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
 

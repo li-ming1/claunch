@@ -1,7 +1,8 @@
 # 架构不变量（Enforceable Architecture）
 #
 # 这里每一条都来自一次真实教训。CI 与本机跑同一份脚本：
-#   pwsh -File docs\invariants.ps1                 # 需先 build.bat（要 claunch.exe）
+#   pwsh -File build.ps1                           # 编译（CI 跑同一份）
+#   pwsh -File docs\invariants.ps1                 # 需先 build.ps1（要 claunch.exe）
 #   pwsh -File docs\invariants.ps1 -SkipBinary     # 只做源码级检查
 #
 # 判据的唯一事实源在 docs/ARCHITECTURE.md（分段表、扩展手册）。本文件只是把
@@ -38,7 +39,7 @@ function Find-Dumpbin {
 }
 
 if (-not $SkipBinary) {
-    if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 build.bat" }
+    if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 pwsh -File build.ps1" }
 
     # 1 导入表恰好是这 7 个系统 DLL：多一个就是拖进了新的运行时
     $want = @('kernel32.dll', 'user32.dll', 'shell32.dll', 'gdi32.dll', 'imm32.dll',
@@ -283,6 +284,29 @@ if ($cd0 -lt 0 -or $cd1 -lt $cd0) {
         }
     }
     if ($stray.Count) { $fail += "前置声明必须只在「跨段契约」段，以下在别处: $($stray -join ' | ')" }
+}
+
+# 14 构建开关单一来源：产品的编译/链接命令行只住在 build.ps1。它曾经有三份副本
+#    （本地 build.bat、CI 的 run: 块、README），改一处另两处静默不变——最坑的是
+#    /D CLAUNCH_NOCRT 一类开关：少了它就能把无 CRT 二进制变回带 CRT，而 CI 只
+#    查导入表，未必能看出「本地装的和 CI 审的不是同一个东西」的能力差异。
+$root = Split-Path $PSScriptRoot -Parent
+$wf = Join-Path $root '.github/workflows/build.yml'
+if (!(Test-Path $wf)) {
+    $fail += '找不到 .github/workflows/build.yml（构建 SSOT 断言需要它）'
+} else {
+    $w = [IO.File]::ReadAllText($wf)
+    if ($w -notmatch '\./build\.ps1') { $fail += 'CI 必须调 build.ps1，不要把编译命令写回 workflow' }
+    if ($w -match '(?m)^\s*(cl|ml64)\s') { $fail += 'workflow 里出现了手写编译命令行（应只调 build.ps1）' }
+}
+foreach ($rel in (git -C $root ls-files -- '*.md' '*.yml' '*.ps1' '*.c')) {
+    if ($rel -eq 'build.ps1') { continue }
+    if (!($rel -like '*.md' -or $rel -like '*.yml' -or $rel -like '*.ps1' -or $rel -like '*.c')) { continue }
+    $body = [IO.File]::ReadAllText((Join-Path $root $rel))
+    # 只打「真的可以粘进终端的命令行」，不打散文里提到开关的注释
+    if ($body -match '(?m)^\s*(cl|ml64)\s+.*?(/link|/c\s)') {
+        $fail += "$rel 里抄了一份编译命令行（开关只该在 build.ps1）"
+    }
 }
 
 if ($fail) {

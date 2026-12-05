@@ -49,19 +49,17 @@
 
 ## 构建
 
-需要 Visual Studio 2022（含 C++ 工具集）与 Windows SDK。在
-*x64 Native Tools Command Prompt* 中执行：
+需要 Visual Studio 2022（含 C++ 工具集）与 Windows SDK。在仓库根目录：
 
-```bat
-ml64 /nologo /c /Fo claunch_chkstk.obj claunch.asm
-cl /nologo /std:c11 /W4 /O1 /GS /GL /utf-8 /D CLAUNCH_NOCRT claunch.c ^
-    /link /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS ^
-    /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:claunch.manifest /OUT:claunch.exe ^
-    claunch_chkstk.obj kernel32.lib user32.lib shell32.lib gdi32.lib imm32.lib advapi32.lib ole32.lib
+```powershell
+pwsh -File build.ps1
 ```
 
-CI（[.github/workflows/build.yml](.github/workflows/build.yml)）执行相同的命令，
-并额外断言导入表中不含 CRT 依赖。
+脚本自己找 `cl.exe` / `vsdevcmd.bat`（已在开发者命令行里就直接用 PATH 上的），
+不必手打编译命令——编译开关只存在 `build.ps1` 一处，CI 跑的也是这一份。
+
+产物：`claunch.exe`（无 CRT 依赖）、`claunch.map`（RVA→符号，`claunch_crash.txt` 靠它
+对号）、`claunch.pdb`。CI 只上传 `exe`，并额外断言导入表中不含 CRT 依赖。
 
 > `ml64` 的对象名要写成 `/Fo claunch_chkstk.obj`（**空格**，不是 `/Fo:…`）。
 > 冒号形式在这里会静默不产出文件且返回 0。

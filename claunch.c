@@ -6526,7 +6526,7 @@ static int AppMain(HINSTANCE inst)
 
 // ---------------------------------------------------------------- 无 CRT 入口
 // CLAUNCH_NOCRT：不链 CRT（libcmt/ucrt）的入口自举。开关在构建命令行里
-// 由 /D CLAUNCH_NOCRT + /NODEFAULTLIB + /ENTRY:wWinMainCRTStartup 打开（见 README）。
+// 由 /D CLAUNCH_NOCRT + /NODEFAULTLIB + /ENTRY:wWinMainCRTStartup 打开（见 build.ps1）。
 // 少掉的正是 CRT 的启动开销（空 GUI 程序的地板就有 102KB）
 #ifndef CLAUNCH_NOCRT
 // 链回 CRT 时的入口壳子：CRT 启动后调 wWinMain，我们只做 AppMain 的转发

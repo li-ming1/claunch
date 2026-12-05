@@ -11,25 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The repository ships no build script on purpose (local scripts hardcode
-      # VS install paths), so the two compile commands live here and in README.
-      # claunch.asm supplies __chkstk / __GSHandlerCheck and the four mem*
-      # routines, which is why vcruntime.lib is not linked at all.
-      - name: Setup MSVC (x64)
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
-
-      - name: Assemble asm shim
-        run: ml64 /nologo /c /Fo claunch_chkstk.obj claunch.asm
-
-      - name: Compile (no CRT)
-        run: >
-          cl /nologo /std:c11 /W4 /O1 /GS /GL /utf-8 /D CLAUNCH_NOCRT claunch.c
-          /link /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS
-          /LTCG /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:claunch.manifest
-          /OUT:claunch.exe claunch_chkstk.obj
-          kernel32.lib user32.lib shell32.lib gdi32.lib imm32.lib advapi32.lib ole32.lib
+      # 构建：本仓库唯一的编译入口是 build.ps1，CI 跑的是同一份——本地与 CI 共享
+      # 同一组 /D 与 /link 开关，不会出现「CI 绿、本地悄悄编出另一个二进制」。
+      # 它自己找 cl.exe / vsdevcmd.bat（msvc-dev-cmd 已经把 cl 放进 PATH）。
+      - name: Build claunch.exe
+        shell: pwsh
+        run: ./build.ps1
 
       - name: Assert no CRT dll in the import table
         shell: pwsh
