@@ -393,12 +393,12 @@ static int  g_pressCell = -1;   // 按下的格子：原地抬起=启动，拖�
 static BOOL g_dragging;         // 已越过拖动阈值
 static int  g_dropCell = -1;    // 拖动悬停的目标格（视图序号）
 static BOOL g_dropIn;           // 目标在格子区内（区外释放=取消）
-static int  g_dragToGrp = -1;   // 内部格子拖动的落组目标（悬停侧栏分组行；-1=不在分组上）
+static int  g_dropGrp = -1;    // 落组目标（悬停的侧栏分组行；-1=不在分组上）。内部排序
+                                // 拖动与外部 OLE 拖放共用：两条路径互斥（见下 g_extDrag）
 static BOOL g_extDrag;          // 外部 OLE 拖放悬停中：落点高亮与内部排序同源同款，
                                 // 与内部拖动互斥（OLE 拖动时光标捕获在拖放源）
 static BOOL g_oleOk;            // 当前 OLE 拖放的数据有可收格式（DragEnter 定，整场有效）
 static DWORD g_oleAllow;        // 拖放源允许的效果集合（DragEnter 入参 *ef，整场有效）
-static int  g_oleGrp = -1;      // 外部拖放悬停的侧栏分组行（落组目标；-1=不在分组上）
 static int  g_oleAutoDir;       // 拖放自动滚动方向（-1 上 +1 下，0 停）
 static POINT g_oleAutoPt;       // 自动滚动期间复算落点的最后光标（屏幕坐标）
 static BOOL g_dropOn;           // IDropTarget 已注册主窗（销毁时 Revoke）
@@ -1131,6 +1131,23 @@ static int GroupAt(POINT p)
         if (p.y >= r.top && p.y < r.bottom) return i;
     }
     return -1;
+}
+
+// 落点判定：内部排序拖动与外部 OLE 拖放共用同一把尺。两处各写一套时，
+// 「这一格算不算落点」「哪一行是落组目标」很快就各说一套，光标一侧又一套
+static BOOL InGridArea(POINT p)   // 网格区：侧栏与标题栏都不算
+{
+    return p.x >= g_sideW && p.y >= g_titleH;
+}
+
+static BOOL InSidebar(POINT p)    // 侧栏（含列表下方空白）
+{
+    return p.x < g_sideW && p.y >= g_titleH;
+}
+
+static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
+{
+    return InSidebar(p) ? GroupAt(p) : -1;
 }
 
 // 标题栏右侧按钮：1=钉住 2=关闭 3=设置（编码同 g_hoverBtn/g_pressBtn）。
@@ -3256,6 +3273,28 @@ static void InvalidateGroups(int a, int b)
     InvalidateRect(g_hwnd, &r, FALSE);
 }
 
+// 落点格高亮的差量刷新（两个目标都有效时合成一个外接矩形；-1 各自单发）
+static void SetDropCell(int nc, BOOL nin)
+{
+    if (nc == g_dropCell && nin == g_dropIn) return;
+    if (g_dropCell >= 0 && nc >= 0) InvalidateCells(g_dropCell, nc);
+    else {
+        InvalidateCell(g_dropCell);
+        InvalidateCell(nc);
+    }
+    g_dropCell = nc;
+    g_dropIn = nin;
+}
+
+// 落组高亮的差量刷新（内部拖动与外部拖放共用 g_dropGrp，故也共用此刷新）
+static void SetDropGroup(int gi)
+{
+    if (gi == g_dropGrp) return;
+    InvalidateGroup(g_dropGrp);
+    InvalidateGroup(gi);
+    g_dropGrp = gi;
+}
+
 static void InvalidateTitle(void)
 {
     RECT r = { 0, 0, g_cw, g_titleH };
@@ -3484,15 +3523,10 @@ static void PaintSidebar(HDC dc, const RECT *clip)
         RECT tr = { r.left + pad + inset, r.top, r.right - pad - inset, r.bottom };
         DrawTextW(dc, g_groups[i].name, -1, &tr,
                   DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-        // 分组重排的落点高亮（源行即当前选中行，已有底色，不重复画）
-        if (g_dragGroup && i == g_dropGroup && i != g_pressGroup)
-            FrameInset(dc, r, S_(2), g_brAccent);
-        // 外部拖放悬停的落组高亮：与重排落点同一视觉语言（accent 内框）
-        if (g_extDrag && i == g_oleGrp)
-            FrameInset(dc, r, S_(2), g_brAccent);
-        // 内部格子拖动的落组高亮：同一视觉语言
-        if (g_dragging && i == g_dragToGrp)
-            FrameInset(dc, r, S_(2), g_brAccent);
+        // 落组高亮：三种落点（重排/外部落组/内部落组）同一视觉语言，源行即当前
+        // 选中行时已有底色，不重复画
+        BOOL drop = i == g_dropGrp || (g_dragGroup && i == g_dropGroup && i != g_pressGroup);
+        if (drop) FrameInset(dc, r, S_(2), g_brAccent);
     }
 
     // 分组超出可视高度时，右侧画一个细滚动条，让“可以滚”看得见
@@ -5361,27 +5395,10 @@ static void OnMouseMove(HWND h, LPARAM l)
         if (g_dragging) {
             // 落点即槽位序号：CellAt 的间隙拒绝会被紧随的 SlotAt 兜底抵消
             // （原两段式等价于一次 SlotAt），这里一次算清
-            int nc = SlotAt(p);
-            BOOL nin = p.x >= g_sideW && p.y >= g_titleH;
-            if (nc != g_dropCell || nin != g_dropIn) {
-                // 新旧落点都有效时合成一个外接矩形：相邻格拖动每次移动
-                // 少发一个更新区（-1 表示窗外/网格外，各自单发即可）
-                if (g_dropCell >= 0 && nc >= 0) InvalidateCells(g_dropCell, nc);
-                else {
-                    InvalidateCell(g_dropCell);
-                    InvalidateCell(nc);
-                }
-                g_dropCell = nc;
-                g_dropIn = nin;
-            }
+            SetDropCell(SlotAt(p), InGridArea(p));
             // 拖到侧栏分组行 = 落组目标（与外部拖放落组同款语义）：行上高亮，
             // 抬起把条目移入该组。进侧栏时上面 SlotAt 已把格子落点清掉
-            int gt = (p.x < g_sideW && p.y >= g_titleH) ? GroupAt(p) : -1;
-            if (gt != g_dragToGrp) {
-                InvalidateGroup(g_dragToGrp);
-                InvalidateGroup(gt);
-                g_dragToGrp = gt;
-            }
+            SetDropGroup(DropGroupAt(p));
         }
     }
     if (g_pressGroup >= 0) {                 // 侧栏分组重排进行中
@@ -5473,7 +5490,7 @@ static void OnLButtonDown(HWND h, LPARAM l)
             g_dragging = FALSE;
             g_dropCell = -1;
             g_dropIn = FALSE;
-            g_dragToGrp = -1;
+            g_dropGrp = -1;
             SetCapture(h);
             return;
         }
@@ -5502,8 +5519,8 @@ static BOOL OnLButtonUp(void)
     if (g_pressCell < 0) return FALSE;
     int from = g_pressCell, to = g_dropCell;
     BOOL inGrid = g_dropIn, wasDrag = g_dragging;
-    int toGrp = g_dragToGrp;
-    g_pressCell = -1; g_dragging = FALSE; g_dropCell = -1; g_dropIn = FALSE; g_dragToGrp = -1;
+    int toGrp = g_dropGrp;
+    g_pressCell = -1; g_dragging = FALSE; g_dropCell = -1; g_dropIn = FALSE; g_dropGrp = -1;
     ReleaseCapture();
     if (!wasDrag) {
         LaunchView(from);
@@ -5564,9 +5581,9 @@ static void OnCaptureLost(void)
         InvalidateGroup(a);                   // 先清状态再失效：重绘时已无高亮
         if (b >= 0 && b != a) InvalidateGroup(b);
     }
-    if (g_dragToGrp >= 0) {
-        InvalidateGroup(g_dragToGrp);         // 捕获被夺：落组高亮一并擦掉
-        g_dragToGrp = -1;
+    if (g_dropGrp >= 0) {
+        InvalidateGroup(g_dropGrp);         // 捕获被夺：落组高亮一并擦掉
+        g_dropGrp = -1;
     }
 }
 
@@ -5578,7 +5595,7 @@ static void OnRButtonUp(LPARAM l)
     if (g_hoverCell >= 0) ShowCellMenu(g_hoverCell);   // 空格也给槽位菜单（插入/删除）
     else if (g_hoverGroup >= 0) {
         ShowGroupMenu(g_hoverGroup);
-    } else if (p.x < g_sideW && p.y >= g_titleH) {
+    } else if (InSidebar(p)) {
         ShowGroupMenu(-1);            // 侧边栏空白处（列表下方）：只给“新建分组”
     } else if (g_hoverBtn || p.y < g_titleH) {
         ShowTitleMenu();
@@ -5597,7 +5614,7 @@ static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
         ApplyCellBase(g_cellBase + (d > 0 ? 4 : -4));
         return;
     }
-    if (p.x < g_sideW && p.y >= g_titleH) {
+    if (InSidebar(p)) {
         // 侧栏：分组列表装得下时维持切组语义，装不下先滚列表（一行一拍）
         if (SidebarContentH() > g_ch - g_titleH) {
             g_grpScroll += d > 0 ? -g_grpH : g_grpH;
@@ -5605,7 +5622,7 @@ static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
             InvalidateSidebar();
             return;
         }
-    } else if (p.x >= g_sideW && p.y >= g_titleH) {
+    } else if (InGridArea(p)) {
         int maxS = ScrollMax();     // 格子区：内容超过一屏先滚格子，到头再切组
         if (maxS > 0 && (d > 0 ? g_scrollTo > 0 : g_scrollTo < maxS)) {
             int step = WHEEL_ROWS * RowPitch();
@@ -5945,30 +5962,14 @@ static void OleUpdateOver(POINTL ptl)
 {
     POINT p = { ptl.x, ptl.y };
     ScreenToClient(g_hwnd, &p);
-    // 侧栏分组行 = 落组目标（与 DropBegin 的 GroupAt 判定同一把尺）
-    int ng = (p.x < g_sideW && p.y >= g_titleH) ? GroupAt(p) : -1;
-    if (ng < 0) ng = -1;
-    if (ng != g_oleGrp) {
-        InvalidateGroup(g_oleGrp);     // vi<0 内部早退
-        InvalidateGroup(ng);
-        g_oleGrp = ng;
-    }
-    int nc = SlotAt(p);
-    BOOL nin = p.x >= g_sideW && p.y >= g_titleH;
-    if (nc != g_dropCell || nin != g_dropIn) {
-        if (g_dropCell >= 0 && nc >= 0) InvalidateCells(g_dropCell, nc);
-        else {
-            InvalidateCell(g_dropCell);
-            InvalidateCell(nc);
-        }
-        g_dropCell = nc;
-        g_dropIn = nin;
-    }
+    // 侧栏分组行 = 落组目标（与内部拖动用同一把尺）
+    SetDropGroup(DropGroupAt(p));
+    SetDropCell(SlotAt(p), InGridArea(p));
     // 网格上/下边缘 24px：自动滚动。拖放循环只在光标移动时来拍——
     // 光标停在边缘也要持续滚，靠 TIMER_DRAGSCROLL 自驱；滚动后按最后
     // 光标位置复算落点，高亮才跟得上内容位移
     int dir = 0;
-    if (p.x >= g_sideW && p.y >= g_titleH && p.y < g_ch) {
+    if (InGridArea(p) && p.y < g_ch) {
         if (p.y < g_titleH + S_(24)) dir = -1;
         else if (p.y >= g_ch - S_(24)) dir = 1;
     }
@@ -5983,10 +5984,10 @@ static void OleUpdateOver(POINTL ptl)
 
 static void OleClearOver(void)
 {
-    int oc = g_dropCell, og = g_oleGrp;
+    int oc = g_dropCell, og = g_dropGrp;
     g_dropCell = -1;
     g_dropIn = FALSE;
-    g_oleGrp = -1;
+    g_dropGrp = -1;
     g_oleAutoDir = 0;                  // 拖放结束：自动滚动一并停
     KillTimer(g_hwnd, TIMER_DRAGSCROLL);
     InvalidateCell(oc);                // vi<0 内部早退，无需判

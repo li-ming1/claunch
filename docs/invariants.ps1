@@ -331,6 +331,23 @@ foreach ($rel in (git -C $root ls-files -- '*.md' '*.yml' '*.ps1' '*.c')) {
     }
 }
 
+# 15 区域判据单一来源：光标落点属于侧栏/网格/标题栏的判断只住在布局段的
+#    InSidebar/InGridArea/DropGroupAt（GroupAt/CellAt 是它们的底）。这两条判据
+#    曾在内部拖动、外部拖放、右键、滚轮五处各抄一遍：改一处就有一处“光标算在
+#    网格区”与另一处不一致，表现为落点高亮、右键菜单、滚轮去向各说各一套
+$layStart = $src.IndexOf('// ---------------------------------------------------------------- 布局')
+if ($layStart -lt 0) {
+    $fail += '布局段找不到（段名改了？同步改 ARCHITECTURE.md 第 2 节与这里）'
+} else {
+    $layEnd = $src.IndexOf('// ----------------------------------------------------------------', $layStart + 10)
+    foreach ($m in [regex]::Matches($src, '\b(?:p|pt)\.x\s*[<>]=?\s*g_sideW')) {
+        if ($m.Index -lt $layStart -or $m.Index -ge $layEnd) {
+            $line = ($src.Substring(0, $m.Index) -split "`n").Count
+            $fail += "L$line 手写区域判据（应用 InSidebar/InGridArea/DropGroupAt）: $($m.Value)"
+        }
+    }
+}
+
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
