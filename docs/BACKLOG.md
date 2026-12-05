@@ -367,3 +367,15 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   反向验证过：注入一行直呼即红并报行号，恢复即绿。
 - **顺带**：`ForceForeground` 的调用点从 4 处降到 1 处（`ShowPanel` 内），
   前台抢占策略从此只有一处可改。
+
+## R29 · 删掉 CI 里与不变量 1 重复的 dumpbin 步骤；README 补齐三道门
+
+- **重复**：`.github/workflows/build.yml` 的 `Assert no CRT dll in the import table`
+  跑 `dumpbin /dependents` 再正则匹配 CRT——紧跟其后的 `docs/invariants.ps1`
+  不变量 1 已经用 dumpbin 严格比对「导入表恰好 7 个系统 DLL」，是前者的超集。
+  两道门重叠的坏处不止是慢：它让「CI 有本地没有的检查」成为可能，而这套门禁的
+  前提恰恰是「本地跑的 == CI 跑的」（ADR-006/ADR-009/ADR-015 一脉）。
+- **删除**：整段 CI 步骤 + 其内联脚本；不变量 1 是唯一判据。
+- **补文档**：README 只有 `pwsh -File build.ps1` 一行，没提两个门禁脚本——新来的
+  agent 读完 README 不知道本地该跑到哪算绿。现在「构建」节直接列出三道门，并写明
+  CI 跑的就是这三条、没有 CI 专有检查。

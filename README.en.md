@@ -77,8 +77,16 @@ are already in a dev prompt), so you never type the compile line by hand: the fl
 `build.ps1` only, and CI runs that same script.
 
 Outputs: `claunch.exe` (no CRT dependency), `claunch.map` (RVA to symbol, used to name
-addresses in `claunch_crash.txt`), `claunch.pdb`. CI uploads only the exe and additionally
-asserts the import table contains no CRT dependency.
+addresses in `claunch_crash.txt`), `claunch.pdb`. CI uploads only the exe.
+
+Before committing, run the full three-gate sequence (this is exactly what CI runs — there
+are no CI-only checks):
+
+```powershell
+pwsh -File build.ps1            # compile (incl. import-table / size diagnostics)
+pwsh -File docs/invariants.ps1  # architecture invariants (needs a fresh build)
+pwsh -File tests/run.ps1        # behavior probes (pure functions, no window)
+```
 
 > The `ml64` object name must be `/Fo claunch_chkstk.obj` — with a **space**, not `/Fo:…`.
 > The colon form silently produces no file yet returns 0.

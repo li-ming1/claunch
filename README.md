@@ -59,7 +59,15 @@ pwsh -File build.ps1
 不必手打编译命令——编译开关只存在 `build.ps1` 一处，CI 跑的也是这一份。
 
 产物：`claunch.exe`（无 CRT 依赖）、`claunch.map`（RVA→符号，`claunch_crash.txt` 靠它
-对号）、`claunch.pdb`。CI 只上传 `exe`，并额外断言导入表中不含 CRT 依赖。
+对号）、`claunch.pdb`。CI 只上传 `exe`。
+
+改完代码提交前跑完整三道门（CI 跑的就是这三条，没有 CI 专有的额外检查）：
+
+```powershell
+pwsh -File build.ps1            # 编译（含导入表/体积诊断）
+pwsh -File docs/invariants.ps1  # 架构不变量（需先编译）
+pwsh -File tests/run.ps1        # 行为探针（纯函数，不建窗口）
+```
 
 > `ml64` 的对象名要写成 `/Fo claunch_chkstk.obj`（**空格**，不是 `/Fo:…`）。
 > 冒号形式在这里会静默不产出文件且返回 0。
