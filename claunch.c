@@ -2655,6 +2655,14 @@ static void ForceForeground(HWND h)
     SetForegroundWindow(h);
 }
 
+// 窗口不透明度唯一写入口：g_alpha 是状态的唯一所有者，窗口只是它的渲染。
+// 从前 6 处各写一遍 SetLayeredWindowAttributes，其中两处还各自算 AlphaMax()，
+// 于是「状态里是 0、窗口上是满不透明」（OnCreate）这种不一致能悄悄活下来
+static void ApplyAlpha(void)
+{
+    SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+}
+
 // 淡入就位（唤醒与首启共用）：透明度从 0 起、淡入定时器启动、移出宽限清零
 static void StartFadeIn(void)
 {
@@ -2679,7 +2687,7 @@ static void StartFadeIn(void)
         return;
     }
     g_alpha = 0;
-    SetLayeredWindowAttributes(g_hwnd, 0, 0, LWA_ALPHA);
+    ApplyAlpha();
     g_fadeDir = 1;
     SetTimer(g_hwnd, TIMER_FADE, 12, NULL);
 }
@@ -2843,7 +2851,7 @@ static void StepFade(void)
         int amax = AlphaMax();
         g_alpha += 45;
         if (g_alpha >= amax) { g_alpha = amax; g_fadeDir = 0; KillTimer(g_hwnd, TIMER_FADE); }
-        SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+        ApplyAlpha();
     } else if (g_fadeDir < 0) {
         g_alpha -= 100;              // 消失比出现利落：淡入 45（柔），淡出 100（干脆）
         if (g_alpha <= 0) {
@@ -2861,7 +2869,7 @@ static void StepFade(void)
             if (g_cfgDirty) { g_cfgDirty = FALSE; SaveConfig(); }   // 心跳将停：待落盘的立即落
             TrimWS();
         } else {
-            SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+            ApplyAlpha();
         }
     }
 }
@@ -3078,7 +3086,7 @@ static void ApplyTheme(void)
     g_flashColor = C_TEXT;
     if (IsWindowVisible(g_hwnd) && g_fadeDir == 0) {
         g_alpha = AlphaMax();
-        SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+        ApplyAlpha();
     }
     InvalidateRect(g_hwnd, NULL, FALSE);
 }
@@ -5216,7 +5224,8 @@ static void OnCreate(HWND h)
     MakeFontsAndBrushes();
     SetWindowPos(h, g_pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetLayeredWindowAttributes(h, 0, (BYTE)AlphaMax(), LWA_ALPHA);
+    g_alpha = AlphaMax();   // 状态与窗口一致：显示与否由 ShowWindow/淡入决定
+    ApplyAlpha();
     DragAcceptFiles(h, TRUE);
     g_hookH = CreateThread(NULL, 0, HookThread, NULL, 0, &g_hookTid);
     SetTimer(h, TIMER_HIDE, HEARTBEAT_MS, NULL);
@@ -5961,11 +5970,10 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
             CoTaskMemFree(full);
         }
         DropFinish(h, &c);
-        GlobalUnlock(med.hGlobal);
-    } else if (cid) {
-        // 防御分支也要解锁：ReleaseStgMedium 的 GlobalFree 对加锁块无效，整块泄漏
-        GlobalUnlock(med.hGlobal);
     }
+    // 解锁只有这一处：ReleaseStgMedium 的 GlobalFree 对加锁块无效，漏解就是整块泄漏。
+    // 从前它在「合法数据」与「防御分支」各写一遍，新增分支时少写一次就是泄漏
+    if (cid) GlobalUnlock(med.hGlobal);
     // 尺寸/锁定防御分支：不合法数据静默丢弃（applied 保持 0），无收尾副作用
     ReleaseStgMedium(&med);
     return applied;
@@ -6088,7 +6096,7 @@ static void DragSteadyShow(void)
         g_fadeDir = 0;
         KillTimer(g_hwnd, TIMER_FADE);
         g_alpha = AlphaMax();
-        SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+        ApplyAlpha();
     }
 }
 

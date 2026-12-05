@@ -372,8 +372,22 @@ if (!$dt.Success) {
     }
 }
 
-if ($fail) {
-    $fail | ForEach-Object { Write-Host "FAIL: $_" }
+# 17 窗口不透明度单一入口：g_alpha 是唯一所有者，落到窗口只经 ApplyAlpha。
+#    从前六处各写一遍 SetLayeredWindowAttributes，其中两处各自算 AlphaMax()，
+#    于是 OnCreate 把窗口写成满不透明、状态里却是 0 的不一致活了下来
+$aa = [regex]::Match($src, 'static void ApplyAlpha\(')
+if (!$aa.Success) {
+    $fail += '显示段找不到 ApplyAlpha（窗口不透明度的唯一写入口被删了？）'
+} else {
+    $aaEnd = $src.IndexOf("`n}", $aa.Index)
+    foreach ($m in [regex]::Matches($src, 'SetLayeredWindowAttributes\s*\(')) {
+        if ($m.Index -ge $aa.Index -and $m.Index -lt $aaEnd) { continue }
+        $line = ($src.Substring(0, $m.Index) -split "`n").Count
+        $fail += "L$line 手写窗口不透明度（应用 ApplyAlpha；真需要就扩它，别在旁边再写一份）"
+    }
+}
+
+if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
 Write-Host 'architecture invariants: all hold'

@@ -209,3 +209,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
   `UndoPush`/`UndoPop` 的 `SZ_*` 与读写、属性对话框的 `DlgField f[...]`；
   持久化侧是 `SaveConfig`/`LoadConfig` 的 `Items` 五字段行。抄错其中任意一处都是
   静默数据丢失，所以不变量 2/11/12 与 `_Static_assert` 各自卡一段。
+
+17. 窗口不透明度单一入口：`g_alpha` 是唯一所有者，落到窗口只经显示段的
+    `ApplyAlpha()`（`SetLayeredWindowAttributes` 只许出现在它内部）。从前六处
+    各写一遍，其中两处各自算 `AlphaMax()`，于是「窗口是满不透明、状态里是 0」
+    的不一致（`OnCreate`）能悄悄活下来。
