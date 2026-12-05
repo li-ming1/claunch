@@ -2293,6 +2293,9 @@ static void LoadConfig(void)
     r.f = CreateFileW(g_ini, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     g_firstRun = (r.f == INVALID_HANDLE_VALUE);   // 无配置=首跑：托盘就绪后给引导气球
 
+    // 归位块只写「能被配置键覆盖」的状态：没写到的（如 g_cellBase、g_hotMods）
+    // 默认值归它们自己的声明/ScaleMetrics 所有，这里再写一遍就是第二个所有者。
+    // 本函数只在启动调一次，不存在「重载留旧值」的场景；真要加重载，先加归位
     g_pinned = FALSE;
     g_nItems = 0;                // 条目也从头开始：AddItemRaw 是追加式，重载不对零就会重复
     g_nGroups = 0;               // 分组完全用户自治：无内置“全部”，空配置兜底建“常用”

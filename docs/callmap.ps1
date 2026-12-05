@@ -24,6 +24,7 @@ $fn = @()
 for ($i = 0; $i -lt $n; $i++) {
     $l = $src[$i]
     if ($l -match '^\s*//' -or $l -match ';\s*(//.*)?$') { continue }
+    if ($l -match '^\s*typedef\b') { continue }   # 函数类型定义不是函数（否则会被认成 'int' 这类名字）
     if ($l -match '^(?:static\s+)?(?:[\w\*]+)\s+(?:\w+\s+)?(\w+)\s*\(' -or $l -match '^LRESULT\s+CALLBACK\s+(\w+)\s*\(') {
         $name = $Matches[1]
         if ($name -in @('if','for','while','switch','return')) { continue }
