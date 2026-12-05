@@ -57,6 +57,7 @@ $canaries = @(
     @{ N = '12b memcpy 尺寸字面量'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *a, WCHAR *b) { memcpy(a, b, 48); }'; E = '裸字面量当容量' }
     @{ N = '13 前置声明归位';   M = 'prepend'; F = 'claunch.c'; V = 'static void CanaryForward(void);';               E = '前置声明必须只在' }
     @{ N = '13b 契约段不重复声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void ClampToWorkArea(void);'; Rep = "static void ClampToWorkArea(void);`nstatic void ClampToWorkArea(void);"; E = '跨段契约段重复声明' }
+    @{ N = '13c 契约段不放实现';  M = 'replace'; F = 'claunch.c'; Find = 'static void BeginHide(BOOL force);'; Rep = "static void BeginHide(BOOL force);`nstatic void CanaryBody(void)`n{`n    int x = 0;`n}"; E = '跨段契约段里出现函数体' }
     @{ N = '14 构建开关 SSOT';  M = 'append';  F = 'README.md'; V = 'cl /c claunch.c /link';                          E = '抄了一份编译命令行' }
     @{ N = '15 单行文字入口';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(int dc) { SetBkMode(dc, TRANSPARENT); }'; E = '手写单行文字绘制' }
     @{ N = '16 区域判据';       M = 'prepend'; F = 'claunch.c'; V = 'int canary(POINT pt) { return pt.x < g_sideW; }'; E = '手写区域判据' }

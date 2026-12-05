@@ -320,6 +320,15 @@ if ($cd0 -lt 0 -or $cd1 -lt $cd0) {
     foreach ($dup in ($declNames | Group-Object | Where-Object Count -gt 1)) {
         $fail += "跨段契约段重复声明: $($dup.Name) x$($dup.Count)"
     }
+
+    # 13c 契约段只放声明：段头写着「只保留前置声明」，但函数体曾经就住在下面
+    #     （SyncAndSave/CloseToTray/ExitApp）——想找「谁提前用上后面的段」的人，
+    #     会先读到三段业务代码，然后再也不敢相信这段只装契约。
+    #     本仓的函数体开括号总在行首（不留 K&R 风格），所以列 0 的 `{` 就是函数体
+    foreach ($m in [regex]::Matches($cdBody, '(?m)^\{')) {
+        $line = ($src.Substring(0, $cd0 + $m.Index) -split "`n").Count
+        $fail += "L$line 跨段契约段里出现函数体（只放前置声明，实现回自己的段）"
+    }
 }
 
 # 14 构建开关单一来源：产品的编译/链接命令行只住在 build.ps1。它曾经有三份副本

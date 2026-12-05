@@ -492,31 +492,10 @@ static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
 static void ApplyTheme(void);        // 设置落地要重建整套 GDI（定义在资源节）
 
 // 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
-// 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它
-static void SyncAndSave(void)
-{
-    UpdateHoverText();
-    RefreshCard();
-    UpdateTrayTip();        // 提示文本是状态的派生视图（当前分组名等）：收尾时一并重算
-    InvalidateRect(g_hwnd, NULL, FALSE);
-    SaveConfig();
-}
-
-// 关闭按钮 / WM_CLOSE：有托盘图标时只隐藏到托盘，托盘图标不可用才真正退出
-static void CloseToTray(void)
-{
-    SaveConfig();
-    if (g_trayIcon) BeginHide(TRUE);
-    else DestroyWindow(g_hwnd);
-}
-
-
-static void ExitApp(void)
-{
-    SaveConfig();
-    DestroyWindow(g_hwnd);
-}
-
+// 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它（定义在条目与分组段）
+static void SyncAndSave(void);
+// 退出：先落盘再销毁主窗（定义在程序入口段，菜单的“退出”是唯一调用方）
+static void ExitApp(void);
 
 // ---------------------------------------------------------------- 工具
 // DPI 缩放：96 为基准、四舍五入（与 MulDiv 同语义，正数域逐值等价）。
@@ -1715,6 +1694,17 @@ static void EnsureIcon(int i)
 }
 
 // ---------------------------------------------------------------- 条目与分组
+// 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
+// 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它
+static void SyncAndSave(void)
+{
+    UpdateHoverText();
+    RefreshCard();
+    UpdateTrayTip();        // 提示文本是状态的派生视图（当前分组名等）：收尾时一并重算
+    InvalidateRect(g_hwnd, NULL, FALSE);
+    SaveConfig();
+}
+
 // 条目文本字段的唯一写入口：新建/换目标/粘贴三条路径共用，截断规则只此一处
 static void ItemSetText(Item *it, const WCHAR *name, const WCHAR *path,
                         const WCHAR *args, const WCHAR *tip)
@@ -2851,6 +2841,15 @@ static void BeginHide(BOOL force)
     g_pressBtn = 0;         // 隐藏时按压态一并作废，重新唤回不留残影
     g_fadeDir = -1;
     SetTimer(g_hwnd, TIMER_FADE, 12, NULL);
+}
+
+// 关闭按钮 / WM_CLOSE：有托盘图标时只隐藏到托盘，托盘图标不可用才真正退出。
+// 「关掉主窗」只有这一条路径（标题栏叉、WM_CLOSE）；卸载式的退出走 ExitApp
+static void CloseToTray(void)
+{
+    SaveConfig();
+    if (g_trayIcon) BeginHide(TRUE);
+    else DestroyWindow(g_hwnd);
 }
 
 // 把工作集裁到最小：任务管理器内存回到低位，触碰时按需软调入（CLaunch 同款策略）
@@ -6542,6 +6541,12 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
 }
 
 // ---------------------------------------------------------------- 程序入口
+static void ExitApp(void)
+{
+    SaveConfig();
+    DestroyWindow(g_hwnd);
+}
+
 static HWND g_searchHit = NULL;
 
 static BOOL CALLBACK FindLauncherCb(HWND h, LPARAM lp)
