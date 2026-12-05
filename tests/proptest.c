@@ -23,6 +23,13 @@
 //   P7 撤销栈的深度与顺序
 //      属性：满 UNDO_MAX 后丢**最旧**、保留最近 N 次；弹空后不再发；
 //      这是用户能感知的契约（“能撤销几步”），不是实现细节。
+//   P8 网格几何与命中的一致性（ColX/ColSnap/CellRect/SlotAt/CellAt/ScrollMax）
+//      属性：列缘严格递增、首列贴侧栏、末列右缘冲齐窗口（零头摊进间隙后）；
+//            整格内任意一点的 ColSnap 不得错列；可见格中心点命中回同一格且
+//            CellAt 与 SlotAt 同答（点击与拖动落点不允许各说一套）；格间空隙
+//            不是点击区；ScrollMax 只在装不下时非零且是行距的整数倍。
+//      来历：ColX/ColSnap/余数摊平/原点这四件事被反复重构（见 ADR-009/012/016），
+//            每次都是坐标，但一直没有几何属性守门。
 //
 // 用法: proptest [轮数]（默认 20000）
 
@@ -315,6 +322,131 @@ static void P6_DpiScale(void)
     g_dpi = save;
 }
 
+// ---------------------------------------------------------------- P8
+
+static int g_p8Cases;
+
+#define P8_BAD(...) do { printf("FAIL P8 %s ", g_p8Tag); printf(__VA_ARGS__); printf("\n"); g_fail = 1; } while (0)
+static char g_p8Tag[96];
+
+// 给定一组窗口/格子参数，把所有几何属性跑一遍
+static void P8_Layout(int cw, int ch, int cellBase, int gap, int sideW, int titleH, int nItems)
+{
+    snprintf(g_p8Tag, sizeof(g_p8Tag), "[%dx%d cb%d gp%d sw%d th%d n%d]",
+             cw, ch, cellBase, gap, sideW, titleH, nItems);
+    g_dpi = 96;                    // S_() 退化为恒等，参数就是像素
+    g_cw = cw; g_ch = ch;
+    g_cellBase = cellBase; g_gap = gap;
+    g_sideW = sideW; g_titleH = titleH;
+    UpdateCell();
+
+    g_nItems = nItems;
+    for (int i = 0; i < MAX_ITEMS; i++) {
+        g_items[i].name[0] = L'x'; g_items[i].name[1] = 0;
+        g_items[i].path[0] = i < nItems ? L'p' : 0;
+        g_items[i].path[1] = 0;
+        g_items[i].group = 0;
+    }
+    g_curGroup = 0;
+    g_filter[0] = 0;
+    ViewDirty();
+    g_scroll = 0; g_scrollTo = 0;
+    ClampScroll();
+
+    const int step = g_cell + g_gap;
+
+    // A 列缘：首列贴侧栏、严格递增、不越出右缘；零头摊平后末列冲齐
+    if (ColX(0) != g_sideW) P8_BAD("ColX(0)=%d != sideW %d", ColX(0), g_sideW);
+    for (int col = 0; col + 1 < g_cols; col++)
+        if (ColX(col + 1) <= ColX(col)) P8_BAD("ColX 不增: col%d %d → col%d %d", col, ColX(col), col + 1, ColX(col + 1));
+    if (ColX(g_cols - 1) + g_cell > g_cw)
+        P8_BAD("末列越出右缘: %d > %d", ColX(g_cols - 1) + g_cell, g_cw);
+    int rawTail = (g_cw - g_sideW - (g_cols - 1) * g_gap) - g_cols * g_cell;
+    if (rawTail >= 0 && ColX(g_cols - 1) + g_cell != g_cw)
+        P8_BAD("零头没摊平: 末列右缘 %d != %d", ColX(g_cols - 1) + g_cell, g_cw);
+
+    // B 整格内任意 x 的 ColSnap 不得错列（余数摊进间隙后列距不均匀）
+    for (int col = 0; col < g_cols; col++) {
+        int x0 = ColX(col);
+        int xs[3] = { x0, x0 + g_cell / 2, x0 + g_cell - 1 };
+        for (int k = 0; k < 3; k++) {
+            int est = (xs[k] - g_sideW) / step;      // 调用方给的是这一步除法
+            if (est < 0) est = 0;
+            if (est > g_cols - 1) est = g_cols - 1;
+            int got = ColSnap(xs[k], est);
+            if (got != col) P8_BAD("x=%d 落在列 %d 却命中 %d", xs[k], col, got);
+        }
+    }
+
+    // C 可见格中心点命中回同一格，且 CellAt 与 SlotAt 同答
+    int vis = ViewCount();
+    if (vis > g_slots) vis = g_slots;
+    for (int vi = 0; vi < vis; vi++) {
+        RECT r = CellRect(vi);
+        if (r.top < g_titleH || r.bottom > g_ch || r.left < g_sideW || r.right > g_cw) continue;
+        POINT p = { (r.left + r.right - 1) / 2, (r.top + r.bottom - 1) / 2 };
+        int c = CellAt(p), s = SlotAt(p);
+        if (c != vi) P8_BAD("格 %d 中心 (%ld,%ld) 点击命中 %d", vi, (long)p.x, (long)p.y, c);
+        if (s != vi) P8_BAD("格 %d 中心 (%ld,%ld) 落点 %d", vi, (long)p.x, (long)p.y, s);
+    }
+
+    // D 格间空隙不是点击区（保持原语义），带内纵向取第一行
+    if (g_gap > 1 && g_cell > 4)
+        for (int col = 0; col + 1 < g_cols; col++) {
+            int x = ColX(col) + g_cell + 1;
+            if (x >= ColX(col + 1)) continue;
+            POINT p = { x, g_titleH + 2 };
+            if (CellAt(p) != -1) P8_BAD("空隙 x=%d 命中格 %d", x, CellAt(p));
+        }
+
+    // E 任意点：CellAt 有命中则必须与 SlotAt 相同（拖动落点与点击不许分家）
+    for (int k = 0; k < 200; k++) {
+        POINT p = { g_sideW + (LONG)(rnd() % (unsigned)(g_cw - g_sideW + 1)),
+                    g_titleH + (LONG)(rnd() % (unsigned)(g_ch - g_titleH + 1)) };
+        int c = CellAt(p), s = SlotAt(p);
+        if (c >= 0 && s != c) P8_BAD("点 (%ld,%ld) 点击 %d 但落点 %d", (long)p.x, (long)p.y, c, s);
+    }
+
+    // F 滚动范围：装得下则为零、否则是行距整数倍，且钳制落在它上面
+    int maxS = ScrollMax();
+    if (ViewCount() <= g_slots && maxS != 0)
+        P8_BAD("装得下却可滚 %d（视图 %d 格 %d）", maxS, ViewCount(), g_slots);
+    if (maxS > 0 && maxS % step)
+        P8_BAD("滚动上限 %d 不是行距 %d 的整数倍", maxS, step);
+    g_scroll = maxS + 1000;
+    ClampScroll();
+    if (g_scroll != maxS) P8_BAD("钳制后 %d != ScrollMax %d", g_scroll, maxS);
+    g_scroll = 0;
+
+    g_p8Cases++;
+}
+
+static void P8_Grid(void)
+{
+    static const int cws[] = { 200, 640, 1024, 1917 };
+    static const int chs[] = { 120, 480, 769 };
+    static const int cbs[] = { 72, 96 };
+    static const int gps[] = { 0, 3, 5 };
+    static const int sws[] = { 84, 104 };
+    static const int ths[] = { 34, 40 };
+    static const int nsa[] = { 0, 1, 7, 37, 128 };
+    for (int a = 0; a < (int)ACNT(cws); a++)
+    for (int b = 0; b < (int)ACNT(chs); b++)
+    for (int c = 0; c < (int)ACNT(cbs); c++)
+    for (int d = 0; d < (int)ACNT(gps); d++)
+    for (int e = 0; e < (int)ACNT(sws); e++)
+    for (int f = 0; f < (int)ACNT(ths); f++)
+    for (int g = 0; g < (int)ACNT(nsa); g++)
+        P8_Layout(cws[a], chs[b], cbs[c], gps[d], sws[e], ths[f], nsa[g]);
+
+    // 再扫 400 组随机参数（窗口尺寸、单像素余数、128 格满载都靠这个覆盖）
+    for (int k = 0; k < 400; k++)
+        P8_Layout(200 + (int)(rnd() % 1800), 100 + (int)(rnd() % 800),
+                  48 + (int)(rnd() % 64), (int)(rnd() % 8),
+                  60 + (int)(rnd() % 60), 24 + (int)(rnd() % 24),
+                  (int)(rnd() % (MAX_ITEMS + 1)));
+}
+
 int main(int argc, char **argv)
 {
     int rounds = (argc > 1) ? atoi(argv[1]) : 20000;
@@ -337,12 +469,13 @@ int main(int argc, char **argv)
     P5_ScoreTable();
     P6_DpiScale();
     P7_UndoDepth();
+    P8_Grid();
 
-    printf("覆盖: P1 形状 %d / P2 接受 %d 拒绝 %d / P3 往返 %d / P4 排序 %d / P5 契约 %d / P6 DPI %d / P7 撤销 %d\n",
-           g_p1Rounds, g_p2Shapes, g_p2Rejected, g_p3Rounds, g_p4Rounds, g_p5Cases, g_p6Cases, g_p7Cases);
+    printf("覆盖: P1 形状 %d / P2 接受 %d 拒绝 %d / P3 往返 %d / P4 排序 %d / P5 契约 %d / P6 DPI %d / P7 撤销 %d / P8 布局 %d\n",
+           g_p1Rounds, g_p2Shapes, g_p2Rejected, g_p3Rounds, g_p4Rounds, g_p5Cases, g_p6Cases, g_p7Cases, g_p8Cases);
     if (g_p1Rounds == 0 || g_p2Shapes == 0 || g_p2Rejected == 0 ||
         g_p3Rounds == 0 || g_p4Rounds == 0 || g_p5Cases == 0 || g_p6Cases == 0 ||
-        g_p7Cases == 0) {
+        g_p7Cases == 0 || g_p8Cases == 0) {
         printf("FAIL 有条目一轮都没跑到（探针空转）\n");
         g_fail = 1;
     }
