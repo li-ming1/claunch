@@ -1,7 +1,7 @@
 # 治理任务池与进度
 
 工作方式：每轮一个闭环 = 扫描 → 定方案 → 行为基线 → 迁移全部调用方 → 删旧实现
-→ 复审 → 验证（build + `docs/invariants.ps1` + `tmp/` 探针）→ 加防回归约束 →
+→ 复审 → 验证（build + `docs/invariants.ps1` + `tests/run.ps1`）→ 加防回归约束 →
 记进度。**禁止只建新抽象不迁调用方**。
 
 并行 agent 的两条纪律（都是踩过的）：
@@ -16,7 +16,7 @@
 
 ```bat
 build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 96256）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–13
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–14
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
 
@@ -36,8 +36,9 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 因为机器上可能装着同名旧程序（`CLaunch.exe`），而旧版本进程不持互斥体；
 真正权威的判据是同名互斥体 `claunch_single_instance`，脚本也是用它探的。
 
-前两件查「形状」，第三件查「行为」。`tests/` 是入库的门禁集（不碰窗口/键鼠，
-换机器能跑）；`tmp/` 是真机 UI 探针的实验台（键鼠驱动、截图差分），两者不要混。
+`tests/` 是入库的门禁集（不碰窗口/键鼠，换机器能跑），`smoke.ps1` 查启动路径。
+真机 UI 探针（键鼠驱动、截图差分）没有入库，临时实验就写在一个已被 .gitignore
+的 `tmp/` 里，跑完删掉——不洁的实验台不进仓库。
 
 找「重复逻辑」用 `pwsh -File docs\seqdup.ps1`（发现工具，不是门禁）：报 3 语句序列
 在 ≥3 个函数里重现的地方，命中后每个都要过 Deletion Test 再决定是否归一。
@@ -92,6 +93,13 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 
 ## 已完成
 
+- [x] **R17 纵向几何四个入口**。`RowPitch()` / `RowTop(row)` / `RowAt(y)` /
+      `HitCol(p)`：行距（`g_cell+g_gap`，原 12 处裸算式）、行顶（原 4 处）、
+      行号反函数、`SlotAt`/`CellAt` 共用的命中开头（区域判断 + 列估计 + 余数
+      摊平校正，原两份逐字相同）。`WHEEL_ROWS=3` 替掉滚轮里的裸 3。体积不变。
+- [x] **P8 网格几何属性**（`tests/proptest.c`）：列缘递增/末列冲齐、ColSnap 不错列、
+      可见格中心 ↔ CellAt/SlotAt 同答、空隙不命中、任意点两者一致、ScrollMax 是
+      行距整数倍。1840 组参数；变异验证过（给 ColX 加 1px 漂移立刻变红）。
 - [x] **R16 界面设计 token 归一 + 四角描边修复**（ADR-016）。`TITLEBAR_H` /
       `WIN_RADIUS` / `HEARTBEAT_MS` 三个宏，替换主窗与两个对话框各写一份的
       `S_(34)`、描边 14 / 裁剪区 10 的分叉（四角 1px 描边被裁）、五处 `120`；
