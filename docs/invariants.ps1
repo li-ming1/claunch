@@ -459,6 +459,15 @@ if (!$sp.Success) {
         $line = ($src.Substring(0, $m.Index) -split "`n").Count
         $fail += "L$line 自己写面板显示（应用 ShowPanel，否则淡入/隐藏心跳会漏）"
     }
+
+    # 20b 唤醒前置：热键自愈 / 注册拖放目标 / 失效清理都是幂等且只在唤醒时该发生的事。
+    #     调用方各写一遍的后果不是“多跑一次”，而是**某条路径漏写**：拖放与钩子唤醒
+    #     曾经不注册 OLE 目标，首次由它们唤醒时面板根本接不住拖放。
+    foreach ($m in [regex]::Matches($src, '\b(?:HotkeyRetry|WakePrune)\s*\(\s*\)|InitOleDrop\s*\(\s*g_hwnd\s*\)')) {
+        if ($m.Index -ge $sp.Index -and $m.Index -lt $spEnd) { continue }
+        $line = ($src.Substring(0, $m.Index) -split "`n").Count
+        $fail += "L$line 唤醒前置（$($m.Value)）不在 ShowPanel 里（四条唤醒路径会各漏一条）"
+    }
     foreach ($m in [regex]::Matches($src, '(?<!static void )StartFadeIn\s*\(\s*\)')) {
         if ($m.Index -ge $sp.Index -and $m.Index -lt $spEnd) { continue }
         $line = ($src.Substring(0, $m.Index) -split "`n").Count

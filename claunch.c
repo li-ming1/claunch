@@ -2774,8 +2774,15 @@ static void HotkeyRetry(void)
 // 面板唤醒的唯一收尾：隐藏就显示（cmd 决定抢不抢激活）+ 淡入 + 重启隐藏心跳。
 // 四条唤醒路径（热键、贴边、拖放兜底、钩子）都走这里：少写一处就是「面板弹出来了，
 // 但心跳没重启，三秒后自己消失」。cmd 用哪个由调用方就近写理由。
+// 唤醒前置也在这里：三条都是幂等且只在唤醒时才该发生的事，调用方各自写一遍就会漏
+// （钩子/拖放唤醒路径就漏过——首次唤醒是钩子触发时拖放目标根本没注册）。
+// 顺序：热键自愈（可能弹气球）→ 注册拖放目标（可被命中前就位）→ 失效清理（最后做，
+// 它可能 SaveConfig，落在其他前置都跑完之后才不丢它们的写入）。
 static void ShowPanel(DWORD cmd, BOOL activate)
 {
+    HotkeyRetry();
+    InitOleDrop(g_hwnd);
+    WakePrune();
     if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, cmd);
     if (activate) ForceForeground(g_hwnd);
     StartFadeIn();
@@ -2784,9 +2791,6 @@ static void ShowPanel(DWORD cmd, BOOL activate)
 
 static void ShowLauncher(void)
 {
-    HotkeyRetry();
-    WakePrune();
-    InitOleDrop(g_hwnd);    // 唤醒即注册拖放目标（延迟初始化，见 InitOleDrop）
     POINT pt;
     GetCursorPos(&pt);
     RECT wr;
@@ -2814,9 +2818,6 @@ static BOOL WorkAreaAt(POINT pt, DWORD flags, RECT *out)
 
 static void ShowDocked(POINT pt)
 {
-    HotkeyRetry();
-    WakePrune();
-    InitOleDrop(g_hwnd);
     RECT wa;
     if (!WorkAreaAt(pt, MONITOR_DEFAULTTONEAREST, &wa)) return;
     RECT cur;
@@ -6361,8 +6362,6 @@ static void OnTimer(HWND h, WPARAM w)
         ci.cbSize = sizeof ci;
         if (GetCursorInfo(&ci) && ci.hCursor == LoadCursorW(NULL, IDC_IBEAM)) return;
         // 就地显示但不抢前台（SW_SHOWNA：前台一抢，拖放源的拖动就断了），位置不动
-        InitOleDrop(h);      // 先注册拖放目标再显示：可被命中时目标必已就位
-        WakePrune();
         ShowPanel(SW_SHOWNA, FALSE);   // SW_SHOWNA：抢了前台拖放就断了
     }
 }

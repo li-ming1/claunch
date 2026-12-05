@@ -16,7 +16,7 @@
 
 ```bat
 build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 96256）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–22（含 3b/6b/13b/19b）
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–23（含 3b/6b/13b/19b）
 pwsh -File docs\canary.ps1                  :: 门禁自检：每颗雷必须让对应不变量变红
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
@@ -458,3 +458,19 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   `invariants.ps1` 的编号集合与雷的编号集合，有检查无雷就红，除非显式写进
   `$noCanary`（当前仅二进制级的 1 与 5）。负向自测：向副本的 `invariants.ps1`
   追加一条假不变量 `# 99`，canary 当场红并点名 99。
+
+## R33 · 唤醒前置收进 `ShowPanel`（不变量 20b）
+
+- **病灶**：唤醒的「收尾」（显示 + 淡入 + 重启心跳）早就在 `ShowPanel` 里收口了，但唤醒
+  **前置**仍是每个调用方自带：`HotkeyRetry(); WakePrune(); InitOleDrop(g_hwnd);` 在
+  `ShowLauncher` / `ShowDocked` 各抄一遍，拖放兜底只抄了两条，钩子唤醒一条都没有。
+  后果不是浪费，而是**某条路径漏写**：首次唤醒若由钩子或拖放触发，`InitOleDrop` 从未跑过，
+  面板在可被命中时还没注册 OLE 目标——第一下发起的拖放会落在空处。
+- **做法**：三条幂等前置移进 `ShowPanel`，顺序写死并注释理由（热键自愈 → 注册拖放目标 →
+  失效清理最后，因为清理可能 `SaveConfig`）。五处调用点删除（`ShowLauncher` 3、
+  `ShowDocked` 3、拖放兜底 2）。`ShowDocked` 里 `WorkAreaAt` 失败时 `return` 在原来的位置，
+  前置已随 `ShowPanel` 后移，不会出现「算完位置才发现没注册拖放」。
+- **收益**：一处漏写就 bug 的一类问题消失；四条唤醒路径的差异只剩「命令 + 是否抢前台」。
+- **验证**：build 96256 B 不变；invariants 24 条 all hold；13 探针绿；canary 28/28。
+- **防回归**：新增不变量 20b（`HotkeyRetry()` / `WakePrune()` / `InitOleDrop(g_hwnd)`
+  只许出现在 `ShowPanel` 里）+ canary 雷；ARCHITECTURE 第 20 条同步写清前置归属。

@@ -65,6 +65,7 @@ $canaries = @(
     @{ N = '19 ADR 引用落地';   M = 'append';  F = 'docs/BACKLOG.md'; V = '参照 ADR-999。';                            E = '引用了不存在的 ADR' }
     @{ N = '19b 一个决策一个号'; M = 'append'; F = 'docs/DECISIONS.md'; V = '## ADR-012 · 金丝雀的重复号';            E = '出现了 2 次' }
     @{ N = '20 唤醒单一收尾';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { ShowWindow(g_hwnd, SW_SHOW); }'; E = '自己写面板显示' }
+    @{ N = '20b 唤醒前置';      M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { WakePrune(); }'; E = '唤醒前置' }
     @{ N = '21 清单与实现同步'; M = 'append';  F = 'docs/invariants.ps1'; V = '# 99 只在脚本里存在、文档里没有';       E = '已实现但没写进' }
     @{ N = '22 术语表与代码';   M = 'append';  F = 'docs/GLOSSARY.md'; V = '| 金丝雀 | `CanaryNoSuchId` | 无 | — |';  E = 'GLOSSARY 里的标识符' }
     @{ N = '23 窗口几何单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(RECT *r) { (void)FitRectToWorkArea(&(*r), 0, 0, 0, 0); }'; E = '用指针形参' }
