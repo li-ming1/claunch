@@ -176,6 +176,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define WM_TRAY             (WM_APP + 2)   // 托盘回调消息
 #define IDM_TRAY_SHOW       1101
 #define IDM_SETTINGS        1104    // 托盘「设置...」：打开设置页
+#define IDM_SWEEP           1105    // 托盘「清理失效项」：手动跑一次启动修剪的同一套判定
 #define IDM_THEME_DARK      1120    // 外观预设/自定义（托盘菜单与 WM_COMMAND 共用）
 #define IDM_THEME_LIGHT     1121
 #define IDM_THEME_CUSTOM    1122
@@ -2051,6 +2052,19 @@ static BOOL PruneInvalidItems(void)
     }
     if (removed) ClampScroll();
     return removed;
+}
+
+// 手动体检：与启动修剪同一套判定（PruneInvalidItems），回执说清删了几条。
+// 删除可撤销所以不弹确认框；U 盘/网络路径按同一策略跳过，回执里如实说明
+static void SweepCmd(void)
+{
+    int before = g_nItems;
+    BOOL removed = PruneInvalidItems();
+    if (removed) SaveConfig();
+    WCHAR msg[128];
+    if (removed) wfmt(msg, ACNT(msg), L"已清理 %d 个失效项（Ctrl+Z 可撤销）", before - g_nItems);
+    else         wcpy(msg, ACNT(msg), L"没有可清理的失效项（U 盘/网络路径不参与）");
+    TrayBalloon(msg);
 }
 
 static int AddGroup(const WCHAR *name)
@@ -4901,6 +4915,7 @@ static BOOL RunCommand(UINT id)
     switch (id) {
     case IDM_TRAY_SHOW:    ShowLauncher();                          return TRUE;
     case IDM_SETTINGS:     ShowSettingsDialog();                    return TRUE;
+    case IDM_SWEEP:        SweepCmd();                               return TRUE;
     case IDM_THEME_DARK:   SetThemePreset(THEME_DARK);              return TRUE;
     case IDM_THEME_LIGHT:  SetThemePreset(THEME_LIGHT);             return TRUE;
     case IDM_THEME_CUSTOM: ShowAppearanceDialog(g_hwnd);            return TRUE;
@@ -4917,6 +4932,7 @@ static void TrayShowMenu(void)
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, IDM_TRAY_SHOW, L"显示主面板");
     AppendMenuW(m, MF_STRING, IDM_SETTINGS, L"设置...");
+    AppendMenuW(m, MF_STRING, IDM_SWEEP, L"清理失效项");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
     RunCommand(PopupAt(m));
