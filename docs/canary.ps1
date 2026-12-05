@@ -10,6 +10,10 @@
 #   pwsh -File docs/canary.ps1
 #   pwsh -File docs/canary.ps1 -Only '8','22'    # 只跑指定几条
 #
+# 雷种在**临时副本**里，永不碰工作区：早先直接在仓里改再还原，一次
+# `| Select-Object -First 1` 就能在种雷后把进程杀掉，工作区带着一句假话继续演化。
+# 隔离副本 + 只在副本里跑，把「还原」这件事变成根本不存在。
+#
 # 不做 canary 的两条：不变量 1（导入表）与 5（体积预算）看的是编译产物，得先改
 # 源码再重建二进制才谈得上「种雷」，跑一轮要几秒×20，留给 CI 的整链路足够。
 # 它们本身是几十行的直读判定，看一眼就知道会不会失效。
@@ -17,9 +21,20 @@ param([string[]]$Only)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-Set-Location $root
-$inv = Join-Path $root 'docs/invariants.ps1'
 $utf8 = New-Object System.Text.UTF8Encoding($false)     # 仓库里所有源文件都是无 BOM UTF-8
+
+# 副本：所有源码与文档（不要 .git、不要产物）。仓库不到 1MB，拷一份比写备份/回滚逻辑便宜得多
+$work = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID"
+$skip = '\\.git\\|\\obj\\|\\bin\\'
+if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+foreach ($f in @(Get-ChildItem -Path $root -Recurse -File | Where-Object {
+            $_.FullName -notmatch $skip -and $_.Extension -ne '.exe' })) {
+    $dst = Join-Path $work $f.FullName.Substring($root.Length + 1)
+    New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
+    Copy-Item $f.FullName $dst
+}
+$inv = Join-Path $work 'docs/invariants.ps1'
+Set-Location $work
 
 # Mode：prepend / append / replace / create
 #   prepend/append 不用锚点：文件首尾天然唯一，不写正则也不怕锚点改名
@@ -35,7 +50,9 @@ $canaries = @(
     @{ N = '9  契约名存在性';   M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI CanaryContractFn`'; E = '契约名在代码里找不到' }
     @{ N = '10 设置页四路径';   M = 'replace'; F = 'claunch.c'; Find = 'case IDS_THEME_DARK:'; Rep = 'case IDS_THEME_DARKX:'; E = '设置页控件建了但没行为' }
     @{ N = '11 撤销快照同构';   M = 'replace'; F = 'claunch.c'; Find = 'memcpy(w, g_items[i].tip, SZ_ITEM_TIP)'; Rep = 'memcpy(w, g_items[i].tip, SZ_ITEM_ARGS)'; E = '读写不同构' }
+    @{ N = '11b 宽度必须是 SZ_ 表成员'; M = 'replace'; F = 'claunch.c'; Find = ', SZ_ITEM_TIP)'; Rep = ', SZ_CANARY_TIP)'; E = '不在 SZ_ 定义表' }
     @{ N = '12 容量字面量';     M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *p) { wcpy(p, 64, p); }';      E = '容量实参是字面量' }
+    @{ N = '12b memcpy 尺寸字面量'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *a, WCHAR *b) { memcpy(a, b, 48); }'; E = '裸字面量当容量' }
     @{ N = '13 前置声明归位';   M = 'prepend'; F = 'claunch.c'; V = 'static void CanaryForward(void);';               E = '前置声明必须只在' }
     @{ N = '14 构建开关 SSOT';  M = 'append';  F = 'README.md'; V = 'cl /c claunch.c /link';                          E = '抄了一份编译命令行' }
     @{ N = '15 单行文字入口';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(int dc) { SetBkMode(dc, TRANSPARENT); }'; E = '手写单行文字绘制' }
@@ -43,16 +60,19 @@ $canaries = @(
     @{ N = '17 不透明度入口';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { SetLayeredWindowAttributes(0, 0, 0, 0); }'; E = '手写窗口不透明度' }
     @{ N = '18 探针清单同步';   M = 'create';  F = 'tests/canary_bogus.c'; V = 'int canary_stray;';                     E = '没登记进 tests/run.ps1' }
     @{ N = '19 ADR 引用落地';   M = 'append';  F = 'docs/BACKLOG.md'; V = '参照 ADR-999。';                            E = '引用了不存在的 ADR' }
+    @{ N = '19b 一个决策一个号'; M = 'append'; F = 'docs/DECISIONS.md'; V = '## ADR-012 · 金丝雀的重复号';            E = '出现了 2 次' }
     @{ N = '20 唤醒单一收尾';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { ShowWindow(g_hwnd, SW_SHOW); }'; E = '自己写面板显示' }
     @{ N = '21 清单与实现同步'; M = 'append';  F = 'docs/invariants.ps1'; V = '# 99 只在脚本里存在、文档里没有';       E = '已实现但没写进' }
     @{ N = '22 术语表与代码';   M = 'append';  F = 'docs/GLOSSARY.md'; V = '| 金丝雀 | `CanaryNoSuchId` | 无 | — |';  E = 'GLOSSARY 里的标识符' }
 )
 
 $bad = 0
-$dirtyBefore = git status --porcelain
+$ran = 0
+try {
 foreach ($c in $canaries) {
     if ($Only -and ($Only -notcontains ($c.N -split '\s+')[0])) { continue }
-    $path = Join-Path $root $c.F
+    $ran++
+    $path = Join-Path $work $c.F
     $orig = if (Test-Path $path) { [IO.File]::ReadAllBytes($path) } else { $null }
     $text = if ($orig) { $utf8.GetString($orig) } else { '' }
     $mutated = switch ($c.M) {
@@ -69,7 +89,7 @@ foreach ($c in $canaries) {
     }
     try {
         [IO.File]::WriteAllBytes($path, $utf8.GetBytes($mutated))
-        $out = (& pwsh -NoProfile -File $inv 2>&1 | Out-String)
+        $out = (& pwsh -NoProfile -File $inv -SkipBinary 2>&1 | Out-String)
         if ($out -notmatch 'FAIL:') {
             $bad++
             Write-Host "FAIL $($c.N): 种了雷却还是绿的——这条不变量已经失效（$($c.F)）"
@@ -84,10 +104,11 @@ foreach ($c in $canaries) {
         if ($orig) { [IO.File]::WriteAllBytes($path, $orig) } else { Remove-Item $path -Force -ErrorAction SilentlyContinue }
     }
 }
-
-# 兜底：任何一次 canary 漏了还原，工作区就会带着一句假话继续演化
-$dirty = git status --porcelain | Where-Object { $dirtyBefore -notcontains $_ }
-if ($dirty) { $bad++; Write-Host "FAIL canary 没还原干净：`n$dirty" }
-
+} finally {
+    Set-Location $root
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+}
+# -Only 写错了一个都跑不了的话，上面的循环会安静地报绿——同一个假绿陷阱换了地方
+if (-not $ran) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
 Write-Host $(if ($bad) { "canary FAILED: $bad 条" } else { 'canary: 每条不变量都能炸（门禁有效）' })
 exit $(if ($bad) { 1 } else { 0 })

@@ -155,13 +155,16 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 10. 设置页四路同步：`CreateSettingsPage` 建的每个自绘控件必须在
     `HandleSettingsCommand` 里有 `case`，反之亦然（漏了就是白按钮）。
 11. 撤销快照读写同构：`UndoPush` 写进去的字段宽度序列必须与 `UndoPop`
-    读回来的一一对应，且算长表达式包含写进去的每种宽度（宽度由
+    读回来的一一对应，且算长表达式与写入序列**双向**包含对方用到的宽度（宽度由
     `SZ_* ((int)sizeof(...))` 从 `Item`/`Group` 派生，改字段尺寸不会再三处错位）。
+    每个用到的宽度都必须是 `#define SZ_*` 定义表的成员：两端同时换成字面量 `4` 时
+    两侧依然「同构」，但尺寸的真源头从 `sizeof` 退化成两份抄写。
 12. 容量参数不写字面量：形参名 `int cch/cap` 的函数（`wcpy/wcat/wfmt/wfmtv/SafeField/
     NameInitials/NameFromPath/SelfPath/AbsPath/RdLine/RegValueToPath/QueryAutostart/
-    BuildTrayTip/ModsName/HotkeyName`）其容量实参、`DlgField` 初始化的容量列，以及
-    截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`，都必须是 `ACNT(目标数组)`
-    （现算的派生表达式除外）。否则数组尺寸就有第二份手抄副本：写短了静默截断，
+    BuildTrayTip/ModsName/HotkeyName`）其容量实参、`DlgField` 初始化的容量列、
+    截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`，以及 `memcpy/memmove/CopyMemory/
+    RtlCopyMemory` 的字节数位，都必须是 `ACNT(目标数组)` / `SZ_*`（现算的派生表达式除外）。
+    否则数组尺寸就有第二份手抄副本：写短了静默截断，
     写长了越界写，比较写错则把“已截断”当成“成功”。这一条由**签名**发现带缓冲的
     函数，不维护白名单：新加一个 `int cch` 函数，检查自动覆盖它。写进调用方
     缓冲的函数显式收 `int cch`，因为数组参数在函数内已退化成指针、`ACNT` 失效。
@@ -185,9 +188,11 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     于是「窗口写成满不透明、状态里却是 0」的不一致活了下来。
 18. 探针清单与文件同步：`tests/run.ps1` 的 `$probes` 必须与 `tests/*.c` 一一对应。
     新增一个 `tests/xxx.c` 却忘了登记，探针就永不运行——比没有探针更糟（假绿）。
-19. ADR 引用必须落地：`BACKLOG.md` / 本文件 / README 里写的 `ADR-NNN` 必须在
-    `DECISIONS.md` 里有定义。这个仓库已两次出现「引用了不存在的 ADR」（ADR-007、
-    ADR-023/024）：读者跳过去发现空，等于把决策上下文丢了。
+19. ADR 引用必须落地且一号一条：`BACKLOG.md` / 本文件 / README 里写的 `ADR-NNN` 必须在
+    `DECISIONS.md` 里有定义，且同号不得出现两次。这个仓库已两次出现「引用了不存在的
+    ADR」（ADR-007、ADR-023/024）：读者跳过去发现空，等于把决策上下文丢了；而重复号
+    更阴——同一个决策两份记录，改了签名只跟着新写的那份走（ADR-021/024 实际发生过）。
+    作废时留墓碑（`## ADR-NNN ·（已并入 …）`）不重编，引用就不会断。
 20. 面板唤醒单一收尾：显示 + 淡入 + 重启隐藏心跳只在显示段的 `ShowPanel(cmd, activate)`
     里做（带显示命令的 `ShowWindow(g_hwnd, …)` 与 `StartFadeIn()` 都只许在那里出现）。
     热键/贴边/拖放兜底/钩子四条唤醒路径曾各写一遍，唆一条就是「面板弹出来三秒后

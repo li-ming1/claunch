@@ -127,6 +127,9 @@ $capSites += [regex]::Matches($src, '(?m)\bExpandEnvironmentStringsW\([^,\r\n]+,
 $capSites += [regex]::Matches($src, '(?m)\{\s*L"[^"]*",\s*[^,\r\n]+,\s*(?:\d+|MAX_PATH)\s*,')
 # 同一份容量的第三个副本：截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`
 $capSites += [regex]::Matches($src, '(?m)\b(wfmt|wcpy|wcat)\([^;\r\n]*\)\s*[<>]=?\s*(?:\d+|MAX_PATH)\b')
+# 字节搬运 API 的尺寸位：memcpy(dst, src, 48) 里的 48 是不经过 cch 形参的容量副本，
+# 也是「把 SZ_ITEM_PATH 换回 48」最自然的入口。目前全仓 0 处违规（都是 SZ_* / sizeof）
+$capSites += [regex]::Matches($src, '(?m)\b(memcpy|memmove|CopyMemory|RtlCopyMemory)\s*\([^;\r\n]*?,\s*(?:\d+|MAX_PATH)\s*[,)]')
 foreach ($m in $capSites) { $fail += "裸字面量当容量: $($m.Value.Trim())" }
 
 # 4 单一大编译单元：拆文件会掉 /GL /LTCG 的跨函数优化，也动摇「单文件」卖点
@@ -279,6 +282,16 @@ if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1 -or $up3 -lt $up2) {
         foreach ($n in @($w | Sort-Object -Unique)) {
             if ($sizeLine -notmatch "\b$n\b") { $fail += "撤销快照算长表达式漏了 $n（分配会短一截）" }
         }
+        # 宽度必须是 SZ_* 定义表里的成员：把两端同时改成字面量 4，两侧仍然「同构」，
+        # 但尺寸的真源头从 sizeof 退化成两份抄写——这正是这条不变量要防的东西
+        $szDefs = @([regex]::Matches($src, '(?m)^#define\s+(SZ_[A-Z_]+)\s') | ForEach-Object { $_.Groups[1].Value })
+        foreach ($n in @($w | Sort-Object -Unique)) {
+            if ($szDefs -notcontains $n) { $fail += "撤销快照用了不在 SZ_ 定义表里的宽度 $n" }
+        }
+        # 反方向也要：算长里出现、快照里没写的宽度，说明某一侧悄悄换成了字面量
+        foreach ($n in @((& $tok $sizeLine) | Sort-Object -Unique)) {
+            if ($w -notcontains $n) { $fail += "撤销快照算长含 $n 但没写进快照（或写的时候换了字面量）" }
+        }
     }
 }
 
@@ -322,10 +335,14 @@ if (!(Test-Path $wf)) {
     if ($w -notmatch '\./build\.ps1') { $fail += 'CI 必须调 build.ps1，不要把编译命令写回 workflow' }
     if ($w -match '(?m)^\s*(cl|ml64)\s') { $fail += 'workflow 里出现了手写编译命令行（应只调 build.ps1）' }
 }
-foreach ($rel in (git -C $root ls-files -- '*.md' '*.yml' '*.ps1' '*.c')) {
+# 扫全部源码与文档（不调 git：这条判定只关心「仓里有没有第二份命令行」，
+# 而不在于它是否被提交；顺带让本脚本能在任意副本目录里跑，canary 才能隔离运行）
+$srcFiles = Get-ChildItem -Path $root -Recurse -File -Include *.md, *.yml, *.ps1, *.c |
+            Where-Object { $_.FullName -notmatch '\\\.git\\' }
+foreach ($f in $srcFiles) {
+    $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
     if ($rel -eq 'build.ps1') { continue }
-    if (!($rel -like '*.md' -or $rel -like '*.yml' -or $rel -like '*.ps1' -or $rel -like '*.c')) { continue }
-    $body = [IO.File]::ReadAllText((Join-Path $root $rel))
+    $body = [IO.File]::ReadAllText($f.FullName)
     # 只打「真的可以粘进终端的命令行」，不打散文里提到开关的注释
     if ($body -match '(?m)^\s*(cl|ml64)\s+.*?(/link|/c\s)') {
         $fail += "$rel 里抄了一份编译命令行（开关只该在 build.ps1）"
@@ -411,6 +428,11 @@ if (!$pm.Success) {
 $decisions = Get-Content 'docs/DECISIONS.md' -Raw
 $defined = @([regex]::Matches($decisions, '(?m)^## ADR-(\d+)') | ForEach-Object { [int]$_.Groups[1].Value })
 if ($defined.Count -eq 0) { $fail += 'docs/DECISIONS.md 里没解析出任何 ADR 定义' }
+# 19b 一个决策一个号：同号两条 ADR 就是同一个决策的两份记录，早晚分歧（ADR-021/024
+#     实测过：改了函数签名只跟着新写的那份改，旧那份静默变成假话）。作废时留墓碑，不重编。
+foreach ($d in @($defined | Group-Object | Where-Object { $_.Count -gt 1 })) {
+    $fail += "docs/DECISIONS.md 里 ADR-$('{0:000}' -f [int]$d.Name) 出现了 $($d.Count) 次（一个决策一个号，作废的留墓碑）"
+}
 foreach ($doc in 'docs/BACKLOG.md', 'docs/ARCHITECTURE.md', 'README.md', 'README.en.md') {
     if (!(Test-Path $doc)) { continue }
     $raw = Get-Content $doc -Raw

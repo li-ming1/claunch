@@ -26,6 +26,13 @@ jobs:
         shell: pwsh
         run: ./docs/invariants.ps1
 
+      # 门禁的自检：每条不变量在临时副本里种一颗必炸的雷，炸不响就说明那条门禁
+      # 已经腐了（正则改字、段名改词、函数改名，都会让它静默地永远绿）。
+      # 没有这一步，「绿」只说明脚本跑完了，不说明它检查了东西。
+      - name: Canary the invariant gates
+        shell: pwsh
+        run: ./docs/canary.ps1
+
       # 行为门禁：`#include "../claunch.c"` 的纯函数探针（不建窗口、不碰键鼠，换机器能跑）。
       # 与 invariants 分工：那边查「形状」（分段表/契约/状态归属），这边查「行为」
       # （名字推导、搜索打分、配置读写、行缓冲、格式化、解析器对抗）。同一条命令
