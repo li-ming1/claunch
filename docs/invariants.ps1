@@ -297,6 +297,15 @@ if ($cd0 -lt 0 -or $cd1 -lt $cd0) {
         }
     }
     if ($stray.Count) { $fail += "前置声明必须只在「跨段契约」段，以下在别处: $($stray -join ' | ')" }
+
+    # 12b 契约段内不重复：同名声明两份，改签名时只改到一份的概率是 1/2。
+    #     它不影响编译（C 容忍重复同形声明），所以只能靠机器盯
+    $cdBody = $src.Substring($cd0, $cd1 - $cd0)
+    $declNames = [regex]::Matches($cdBody, '(?m)^static\s+[\w\*]+\s+(\w+)\s*\(') |
+                 ForEach-Object { $_.Groups[1].Value }
+    foreach ($dup in ($declNames | Group-Object | Where-Object Count -gt 1)) {
+        $fail += "跨段契约段重复声明: $($dup.Name) x$($dup.Count)"
+    }
 }
 
 # 14 构建开关单一来源：产品的编译/链接命令行只住在 build.ps1。它曾经有三份副本

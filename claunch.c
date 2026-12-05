@@ -480,14 +480,13 @@ static void UpdateTrayTip(void);
 static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n);
 static void ShowSettingsDialog(void);         // 设置页：标题栏齿轮与托盘「设置...」共用
 static void CloseSettings(void);              // 主面板收起/退出时一并关设置页
-static void RefreshSettings(void);            // 外部改动状态后刷新设置页控件
+static void RefreshSettings(void);            // 外部改动状态后刷新设置页控件（缩放/主题落地也走它）
 static void SetThemePreset(int preset);
 static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再开也不能启用主窗
 static void ToggleAutostart(void);
 static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
 static void ApplyTheme(void);        // 设置落地要重建整套 GDI（定义在资源节）
-static void RefreshSettings(void);   // 缩放/主题落地后刷新已开的设置页读数
 
 // 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
 // 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它
@@ -696,6 +695,14 @@ static int ClampCellBase(int v)
 static int ClampOpacity(int v)
 {
     return v < OPACITY_MIN ? OPACITY_MIN : v > OPACITY_MAX ? OPACITY_MAX : v;
+}
+
+// 当前分组序号的唯一钳制点。合法域是 [0, g_nGroups)：越上界时夹到末组而不是
+// 跳回首组——删掉末组、配置里留个越界号，用户看到的都应该还是“原来那片”
+static int ClampGroup(int v)
+{
+    if (g_nGroups <= 0) return 0;
+    return v < 0 ? 0 : v >= g_nGroups ? g_nGroups - 1 : v;
 }
 
 
@@ -2010,8 +2017,7 @@ static void DeleteGroup(int i)
         if (g_items[k].group > i) g_items[k].group--;
     // 当前组跟着编号平移走：否则删掉前面的组后，视图会莫名跳到别的组
     if (g_curGroup > i) g_curGroup--;
-    if (g_curGroup >= g_nGroups) g_curGroup = g_nGroups - 1;
-    if (g_curGroup < 0) g_curGroup = 0;
+    g_curGroup = ClampGroup(g_curGroup);
     ViewDirty();
     ClampScroll();
     RefreshCard();       // 视图/分组列表变了：悬停目标可能已失效，卡片重算
@@ -2370,7 +2376,7 @@ static void LoadConfig(void)
     }
     if (r.f != INVALID_HANDLE_VALUE) CloseHandle(r.f);
     if (g_nGroups < 1) AddGroup(L"常用");   // 空配置/全删光：兜底建首组
-    if (g_curGroup < 0 || g_curGroup >= g_nGroups) g_curGroup = 0;
+    g_curGroup = ClampGroup(g_curGroup);
     ViewDirty();
 
     int x = 0, y = 0, cx = 0, cy = 0;
