@@ -3181,7 +3181,10 @@ static void SettleDocked(void)
                  SWP_NOZORDER | SWP_NOACTIVATE);
     BOOL hor = (g_dock == DOCK_TOP || g_dock == DOCK_BOTTOM);
     int pos = hor ? wr.left - wa.left : wr.top - wa.top;
-    if (pos != g_dockPos || g_dock != od) { g_dockPos = pos; SaveConfig(); }
+    if (pos != g_dockPos || g_dock != od) {
+        g_dockPos = pos; SaveConfig();
+        RefreshSettings();      // 设置页开着时五枚「贴边唤出」胶囊跟着走
+    }
 }
 
 // ---------------------------------------------------------------- 资源

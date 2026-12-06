@@ -806,6 +806,13 @@ if ($src -notmatch 'HWND other = \(owner == g_hwnd\)' -or
     $src -notmatch 'IsWindow\(other\)\) EnableWindow\(other, TRUE\)') {
     $fail += 'RunModal 不再成对禁/放另一扇窗（模态期间另一扇可点：外观框会把它这期间的改动盖回去）'
 }
+# 37 拖面板贴边改的是 g_dock 本身，而「贴边唤出」的选中态是绘制出来的（PillOn），
+#    不会跟变量走。设置页开着（它非模态，面板一直能用）时把标题栏拖到屏幕边缘，
+#    磁盘上已是 Dock=1、胶囊还停在旧选中，两套说法维持到下次打开设置页
+$dockBody = [regex]::Match($src, '(?s)static void SettleDocked\(void\)\s*(.*?)\r?\n\}').Groups[1].Value
+if ($dockBody -notmatch 'RefreshSettings\(\)') {
+    $fail += 'SettleDocked 改 g_dock 后未刷新设置页胶囊'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
