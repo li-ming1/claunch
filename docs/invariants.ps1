@@ -856,9 +856,21 @@ if ($lvBody -notmatch 'vi == lastVi' -or $lvBody -notmatch 'lastVi = vi' -or
 #    （"C:\a\"）的项目，名字段为空——面板上就是一格没字的砖，图标还在、
 #    悬停文字变成“ · 常用”。兜底必须写在 NameFromPath 里（唯一取名处），
 #    不许分叉到各调用方去各自补
-$nfBody = [regex]::Match($src, '(?s)static void NameFromPath\(const WCHAR \*path, WCHAR \*out, int cch\)\s*(.*?)\r?\n\}').Groups[1].Value
+$nfBody = [regex]::Match($src, '(?s)static void NameFromPath\(const WCHAR \*path, WCHAR \*out, int cch\)\s*\{(.*?)\r?\n\}').Groups[1].Value
 if ($nfBody -notmatch 'if \(!out\[0\]\) \{' -or $nfBody -notmatch 'out\[--m\] = 0') {
     $fail += 'NameFromPath 缺“空名字退回路径”的兜底（盘根/尾随分隔符会变成无名格子）'
+}
+# 43 不变量 42 管的是“从路径取名”这个函数，而配置里 N= 是可手改成空的：那类条目
+#    的路径是好的、名字却空，仍然是一格没字的砖。条目文字只有一个入口 ItemSetText
+#    （新建/换目标/粘贴/ini 读入四处都过它），兜底要落在那里——不许各调用方各自补。
+#    分组名同理：G0= 空一个，页签就看不见，点了也不知在哪页
+$istBody = [regex]::Match($src, '(?s)static void ItemSetText\(Item \*it.*?\r?\n\}').Value
+if ($istBody -notmatch 'if \(!it->name\[0\] && it->path\[0\]\) NameFromPath') {
+    $fail += 'ItemSetText 没有“有路径却没名字就取路径名”的兜底（手改配置 N= 留空会成无名格子）'
+}
+$agBody = [regex]::Match($src, '(?s)static int AddGroup\(const WCHAR \*name\)\s*(.*?)\r?\n\}').Groups[1].Value
+if ($agBody -notmatch 'L"未命名"') {
+    $fail += 'AddGroup 允许空分组名（G0= 留空就是一个看不见的页签）'
 }
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

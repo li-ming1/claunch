@@ -231,6 +231,28 @@ try {
         }
     }
 
+    # ---- 场景 2d：手改配置留空的字段不能变成“看不见的东西”----
+    # 配置是文本，`G0=` / `N=` 都可能被手改成空。空分组名＝一个看不见的页签，
+    # 有路径但空名字＝一格没字的砖（图标还在，悬停文字变成“ · 常用”）。
+    # 两者都必须落回可读文字：组名→未命名，条目名→从路径取（cmd.exe → cmd）。
+    # 断言看写回来的配置而不看屏幕：这才是用户下次还能改的那份东西
+    Remove-Item $ini -Force
+    $blank = @(
+        '[Main]'; 'Cell=48'; 'Group=0'
+        '[Groups]'; 'G0='; 'G1=乙'
+        '[Items]'
+        'I0=|C:\Windows\System32\cmd.exe|0||'
+        'I1=有名字|C:\Windows\System32\cmd.exe|0||'
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($ini, $blank + "`r`n", [Text.UTF8Encoding]::new($true))
+    $null = Invoke-Exit $dst '空字段'
+    $b2 = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+    $g0 = [regex]::Match($b2, '(?m)^G0=(.*)$').Groups[1].Value
+    if (-not $g0.Trim()) { $fail += '空分组名原样存回去了：那是一个看不见的页签' }
+    if ($b2 -notmatch '(?m)^I0=cmd\|') {
+        $fail += '空名字的条目没有从路径取名（仍然是一格没字的砖）'
+    }
+
     # ---- 场景 3：唤出延迟的预算门禁（不是“预热有效”的证明）----
     # 实测（本地 SSD，min/3）：0 条 30ms、96 条同一 exe 47ms、96 条不同 exe 30ms、
     # 2 个虚拟项（此电脑/回收站，每次唤醒都要 SHGetFileInfo）29ms；把
@@ -305,4 +327,4 @@ try {
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 唤出延迟在预算内 / 驻留不泄漏'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏'

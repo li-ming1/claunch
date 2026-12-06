@@ -103,6 +103,8 @@ $canaries = @(
 @{ N = '40 箭头从零起步'; M = 'replace'; F = 'claunch.c'; Find = ('    if (fresh) nc = 0;' + "`r`n" + '    if (nc < 0 || nc > navMax) return;'); Rep = ('    if (nc < 0 || nc > navMax) return;' + "`r`n" + '    if (fresh) nc = 0;'); E = '方向键分支不再把“无悬停”落成第 0 格' }
 @{ N = '41 同格启动去抖'; M = 'replace'; F = 'claunch.c'; Find = '    if (vi == lastVi && now - lastAt < 600) return;'; Rep = ''; E = 'LaunchView 没有同一格的启动去抖' }
 @{ N = '42 空名字退路径'; M = 'replace'; F = 'claunch.c'; Find = '    if (!out[0]) {'; Rep = '    if (0) {'; E = 'NameFromPath 缺“空名字退回路径”的兜底' }
+@{ N = '43 条目文字入口兜底名'; M = 'replace'; F = 'claunch.c'; Find = '    if (!it->name[0] && it->path[0]) NameFromPath'; Rep = '    if (0) NameFromPath'; E = 'ItemSetText 没有“有路径却没名字就取路径名”的兜底' }
+@{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'AddGroup 允许空分组名' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 )
 

@@ -457,6 +457,7 @@ typedef struct {
 // ---------------------------------------------------------------- 跨段契约
 // 前向声明：只保留使用点早于定义的函数。这是单编译单元里唯一允许的「反向依赖」
 // 形状，所以全部集中在这一个段——想知道某个后面的段被谁提前使上，只读这里
+static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetText 在定义之前用（有空路径就取名的兜底）
 static void ClampToWorkArea(void);
 static void MoveToPoint(POINT pt);
 static void BeginHide(BOOL force);
@@ -1793,6 +1794,10 @@ static void ItemSetText(Item *it, const WCHAR *name, const WCHAR *path,
     MakeRelative(it->path);   // exe 目录下的目标存相对：新建/换目标/粘贴/ini 读入四处共用此收敛
     wcpy(it->args, ACNT(it->args), args ? args : L"");
     wcpy(it->tip, ACNT(it->tip), tip ? tip : L"");
+    // 有路径却没名字（手改配置里 N= 留空、或将来漏传）：退回路径取名。
+    // 这里是条目文字的**唯一入口**（新建/换目标/粘贴/ini 读入都过它），名字
+    // 为空只该发生在“路径也为空”的空位占位上
+    if (!it->name[0] && it->path[0]) NameFromPath(it->path, it->name, ACNT(it->name));
 }
 
 static int AddItemRaw(const WCHAR *name, const WCHAR *path, int group,
@@ -2176,7 +2181,8 @@ static void SweepCmd(void)
 static int AddGroup(const WCHAR *name)
 {
     if (g_nGroups >= MAX_GROUPS) return -1;
-    wcpy(g_groups[g_nGroups].name, ACNT(g_groups[g_nGroups].name), name);
+    wcpy(g_groups[g_nGroups].name, ACNT(g_groups[g_nGroups].name),
+         (name && name[0]) ? name : L"未命名");   // 空名字＝看不见的分组页签
     g_scrollMemo[g_nGroups] = 0;   // 新组从顶上开：不清就继承删组顺移留下的尾巴
     return g_nGroups++;
 }
