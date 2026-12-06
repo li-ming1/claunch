@@ -139,6 +139,46 @@ int main(void)
     Chk(g_redoN == 0, "新破坏性操作后重做栈必须清空");
     Chk(RedoPop() == FALSE, "重做栈空时 RedoPop 应返回 FALSE");
 
+    // 6) 撤销把当前组换回来时，投影必须跟着重投（undotest 管的就是这个：真探针比
+    //    源码级不变量更能拓——把 SnapLoad 里那行滚位投影删掉，本组立刻红两条）
+    // 场景就是「删掉当前组后 Ctrl+Z」：删组会把当前组挪到别的组，撤销再挪回来。
+    // 少了这一投，格子沿用上一组的滚位、侧栏不把这组滚进视野（高亮在屏外）、
+    // 悬停提示/托盘提示还写着别的组名——全是一声不响的。
+    {
+        g_nGroups = 6;
+        for (int i = 0; i < 6; i++) wcpy(g_groups[i].name, 48, L"组");
+        g_nItems = 30;                              // 够多：格子真能滚起来
+        for (int i = 0; i < 30; i++) {
+            Item *it = &g_items[i];
+            ZeroMemory(it, sizeof *it);
+            wcpy(it->name, 48, L"格");
+            wcpy(it->path, MAX_PATH, L"C:\\x.exe");
+            it->group = 5;
+        }
+        g_titleH = 40; g_grpH = 40; g_grpPadTop = 6; g_grpPadY = 12;
+        g_ch = 200; g_cw = 800;                     // 侧栏 6 组装不下 → 必须靠滚
+        g_slots = g_cols * Rows();                  // 可视格数缓存的唯一出处是 Layout，探针里手投
+        g_curGroup = 5;
+        ViewDirty();                                // 视图缓存是脏标记：“当前组换到 5”不会自己失效
+        for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = 0;
+        g_scroll = g_scrollMemo[5] = ScrollMax();   // 当时停在底
+        int want = g_scroll;
+        Chk(want > 0, "夹具没造出格子滚位（ScrollMax 为 0）");
+
+        UndoPush();
+        // 删掉当前组的那一下：当前组顺移到 0，格子滚位也跟着取 0 组的备忘
+        g_curGroup = 0;
+        g_scroll = g_scrollMemo[0] = 0;
+
+        Chk(UndoPop() == TRUE, "删组后撤销失败");
+        Chk(g_curGroup == 5, "撤销没把当前组换回来");
+        Chk(g_scroll == want, "格子滚位没按当前组的备忘重投（停在上一组的位置）");
+        Chk(g_scrollTo == want, "滚位缓动目标没跟着重设（会从上一组缓动过来）");
+        RECT r = GroupRect(5);
+        Chk(g_grpScroll > 0 && r.top >= g_titleH && r.bottom <= g_ch,
+            "侧栏没把撤销回来的当前组滚进视野");
+    }
+
     DeleteFileW(g_ini);
     DestroyWindow(w);
     if (g_fail) { puts("== 有失败项 =="); return 1; }

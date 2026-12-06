@@ -2036,8 +2036,19 @@ static void SnapLoad(const BYTE *r)
     }
     ClearFilter();          // 状态整体回退：瞬态过滤一并清掉
     ViewDirty();
+    // 当前组会被换回来（删组/换组操作后撤销）：滚位、侧栏、悬停、托盘、卡片全得按
+    // “刚切到这一组”重投。少了这一投就是一组静默错位——格子沿用上一组的滚位、
+    // 侧栏没把这组滚进视野（当前组高亮在屏外）、提示写着别的组名
+    if (g_curGroup >= 0 && g_curGroup < MAX_GROUPS) {
+        g_scroll   = g_scrollMemo[g_curGroup];
+        g_scrollTo = g_scroll;          // 瞬时定位：缓动不跨组内容
+    }
     ClampScroll();
     ClampGrpScroll();
+    EnsureGroupVisible(g_curGroup);
+    UpdateHoverText();
+    RefreshCard();          // 悬停格对应的条目可能整批换了
+    UpdateTrayTip();        // 托盘提示带当前分组名
     SyncAndSave();
 }
 
