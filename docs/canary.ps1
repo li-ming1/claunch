@@ -80,6 +80,8 @@ $canaries = @(
     @{ N = '27 转义表两项'; M = 'replace'; F = 'claunch.c'; Find = "    { L'%', L`"%25`" },`r`n"; Rep = ''; E = '转义表 kEsc 不见了或不足两项' }
     # 27b：解码改成写死的字面量 = 表不再被读侧使用（表抄成两份的起点）
     @{ N = '27b 解码走表'; M = 'replace'; F = 'claunch.c'; Find = "                if (p[1] == kEsc[i].code[1] && p[2] == kEsc[i].code[2]) {"; Rep = "                if (p[1] == L'7' && p[2] == L'C') {"; E = '没拿表里的 .code' }
+    # 28：清单里写一个代码里不存在的名字 = 验证失败时去查一个不存在的实现
+    @{ N = '28 清单标识符存在'; M = 'prepend'; F = 'docs/MANUAL.md'; V = '`NoSuchFnQ`'; E = 'MANUAL.md 里的标识符在代码里不存在' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

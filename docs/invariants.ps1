@@ -639,6 +639,25 @@ foreach ($f in 'EscField', 'UnescField') {
     if ($m.Groups[1].Value -notmatch '\.code') { $fail += "$f 没拿表里的 .code 做编码/解码：编码/解码各记一遍就补出存得进读不回的坑" }
 }
 
+# 28 人工验证清单不得悬空：`docs/MANUAL.md` 里反引号中的标识符必须在代码里真存在，
+#    且清单不能川。这份清单装的是「CI 测得了、只能人手验」的断言；写个不存在的
+#    函数名，后来者照着步骤失败时会去查一个不存在的实现（与 22 同一类病）。
+$man = 'docs/MANUAL.md'
+if (-not (Test-Path $man)) {
+    $fail += '缺少 docs/MANUAL.md：CI 覆盖不到的断言要有人负责验'
+} else {
+    $mt = Get-Content $man -Raw
+    $mtoks = @([regex]::Matches($mt, '`([^`]+)`') |
+               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique |
+               Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*$' })
+    if ($mtoks.Count -lt 5) { $fail += "MANUAL.md 只解析出 $($mtoks.Count) 个标识符（清单被删空了？）" }
+    foreach ($t in $mtoks) {
+        if ($src -notmatch "\b$([regex]::Escape($t))\b") {
+            $fail += "MANUAL.md 里的标识符在代码里不存在: $t（清单指错了地方）"
+        }
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
