@@ -684,6 +684,29 @@ if (@([regex]::Matches($src, 'IniSibling\(')).Count -lt 3) {
     $fail += '换尾名没走 IniSibling（SaveConfig/备份各手写一份就会漂）'
 }
 
+# 30 可视带在内容坐标里只有一个上界：SlotLimit（屏幕末行往后一格）。绘制行上界、
+#    CellAt/SlotAt 命中上界、键盘悬停末界三处共用——曾经三处各写 g_slots（屏幕容量）
+#    当内容上界：一滚动，末行整行成死区，滚过 Rows() 拍后整个格子区一行都画不出来。
+if ($src -notmatch 'static int SlotLimit\(void\)') {
+    $fail += '没有 SlotLimit：可视带的内容坐标上界必须有唯一出处'
+} else {
+    if (@([regex]::Matches($src, 'vi < SlotLimit\(\)')).Count -lt 2) {
+        $fail += 'SlotAt/CellAt 的命中上界没走 SlotLimit'
+    }
+    if ($src -notmatch 'row \* g_cols < SlotLimit\(\)') {
+        $fail += 'PaintGrid 的行上界没走 SlotLimit'
+    }
+    if ($src -match 'vi < g_slots|a >= g_slots|row \* g_cols < g_slots') {
+        $fail += '又有人拿屏幕容量 g_slots 当内容坐标上界了（滚动后会出现死区/空白）'
+    }
+    if ($src -notmatch 'int visLast = SlotLimit\(\) - 1') {
+        $fail += '键盘悬停末界没走 SlotLimit'
+    }
+    if ($src -notmatch 'if \(g_pressCell >= 0 \|\| g_pressGroup >= 0\) \{\s*\r?\n\s*OnCaptureLost\(\);') {
+        $fail += '拖动中 Esc 没走取消拖动（会启动淡出、松手照样换位）'
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

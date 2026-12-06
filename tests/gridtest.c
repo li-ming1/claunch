@@ -1,0 +1,122 @@
+// gridtest.c — 网格几何必须互逆：ColX/ColSnap/HitCol/CellAt/CellRect 是一组
+// 正反函数，反了的表现不是崩溃而是「点这格选中那格」「拖放落点窜行」（注释里
+// 记过：列数取整后右缘窄带算出的 vi 会窜到下一行行首）。
+// 属性（任意窗口宽高 × 目标格宽）：
+//   ① 列不重叠也不越过右缘，列间隙只有 g_gap 或 g_gap+1（余数摊平）
+//   ② RowAt 是 RowTop 的逆
+//   ③ 每格的几何中心命中回自己（CellAt 与 SlotAt 一致）
+//   ④ 列间隙、右缘窄带、侧栏、标题栏都不算命中
+//   ⑤ 滚动后：看得见就画得出、点得中（PaintGrid 的行上界、CellAt/SlotAt 的
+//      命中上界、键盘棕停末界三处共用 SlotLimit）——这条锁的是 2026-02 的
+//      R44 缺陷：三处各写 g_slots（屏幕容量）当内容坐标上界，一滚动末行整行
+//      成死区，滚过 Rows() 拍后整个格子区一行都画不出来。
+#define UNICODE
+#define _UNICODE
+#define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#include "../claunch.c"
+#include <stdio.h>
+
+static int g_fail;
+static int g_checked;
+
+static void Chk(BOOL c, const char *what, int a, int b, int c2)
+{
+    if (!c) {
+        if (g_fail < 12) {          // 逐条刷屏没意义：前 12 条足够定位
+            printf("FAIL  %s  cw=%d ch=%d  (%d, %d, %d)\n", what, g_cw, g_ch, a, b, c2);
+            fflush(stdout);
+        }
+        g_fail++;
+    }
+}
+
+static void Fill(int n)
+{
+    g_nItems = 0; g_nGroups = 1; g_curGroup = 0;
+    wcpy(g_groups[0].name, ACNT(g_groups[0].name), L"组");
+    for (int i = 0; i < n; i++) AddItemRaw(L"项", L"C:\\p.exe", 0, NULL, NULL);
+    ViewDirty();
+}
+
+static void Sweep(int cw, int ch, int cellBase)
+{
+    g_dpi = 96;
+    g_cw = cw; g_ch = ch;
+    g_sideW = 110; g_gap = 6; g_cellBase = cellBase; g_titleH = 30;
+    g_scroll = 0; g_scrollTo = 0;
+    UpdateCell();
+    int cells = ViewCount() < g_slots ? ViewCount() : g_slots;
+
+    Chk(g_cols >= 1 && g_cell >= 8, "列数或格宽没钳住", g_cols, g_cell, 0);
+    Chk(ColX(0) == g_sideW, "首列没贴住侧栏", ColX(0), g_sideW, 0);
+    for (int c = 0; c < g_cols; c++) {
+        Chk(ColX(c) + g_cell <= g_cw, "格子越过右缘", c, ColX(c), g_cell);
+        if (c + 1 < g_cols) {
+            int gap = ColX(c + 1) - ColX(c) - g_cell;         // 余数摊平：前 g_gapR 个隙 +1px
+            int want = g_gap + (c + 1 <= g_gapR ? 1 : 0);
+            Chk(gap == want, "列间隙不等于 g_gap（余数没摊平）", c, gap, want);
+        }
+    }
+    for (int r = 0; r < Rows(); r++)
+        Chk(RowAt(RowTop(r)) == r, "RowAt 不是 RowTop 的逆", r, RowTop(r), 0);
+
+    // ③ 往返：格子中心点必须命中回同一格
+    for (int v = 0; v < cells; v++) {
+        if (ItemAtView(v) < 0) continue;                     // 空格不在视图里
+        RECT rc = CellRect(v);
+        POINT p = { (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2 };
+        Chk(CellAt(p) == v, "格子中心命中回别的格", v, CellAt(p), 0);
+        Chk(SlotAt(p) == v, "槽位命中回别的格", v, SlotAt(p), 0);
+        g_checked++;
+    }
+
+    // ④ 不该命中的位置
+    POINT left = { g_sideW - 1, g_titleH + 4 }, title = { g_sideW + 4, g_titleH - 1 };
+    Chk(CellAt(left) == -1, "侧栏被判成格子", 0, 0, 0);
+    Chk(CellAt(title) == -1, "标题栏被判成格子", 0, 0, 0);
+    if (g_gap >= 1 && g_cols > 1) {                          // 列间隙：点不算命中
+        POINT gap = { ColX(0) + g_cell, RowTop(0) + g_cell / 2 };
+        Chk(CellAt(gap) == -1, "列间隙被判成格子", 0, 0, 0);
+    }
+    int rb = ColX(g_cols - 1) + g_cell;                      // 右缘窄带
+    if (rb < g_cw) {
+        POINT rp = { rb, RowTop(0) + 1 };
+        Chk(CellAt(rp) == -1, "右缘窄带被判成格子", 0, 0, 0);
+    }
+    POINT bottom = { ColX(0) + 1, g_ch - 1 };                // 底部那条半行：画得出就该点得中
+    int b = CellAt(bottom);
+    Chk(b == -1 || b < SlotLimit(), "底部尾巴命中超出可视带", b, SlotLimit(), 0);
+    Chk(SlotLimit() >= g_slots, "可视带上界小于一屏格数（末行会成死区）", SlotLimit(), g_slots, 0);
+    for (int v = 0; RowTop(v / g_cols) < g_ch && v < MAX_ITEMS; v++)     // 任何看得见的格都在带内
+        Chk(v < SlotLimit(), "看得见的格超出了绘制/命中上界", v, SlotLimit(), 0);
+}
+
+int main(void)
+{
+    Fill(MAX_ITEMS);
+    for (int cw = 300; cw <= 1000; cw += 13)                 // 宽：含余数摊平换段的临界宽度
+        for (int ch = 220; ch <= 760; ch += 37)
+            for (int cb = 40; cb <= 96; cb += 8)             // 目标格宽：Ctrl+滚轮的四档
+                Sweep(cw, ch, cb);
+
+    // ③ 带滚动位同样成立（row 顶算的是 g_scroll 之后的屏幕坐标）
+    g_cw = 700; g_ch = 420; g_sideW = 110; g_gap = 6; g_cellBase = 56; g_titleH = 30;
+    UpdateCell();
+    int pitch = RowPitch();
+    for (int s = 0; s <= pitch * 3; s += pitch) {
+        g_scroll = s;
+        for (int v = 0; v < ViewCount() && v < MAX_ITEMS; v++) {
+            RECT rc = CellRect(v);
+            if (rc.top < g_titleH || rc.bottom > g_ch) continue;   // 只测整格可见的
+            POINT p = { (rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2 };
+            Chk(CellAt(p) == v, "滚动后格子中心命中回别的格", v, CellAt(p), s);
+            g_checked++;
+        }
+    }
+    g_scroll = 0;
+
+    printf("往返比对 %d 次\n", g_checked);
+    printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
+    fflush(stdout);
+    return g_fail ? 1 : 0;
+}

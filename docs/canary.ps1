@@ -84,6 +84,8 @@ $canaries = @(
     @{ N = '28 清单标识符存在'; M = 'prepend'; F = 'docs/MANUAL.md'; V = '`NoSuchFnQ`'; E = 'MANUAL.md 里的标识符在代码里不存在' }
     # 29：尾名改成不等长 = IniSibling 拒绝换名，备份/原子写那一路静默失效
     @{ N = '29 尾名等长'; M = 'replace'; F = 'claunch.c'; Find = '#define BAKNAME         L"claunch.bak"'; Rep = '#define BAKNAME         L"claunch.backup"'; E = '与 ini 名不等长' }
+    @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
+    @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

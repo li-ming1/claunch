@@ -1029,6 +1029,15 @@ static int RowAt(int y)
     return (y - g_titleH + g_scroll) / RowPitch();
 }
 
+// 可视带在内容坐标里的上界（不含）：屏幕最后一行（含底部那条半行）往后一格。
+// 绘制行上界、命中上界、键盘悬停末界三处共用——曾经三处各写 g_slots，
+// 而 g_slots 是「一屏能装多少格」（屏幕容量），跟内容坐标不是一个空间：
+// 一滚动，末行整行就成了死区，滚过 Rows() 拍后整个格子区一行都画不出来。
+static int SlotLimit(void)
+{
+    return RowAt(g_ch - 1) * g_cols + g_cols;
+}
+
 // 原始格位：不筛已占项，空格也返回序号（拖动落点/末尾补格用）；超出可视格返回 -1。
 // 命中测试核心——CellAt 与拖动落点判定都基于它，不各写一遍除法
 static int SlotAt(POINT p)
@@ -1036,7 +1045,7 @@ static int SlotAt(POINT p)
     int col = HitCol(p);
     if (col < 0) return -1;
     int vi = RowAt(p.y) * g_cols + col;
-    return vi < g_slots ? vi : -1;
+    return vi < SlotLimit() ? vi : -1;
 }
 
 // 格子命中：列/行一次除到位，槽位与整格上界同源算清——这是鼠标移动的
@@ -1050,7 +1059,7 @@ static int CellAt(POINT p)
     // 已保证 p.x >= x、p.y >= y（除法取整的构造），只需查右/下边界
     if (p.x >= x + g_cell || p.y >= y + g_cell) return -1;
     int vi = row * g_cols + col;
-    return vi < g_slots && vi < ViewCount() ? vi : -1;
+    return vi < SlotLimit() && vi < ViewCount() ? vi : -1;
 }
 
 static int ScrollMax(void)
@@ -3452,7 +3461,7 @@ static void InvalidateCell(int vi)
 static void InvalidateCells(int a, int b)
 {
     if (a > b) { int t = a; a = b; b = t; }
-    if (b < 0 || a >= g_slots) return;
+    if (b < 0 || a >= SlotLimit()) return;
     if (a < 0) a = 0;
     int c = g_cols;
     int ra = a / c, rb = b / c;
@@ -3850,7 +3859,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     // 它只在格子标签这一处，与不变量 16 的其它点等价
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     RECT hit;
-    for (int row = 0; row * g_cols < limit && row * g_cols < g_slots; row++) {   // 不画越过 g_slots 的半行：那里没有命中区，看着能点实际是死区
+    for (int row = 0; row * g_cols < limit && row * g_cols < SlotLimit(); row++) {   // 上界是内容坐标下的可视带，不是屏幕容量 g_slots
         int y = RowTop(row);
         if (y >= g_ch) break;                       // 整行在可视区下方
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
@@ -5897,6 +5906,13 @@ static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
 static void OnKeyDown(WPARAM w)
 {
     if (w == VK_ESCAPE) {                       // 搜索中：第一次 Esc 清过滤词，再按才隐藏
+        // 拖动进行中：Esc 只取消这次拖动。这条必须先于下面的守卫分支——
+        // 否则会启动淡出而鼠标还按着、捕获还在，拖动照旧继续，松手照样换位
+        if (g_pressCell >= 0 || g_pressGroup >= 0) {
+            OnCaptureLost();                    // 与捕获被夺同一套收尾：按下态/落点/高亮
+            ReleaseCapture();
+            return;
+        }
         if (g_filter[0]) ClearFilter();
         else BeginHide(TRUE);
         return;
@@ -5952,7 +5968,7 @@ static void OnKeyDown(WPARAM w)
     if (c < 0 || c >= n) c = 0;                     // 悬停失效时从第一格起
     // 键盘悬停末界：内容末格与当前滚动下的可视末格取大者。滚动范围不再为
     // 尾部空格延伸，键盘也不能停到既无内容又滚不到的空格上
-    int visLast = g_slots + (g_scroll / RowPitch()) * g_cols - 1;
+    int visLast = SlotLimit() - 1;                  // 当前滚动下屏幕末格（内容坐标）
     if (visLast > n - 1) visLast = n - 1;
     int contentLast = (g_viewEnd ? g_viewEnd : n) - 1;
     int navMax = contentLast > visLast ? contentLast : visLast;

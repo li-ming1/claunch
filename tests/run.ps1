@@ -15,8 +15,11 @@ $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path $out)) { New-Item -ItemType Directory $out | Out-Null }
 
-$probes = @('cfgtest','cmdtest','droptest','fmtfmt','hotkeytest','libtest','nametest','navtest','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','traytiptest','undotest')
-if ($Only) { $probes = $probes | Where-Object { $Only -contains $_ } }
+$probes = @('cfgtest','cmdtest','droptest','fmtfmt','gridtest','hotkeytest','keytest','libtest','nametest','navtest','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','traytiptest','undotest')
+if ($Only) {
+    $probes = @($probes | Where-Object { $Only -contains $_ })
+    if (!$probes.Count) { throw "-Only 一个探针也没匹配上（名字拼错？）: $($Only -join ',')" }
+}
 
 $libs = 'user32.lib kernel32.lib gdi32.lib shell32.lib ole32.lib psapi.lib advapi32.lib winmm.lib'
 $prefix = ''
