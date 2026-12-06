@@ -611,9 +611,12 @@ if ($peek -lt 0 -or $hook -lt 0) {
 #    从前写侧把 '|' 直接改成 '_'（用户参数里的竖线被静默篡改，读不回来）；修法是
 #    转义往返，于是风险变成“编码改了忘了解码”——两张表各写一遍就会存得进读不回。
 #    '|' 字面量也只许出现在切字段/编码/解码三处：别处手写分隔符就是分、合各记一次。
+#    CR/LF 也必须在表里：一字段一行是这个格式唯一的硬约束，写侧不守就是条目被拆两行
+#    （后半截成孤儿行，下次落盘永久抹掉）。粘一列路径就带进这种字符
 $km = [regex]::Match($src, 'kEsc\[\]\s*=[^;]*;')
-if (-not $km.Success -or $km.Value -notmatch '%7C' -or $km.Value -notmatch '%25') {
-    $fail += '转义表 kEsc 不见了或不足两项（| 和 % 都要编码，否则字段分隔符能被打进数据里）'
+if (-not $km.Success -or $km.Value -notmatch '%7C' -or $km.Value -notmatch '%25' -or
+    $km.Value -notmatch '%0D' -or $km.Value -notmatch '%0A') {
+    $fail += '转义表 kEsc 不完整（| % CR LF 四项都要编码：少 CR/LF 就是字段能破行）'
 }
 $spans = @()
 if ($km.Success) { $spans += ,@($km.Index, ($km.Index + $km.Length)) }   # 表本身就在写 '|'

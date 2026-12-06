@@ -77,9 +77,10 @@ $canaries = @(
     @{ N = '26 左键镜像走 LBtnHeld'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { if (s_lbtnDown) { } }'; E = '直接读 s_lbtnDown' }
     @{ N = '26b 先队列后装钩'; M = 'replace'; F = 'claunch.c'; Find = "    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);`r`n    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);"; Rep = "    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);`r`n    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);"; E = '先 SetWindowsHookExW 后建消息队列' }
     # 27：转义表少一项 = '|' 或 '%' 不编码，分隔符能被打进数据里
-    @{ N = '27 转义表两项'; M = 'replace'; F = 'claunch.c'; Find = "    { L'%', L`"%25`" },`r`n"; Rep = ''; E = '转义表 kEsc 不见了或不足两项' }
+    @{ N = '27 转义表两项'; M = 'replace'; F = 'claunch.c'; Find = "    { L'%', L`"%25`" },`r`n"; Rep = ''; E = '转义表 kEsc 不完整' }
     # 27b：解码改成写死的字面量 = 表不再被读侧使用（表抄成两份的起点）
     @{ N = '27b 解码走表'; M = 'replace'; F = 'claunch.c'; Find = "                if (p[1] == kEsc[i].code[1] && p[2] == kEsc[i].code[2]) {"; Rep = "                if (p[1] == L'7' && p[2] == L'C') {"; E = '没拿表里的 .code' }
+@{ N = '27c 换行也要转'; M = 'replace'; F = 'claunch.c'; Find = "    { L'\n', L`"%0A`" },`r`n"; Rep = ''; E = '转义表 kEsc 不完整' }
     # 28：清单里写一个代码里不存在的名字 = 验证失败时去查一个不存在的实现
     @{ N = '28 清单标识符存在'; M = 'prepend'; F = 'docs/MANUAL.md'; V = '`NoSuchFnQ`'; E = 'MANUAL.md 里的标识符在代码里不存在' }
     # 29：尾名改成不等长 = IniSibling 拒绝换名，备份/原子写那一路静默失效

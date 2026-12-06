@@ -731,10 +731,13 @@ static int IconSize(void)
 }
 
 // 字段转义表：'|' 分字段、'%' 引导转义，两者都要编码才能原样往返。
-// 写侧按表编码、读侧按同一张表解码——表抄成两份就会「存得进读不回」
+// CR/LF 也得转：一字段一行是这个格式唯一的硬约束，写侧不自己守就是“条目被拆两行”，
+// 后半截成孤儿行被下次落盘抹掉。剪贴板粘一列路径就是这种输入
 static const struct { WCHAR ch; WCHAR code[4]; } kEsc[] = {
     { L'|', L"%7C" },
     { L'%', L"%25" },
+    { L'\r', L"%0D" },
+    { L'\n', L"%0A" },
 };
 
 // 编码进 dst（cch 装不下就截断，不越界）；返回 dst，便于直接塞进 FmtLine
@@ -2740,6 +2743,13 @@ static BOOL ClipSet(const ClipItem *ci)
     return put;
 }
 
+// 在第一个控制字符处截断（就地）：Windows 路径/名字里不可能有 < 0x20 的字符，
+// 出现的必是换行、制表符这类上游带着的分隔。空格不是控制符——不许切
+static void CutAtCtrl(WCHAR *s)
+{
+    for (; *s; s++) if (*s < L' ') { *s = 0; return; }
+}
+
 // 从剪贴板取条目：优先私有格式（全字段），退化到纯文本（只当路径，名字由路径推导），
 // 最后退化到 CF_HDROP（资源管理器里"复制"文件给的是文件句柄表而非文本——
 // 不认它，复制文件后 Ctrl+V 会莫名其妙地失败）。多文件复制只取第一个
@@ -2762,12 +2772,15 @@ static BOOL ClipGet(ClipItem *ci)
                 ZeroMemory(ci, sizeof *ci);
                 wcpy(ci->path, ACNT(ci->path), s);
                 // 从终端/编辑器复制的路径常带换行与缩进：留着会让 CreateProcess
-                // 找不到目标，写进 ini 还会把条目拆成两行（| 尾段成孤儿行）
+                // 找不到目标，所以“多行只收第一行”（与下面 CF_HDROP 取第一个文件同口径）。
+                // 剪贴板命令行里粘一列路径是很常见的动作，整串当成一条路径就是个永远
+                // 启动不了、名字还连着一整串的条目
                 WCHAR *b = ci->path, *e = b + wlen_(ci->path);
                 while (*b && *b <= L' ') b++;
                 while (e > b && e[-1] <= L' ') e--;
                 *e = 0;
                 if (b != ci->path) { WCHAR *q = ci->path; while ((*q++ = *b++) != 0); }
+                CutAtCtrl(ci->path);
                 // 属性框/命令行里复制来的路径常带一层引号："C:\a b.exe"。Windows
                 // 文件名不允许引号，成对包着就剥——留着 CreateProcess 找不到目标
                 int L = (int)wlen_(ci->path);

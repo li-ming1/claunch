@@ -183,6 +183,41 @@ int main(void)
         Chk(wcmp_(g_items[0].tip, L"提示|带竖线%") == 0, "提示里的 | 或 % 往返失真");
     }
 
+    // 7b) 字段里夹着换行（从编辑器粘一列路径进来就是这个形状）：写侧不转义就是
+    //     破行——条目被拆成两截，后半截成孤儿行被下次落盘永久抹掉。一字段一行是本
+    //     格式唯一的硬约束，写侧必须自己守，不能指望上游都把换行清干净
+    {
+        wcpy(g_items[0].name, 48, L"上\n下");
+        wcpy(g_items[0].path, MAX_PATH, L"C:\\a.exe\r\nC:\\b.exe");
+        wcpy(g_items[0].args, 192, L"-a\r-b");
+        wcpy(g_items[0].tip, 96, L"提示\n二行");
+        SaveConfig();
+        DWORD n6 = Slurp(g_ini, 0);
+        Chk(n6 > 0 && !Has(g_buf[0], n6, "C:\\a.exe\r\nC:\\b.exe"),
+            "带换行的路径被原样写进 ini（条目被拆成两行）");
+        g_items[0].name[0] = g_items[0].path[0] = 0;
+        g_items[0].args[0] = g_items[0].tip[0] = 0;
+        LoadConfig();
+        Chk(wcmp_(g_items[0].name, L"上\n下") == 0, "带换行的名字往返失真");
+        Chk(wcmp_(g_items[0].path, L"C:\\a.exe\r\nC:\\b.exe") == 0, "带换行的路径往返失真");
+        Chk(wcmp_(g_items[0].args, L"-a\r-b") == 0, "带换行的参数往返失真");
+        Chk(wcmp_(g_items[0].tip, L"提示\n二行") == 0, "带换行的提示往返失真");
+    }
+
+    // 7c) 剪贴板里粘一列路径：只收第一行（与 CF_HDROP 取第一个文件同口径）。
+    //     不收就是造出一个永远启动不了、名字还是一整串的条目
+    {
+        static WCHAR a[64] = L"C:\\a.exe\r\nC:\\b.exe";
+        CutAtCtrl(a);
+        Chk(wcmp_(a, L"C:\\a.exe") == 0, "多行文本没被切到第一行");
+        static WCHAR b[64] = L"C:\\a b.exe";
+        CutAtCtrl(b);
+        Chk(wcmp_(b, L"C:\\a b.exe") == 0, "空格被当成控制符切掉了");
+        static WCHAR c[64] = L"C:\\a.txt\t-b";
+        CutAtCtrl(c);
+        Chk(wcmp_(c, L"C:\\a.txt") == 0, "制表符没被当分隔切断");
+    }
+
     // 8) 旧配置兼容：手写的裸 % 不在转义表里，读回要原样保留
     {
         static const char old[] = "[Items]\r\nI0=a%b|c|0|d%e|f\r\n";
