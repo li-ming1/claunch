@@ -91,6 +91,9 @@ $canaries = @(
     @{ N = '33 直启工作目录'; M = 'replace'; F = 'claunch.c'; Find = 'if (!work[0]) work = DirOf(exe, dir, ACNT(dir));'; Rep = ''; E = 'CreateRun 没回退到目标目录' }
     @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item $exe -ErrorAction SilentlyContinue'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
+@{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
+@{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
+@{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

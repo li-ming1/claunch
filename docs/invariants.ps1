@@ -753,6 +753,31 @@ if ($src -notmatch 'if \(!work\[0\]\) work = DirOf\(exe, dir, ACNT\(dir\)\);') {
 if ($src -notmatch 'sd\[0\] \? sd : NULL, SW_SHOWNORMAL') {
     $fail += 'ShellExecuteW 兜底没带工作目录（lpDirectory 传了 NULL）'
 }
+# 34 撤销栈降级必须出声、且先断重做：`SnapSave` 失败是 OOM 下的降级路径，
+#    两件事都不能少——(a) 断掉重做栈（否则 Ctrl+Y 把刚做的破坏性操作整个弹掉），
+#    (b) 给一条回执（否则 Ctrl+Z 静默跳过一层，用户以为撤销撤多了）
+if ($src -notmatch 'static void UndoPush\(void\)\r?\n\{\r?\n    BYTE \*b = SnapSave\(\);') {
+    $fail += '找不到 UndoPush 的快照入口（函数被改名或结构变了）'
+}
+if ($src -notmatch 'SnapDropAll\(g_redo, &g_redoN\);\s*\r?\n\s*// 分配失败') {
+    $fail += 'UndoPush 没在失败返回之前断掉重做栈（OOM 时 Ctrl+Y 会弹掉刚做的操作）'
+}
+if ($src -notmatch 'if \(!b\) \{ Notify\(') {
+    $fail += '撤销栈降级没出声（SnapSave 失败必须通知：静默跳过一层比不能撤销更迷惑）'
+}
+# 35 e2e 必须量驻留资源：GDI/USER 对象数不随「显示→隐藏→换主题」增长。这类泄漏
+#    只会静默变多（几百次唤出后画不出帧、图标变空白），没有哪一步会报错——所以
+#    它只能靠“每轮都跑”的实测守住。删掉那段断言等于把这条约束静默回退成无人看管
+$e2e = Get-Content 'tests/e2e.ps1' -Raw
+if ($e2e -notmatch 'GetGuiResources\(\$lp\.Handle, 0\)') {
+    $fail += 'e2e 不再量 GDI 对象数（驻留泄漏无人看着）'
+}
+if ($e2e -notmatch "GDI 对象多出") {
+    $fail += 'e2e 量的 GDI 增长没有断言（只打印不断言一样是盲的）'
+}
+if ($e2e -notmatch '驻留不泄漏') {
+    $fail += 'e2e 绿字里不再包含「驻留不泄漏」——这一场景被拆了'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

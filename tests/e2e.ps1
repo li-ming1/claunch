@@ -30,6 +30,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
     public static IntPtr Find(uint pid, string cls) {
         IntPtr hit = IntPtr.Zero;
         EnumWindows((h, l) => {
@@ -171,9 +172,61 @@ try {
         }
         if ($w96.show -gt 2000) { $fail += "唤出到可见 $($w96.show)ms：超过 2s" }
     }
+
+    # ---- 场景 4：驻留不泄漏（GDI/USER 对象数不随“显示→隐藏→换主题”增长）----
+    # 这类泄漏只会静默变多：几百次唤出后画不出帧、图标变空白，没有哪一步会报错。
+    # 每轮真做了三件事：换主题（整套笔/刷重建）、显示（惰性建双缓冲）、Esc 隐藏
+    #（释放双缓冲）——GDI 的删除/重建纪律（MakeBrushes/MakeGdiObjects/ReleaseMemBuffer）
+    # 全在这条路径上。允许的抖动很小：实测 120 轮后 GDI +2、USER 0，之后完全持平。
+    $fx = Join-Path $dir 'leak.ini'
+    $lsb = [Text.StringBuilder]::new()
+    [void]$lsb.AppendLine('[Main]');   [void]$lsb.AppendLine('Cell=48'); [void]$lsb.AppendLine('Group=0')
+    [void]$lsb.AppendLine('[Groups]'); [void]$lsb.AppendLine('G0=主组');  [void]$lsb.AppendLine('G1=副组')
+    [void]$lsb.AppendLine('[Items]')
+    for ($k = 0; $k -lt 24; $k++) {
+        [void]$lsb.AppendLine("I$k=项$k|C:\Windows\System32\notepad.exe|$($k % 2)|--$k|")
+    }
+    [IO.File]::WriteAllText($ini, $lsb.ToString(), [Text.UTF8Encoding]::new($true))
+    $lp = Start-Process $dst -PassThru
+    try {
+        $lw = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $lw -eq [IntPtr]::Zero -and -not $lp.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $lw = [W]::Find([uint32]$lp.Id, 'ClaunchLauncherWnd')
+        }
+        if ($lw -eq [IntPtr]::Zero) {
+            $fail += '泄漏夹具：10 秒内没找到主窗口'
+        } else {
+            # 预热（字体/双缓冲/图标缓存的一次性分配 + 首次换主题）之后再取基线
+            for ($i = 0; $i -lt 10; $i++) {
+                [void][W]::PostMessageW($lw, 0x0111, [IntPtr](1120 + ($i % 2)), [IntPtr]::Zero)
+                [void][W]::PostMessageW($lw, 0x0111, [IntPtr]1101, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 60
+                [void][W]::PostMessageW($lw, 0x0100, [IntPtr]27, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 120
+            }
+            $g0 = [W]::GetGuiResources($lp.Handle, 0); $u0 = [W]::GetGuiResources($lp.Handle, 1)
+            for ($i = 1; $i -le 40; $i++) {
+                [void][W]::PostMessageW($lw, 0x0111, [IntPtr](1120 + ($i % 2)), [IntPtr]::Zero)
+                [void][W]::PostMessageW($lw, 0x0111, [IntPtr]1101, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 60
+                [void][W]::PostMessageW($lw, 0x0100, [IntPtr]27, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 120
+            }
+            $g1 = [W]::GetGuiResources($lp.Handle, 0); $u1 = [W]::GetGuiResources($lp.Handle, 1)
+            Write-Host ("驻留 40 轮：GDI {0}→{1}，USER {2}→{3}" -f $g0, $g1, $u0, $u1)
+            if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }
+            if ($u1 -gt ($u0 + 2)) { $fail += "USER 对象多出 $($u1 - $u0) 个：窗口/菜单/图标句柄没释放" }
+            [void][W]::PostMessageW($lw, 0x0111, [IntPtr]1010, [IntPtr]::Zero)   # IDM_EXIT
+            $null = $lp.WaitForExit(4000)
+            if (-not $lp.HasExited) { $fail += '泄漏夹具：进程没退出' }
+        }
+    } finally {
+        if (-not $lp.HasExited) { $lp.Kill(); [void]$lp.WaitForExit(3000) }
+    }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 唤出延迟在预算内'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 唤出延迟在预算内 / 驻留不泄漏'

@@ -1976,9 +1976,13 @@ static void SnapDropAll(Snap *st, int *n)
 static void UndoPush(void)
 {
     BYTE *b = SnapSave();
-    if (!b) return;
-    SnapPush(g_undo, &g_undoN, b);
+    // 重做历史先断：失败的快照也要断。新的破坏性操作一开，前进方向的旧状态就
+    // 无意义了；留着它，Ctrl+Y 会把「刚做的这次操作」整个弹掉（比不能重做更糟）
     SnapDropAll(g_redo, &g_redoN);
+    // 分配失败：本次操作不进撤销。沉默的后果是 Ctrl+Z 静默跳过一层、回到更早的
+    // 状态——用户会以为“撤销把这个也一起撤了”，必须出声
+    if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }
+    SnapPush(g_undo, &g_undoN, b);
 }
 
 // 反序列化整份状态：图标/槽位/视图/配置一起跟上
