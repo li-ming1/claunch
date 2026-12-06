@@ -3286,7 +3286,8 @@ static BOOL UpdateHoverText(void)
             return SetHover(it->tip[0] ? it->tip : it->name, TRUE);
         }
     }
-    if (g_hoverGroup >= 0) return SetHover(g_groups[g_hoverGroup].name, TRUE);
+    if (g_hoverGroup >= 0 && g_hoverGroup < g_nGroups)   // 删组后下标可能已失效（同 UpdateCard 那句）
+        return SetHover(g_groups[g_hoverGroup].name, TRUE);
     switch (g_hoverBtn) {
     case 1: return SetHover(g_pinned ? L"取消置顶" : L"置顶窗口", TRUE);
     case 2: return SetHover(L"退出", TRUE);
@@ -5984,7 +5985,11 @@ static void OnKeyDown(WPARAM w)
     if (nc < 0 || nc > navMax) return;
     int og = g_hoverGroup;
     g_hoverCell = nc; g_hoverGroup = -1; g_hoverBtn = 0;
+    // 与 Home/End/翻页同一句：光标带着视图走。漏了这句时，条目超过一屏后
+    // 按 ↓ 能把高亮推到屏幕外——看不见高亮在动，回车却启动一个看不见的条目
+    BOOL moved = ScrollCellIntoView(nc);
     RefreshHoverSpots(c, og, UpdateHoverText());
+    if (moved) InvalidateRect(g_hwnd, NULL, FALSE);   // 滚动量变了才整窗重绘
 }
 
 // 可打印字符 → 搜索过滤（退格删字符，Esc 清空）。主窗 IME 已断开，
