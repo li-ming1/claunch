@@ -1212,3 +1212,19 @@ it->path[0]) NameFromPath(...)`。名字为空从此只该发生在"路径也为
 `\(...\)\s*(.*?)\r?\n\}` 先匹到**声明**（结尾是 `;`），捕获到的是别处代码——门禁当场
 报"缺兜底"。正则里必须要求 `\s*\{` 才能只匹定义。凡是"按函数名抠函数体"的断言都有
 这个形状。
+
+## R62 · 拖动排序分组，滚位备忘录没跟着走（不变量 44）
+
+`g_scrollMemo`（claunch.c:380，`static int g_scrollMemo[MAX_GROUPS]`）按下标记「每组上次
+看到哪」。删组那条路（`DeleteGroup`）早就搬了它，注释里写得清楚——「否则剩下的组全继承
+邻组的滚动位置」。**拖动排序 `MoveGroup` 只搬 `g_groups`**：排完序两组互换滚动位置，切组
+时跳到别人上次停的地方。同一个坑的另一半，前一半很早以前就修了。
+
+**修法**：`MoveGroup` 里 group 与 memo 一起搬——先 `int memo = g_scrollMemo[from]`，两个
+方向各多一句 `memmove`，末尾 `g_scrollMemo[to] = memo`。
+
+**真机验证**（临时加在 `LoadConfig` 调用后的自检，读完即删）：设 `memo={11,22}` 再
+`MoveGroup(0,1)`——改前 `memo0=11 memo1=22`（没跟着走），改后 `memo0=22 memo1=11`。
+这类「谁跟着谁搬」的逻辑只看代码很容易把 `g_scrollMemo[to] = memo` 当成多余的一句。
+
+**门禁**：不变量 44（三句都在）+ canary 雷（删掉 `g_scrollMemo[to] = memo;` 即红）。
