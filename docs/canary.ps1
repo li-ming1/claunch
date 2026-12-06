@@ -98,6 +98,8 @@ $canaries = @(
 @{ N = '36 模态互斥'; M = 'replace'; F = 'claunch.c'; Find = '    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);'; Rep = ''; E = 'RunModal 不再成对禁/放另一扇窗' }
 @{ N = '37 贴边刷胶囊'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshSettings();      // 设置页开着时五枚「贴边唤出」胶囊跟着走'; Rep = ''; E = 'SettleDocked 改 g_dock 后未刷新设置页胶囊' }
 @{ N = '38 模态框收边'; M = 'replace'; F = 'claunch.c'; Find = '        RECT fit = FitRectToWorkArea(wa, x, y, w, h);'; Rep = '        RECT fit = { x, y, x + w, y + h };'; E = 'CreateCenteredPopup 没把居中后的框收进工作区（面板贴边时框会出屏）' }
+@{ N = '39 标题菜重做不被嵌'; M = 'replace'; F = 'claunch.c'; Find = ('    if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");' + "`r`n" + '    if (g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);'); Rep = '        if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");'; E = 'ShowTitleMenu 的撤销/重做不再同级独立判断' }
+@{ N = '39b 菜单助记符不撞'; M = 'replace'; F = 'claunch.c'; Find = 'L"格子属性(&P)..."'; Rep = 'L"格子属性(&R)..."'; E = '格子菜单助记符重复' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 )
 

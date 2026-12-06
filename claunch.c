@@ -5209,7 +5209,7 @@ static void ShowCellMenu(int vi)
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     if (g_undoN) AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
     if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");
-    if (hasItem) AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&R)...");
+    if (hasItem) AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&P)...");
     int cmd = PopupAt(m);
     if (!cmd) return;
     // 指针重解析：悬停可能已失效（删组/删格后旧下标），进 switch 前把
@@ -5277,11 +5277,10 @@ static void ShowGroupMenu(int gi)
 static void ShowTitleMenu(void)
 {
     HMENU m = CreatePopupMenu();
-    if (g_undoN) {
-        AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
+    // 两项各自独立判断：撤销到底后 g_undoN==0 而 g_redoN==1，把重做嵌在撤销里就没入口了
+    if (g_undoN) AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
     if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");
-        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    }
+    if (g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_EXIT, L"退出程序");
     RunCommand(PopupAt(m));
 }

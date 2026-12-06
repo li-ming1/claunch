@@ -820,6 +820,20 @@ $popBody = [regex]::Match($src, '(?s)static HWND CreateCenteredPopup\(.*?\r?\n\}
 if ($popBody -notmatch 'FitRectToWorkArea\(') {
     $fail += 'CreateCenteredPopup 没把居中后的框收进工作区（面板贴边时框会出屏）'
 }
+# 39 标题栏菜单把「重做」嵌在「有撤销」里：撤销到底后 g_undoN==0 而 g_redoN==1，
+#    这一项就没了（同一时刻格子弹的菜单里还有）。两项必须各自独立判断，缩进也得同级——
+#    同一张菜单里两个 &R 还争一个助记符（格子属性/重做），后者永远选不到
+$tmBody = [regex]::Match($src, '(?s)static void ShowTitleMenu\(void\)\s*(.*?)\r?\n\}').Groups[1].Value
+if ($tmBody -notmatch '(?m)^ {4}if \(g_undoN\) AppendMenuW\(m, MF_STRING, IDM_UNDO' -or
+    $tmBody -notmatch '(?m)^ {4}if \(g_redoN\) AppendMenuW\(m, MF_STRING, IDM_REDO') {
+    $fail += 'ShowTitleMenu 的撤销/重做不再同级独立判断（撤销到底后菜单里没有重做）'
+}
+$cmBody = [regex]::Match($src, '(?s)static void ShowCellMenu\(int vi\)\s*(.*?)\r?\n\}').Groups[1].Value
+$mnem = [regex]::Matches($cmBody, 'IDM_\w+, L"[^"]*?\(&([A-Za-z])\)') | ForEach-Object { $_.Groups[1].Value.ToUpper() }
+$dup = $mnem | Group-Object | Where-Object { $_.Count -gt 1 }
+if ($dup) {
+    $fail += ('格子菜单助记符重复：' + ($dup | ForEach-Object { '&' + $_.Name }) -join ' ')
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
