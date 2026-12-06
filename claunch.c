@@ -400,6 +400,11 @@ static BOOL g_oleOk;            // 当前 OLE 拖放的数据有可收格式（D
 static DWORD g_oleAllow;        // 拖放源允许的效果集合（DragEnter 入参 *ef，整场有效）
 static int  g_oleAutoDir;       // 拖放自动滚动方向（-1 上 +1 下，0 停）
 static POINT g_oleAutoPt;       // 自动滚动期间复算落点的最后光标（屏幕坐标）
+// 内部拖动（格子排序 / 分组重排）的边缘自动滚动：与 OLE 拖放共用 TIMER_DRAGSCROLL。
+// 没有它，拖到第 8 行之外就只能松手重来——20 个分组时最后几组永远拖不到顶上
+static int  g_dragAutoDir;      // -1 上 +1 下，0 停
+static int  g_dragAutoSide;     // 1 = 侧栏分组列表（g_grpScroll），0 = 格子区（g_scroll）
+static POINT g_dragAutoPt;      // 最后光标（客户端坐标）：滚动后按它复算落点
 static BOOL g_dropOn;           // IDropTarget 已注册主窗（销毁时 Revoke）
 static BOOL g_oleInit;          // OleInitialize 已成功（销毁时配对 Uninitialize）
 static UINT g_cfShellIdList;    // CFSTR_SHELLIDLIST 格式原子（0=注册失败：虚拟项不可收）
@@ -1183,6 +1188,12 @@ static BOOL InGridArea(POINT p)   // 网格区：侧栏与标题栏都不算
 static BOOL InSidebar(POINT p)    // 侧栏（含列表下方空白）
 {
     return p.x < g_sideW && p.y >= g_titleH;
+}
+
+// 只看横向：拖动的边缘滚动要分“滚格子还是滚分组”，拖到标题栏里仍算格子列
+static BOOL InGridColumn(POINT p)
+{
+    return p.x >= g_sideW;
 }
 
 static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
@@ -3547,6 +3558,7 @@ static void DropClear(void)          // 悬停落点（三路共用）
 {
     SetDropCell(-1, FALSE);
     SetDropGroup(-1);
+    g_dragAutoDir = 0;               // 内部拖动的边缘滚动一并停（滞后的那拍自己停表）
 }
 
 static void DragEnd(void)            // 单元格拖动全部收尾（按下态 + 落点）
@@ -5645,6 +5657,75 @@ static void OnPaint(HWND h)
     EndPaint(h, &ps);
 }
 
+// 边缘自动滚动的方向（纯函数，探针直接测）：光标在区域上下边带内才算。横向超界
+// 不算——拖出面板左右边界是取消手势，不该带着视图跑
+static int EdgeScrollDir(POINT p, RECT rc, int band)
+{
+    if (p.x < rc.left || p.x >= rc.right) return 0;
+    if (p.y < rc.top + band) return -1;
+    if (p.y >= rc.bottom - band) return 1;
+    return 0;
+}
+
+// 内部拖动的边缘自动滚动：方向或目标区变了才（重）发表，0 停表。
+// 格子排序与分组重排共用 TIMER_DRAGSCROLL（与外部 OLE 拖放错开用，不可能同时在跑）
+static void DragAutoScroll(HWND h, POINT p)
+{
+    BOOL grp = (g_pressGroup >= 0 && g_dragGroup);
+    BOOL cell = (g_pressCell >= 0 && g_dragging);
+    if (!grp && !cell) return;
+    RECT rc;
+    int side = 1;                              // 拖条目到侧栏时同样要能滚分组列表
+    if (!grp && InGridColumn(p)) {
+        side = 0;
+        rc.left = g_sideW; rc.top = g_titleH; rc.right = g_cw; rc.bottom = g_ch;
+    } else {
+        rc.left = 0; rc.top = g_titleH; rc.right = g_sideW; rc.bottom = g_ch;
+    }
+    int dir = EdgeScrollDir(p, rc, S_(24));
+    g_dragAutoPt = p;
+    if (dir == g_dragAutoDir && side == g_dragAutoSide) return;
+    g_dragAutoDir = dir;
+    g_dragAutoSide = side;
+    if (dir) SetTimer(h, TIMER_DRAGSCROLL, 30, NULL);
+    else     KillTimer(h, TIMER_DRAGSCROLL);
+}
+
+// TIMER_DRAGSCROLL 的内部拖动分支：滚一格（侧栏一行）/ 一小段（格子），滚不动即停表
+// （光标不动就不会再需要，停表比空转 30ms 一拍便宜）。滚完按最后光标位置复算落点，
+// 高亮才跟得上内容位移
+static void InternalDragScroll(HWND h)
+{
+    if (g_pressGroup < 0 && g_pressCell < 0) {   // 收尾丢了（松手在窗口外）：就地停
+        g_dragAutoDir = 0;
+        KillTimer(h, TIMER_DRAGSCROLL);
+        return;
+    }
+    int old = g_dragAutoSide ? g_grpScroll : g_scroll;
+    if (g_dragAutoSide) { g_grpScroll += g_dragAutoDir * g_grpH; ClampGrpScroll(); }
+    else                { g_scroll    += g_dragAutoDir * S_(28); ClampScroll(); }
+    if ((g_dragAutoSide ? g_grpScroll : g_scroll) == old) {   // 到顶/到底：停表
+        g_dragAutoDir = 0;
+        KillTimer(h, TIMER_DRAGSCROLL);
+        return;
+    }
+    POINT p = g_dragAutoPt;
+    RECT r;
+    if (g_dragAutoSide) {
+        r.left = 0; r.top = g_titleH; r.right = g_sideW; r.bottom = g_ch;
+        int ng = GroupAt(p);
+        if (ng >= 0 && ng != g_dropGroup) {   // 行间隙/首尾外侧：保持上一个目标（同拖动时的粘性）
+            InvalidateGroups(g_dropGroup, ng);
+            g_dropGroup = ng;
+        }
+    } else {
+        r.left = g_sideW; r.top = g_titleH; r.right = g_cw; r.bottom = g_ch;
+        SetDropCell(SlotAt(p), InGridArea(p));
+        SetDropGroup(DropGroupAt(p));
+    }
+    InvalidateRect(h, &r, FALSE);
+}
+
 // 格子/分组的按下-拖动-抬起状态机：两套拖动各三拍（按下记起点、
 // 过阈值进拖动、抬起落定），外加焦点环跟随。悬停检测兜底收尾
 static void OnMouseMove(HWND h, LPARAM l)
@@ -5701,6 +5782,7 @@ static void OnMouseMove(HWND h, LPARAM l)
             }
         }
     }
+    DragAutoScroll(h, p);            // 停在边缘就持续滚（分组多了才拖得到远处）
     int oc = g_hoverCell, og = g_hoverGroup, ob = g_hoverBtn;
     BOOL txtChg = HoverFromPoint(p);
     if (oc != g_hoverCell || og != g_hoverGroup || ob != g_hoverBtn) {
@@ -6446,6 +6528,7 @@ static void OnTimer(HWND h, WPARAM w)
     } else if (w == TIMER_FADE) {
         StepFade();
     } else if (w == TIMER_DRAGSCROLL) {
+        if (g_dragAutoDir) { InternalDragScroll(h); return; }   // 内部拖动优先（两者不会同时在跑）
         // 拖放自动滚动：光标停在网格边缘也持续滚；滚不动（到顶/到底）即停表。
         // 滚动后按最后光标位置复算落点高亮，跟上内容位移
         if (!g_extDrag || !g_oleAutoDir) {

@@ -844,3 +844,32 @@ R45 末尾留下的两条小口子合成一轮：`g_scrollMemo` 是「每个分�
   `r += 4;` 必须炸红）。
 - **验证**：18 探针全绿；invariants 32 条 all hold；canary 45 颗雷全炸响；e2e 五场景；
   smoke。体积 96768 B 不变（快照是堆上的，不进 exe 体积）。
+
+## R48 · 内部拖动没有边缘自动滚动（`gridtest` 第 ⑦ 组）
+
+`TIMER_DRAGSCROLL` 一直只服务外部 OLE 拖放（`g_extDrag` 分支第一句就是
+`if (!g_extDrag || !g_oleAutoDir) { KillTimer; return; }`），而两条内部拖动路径
+——格子排序（`g_dragging`）与侧栏分组重排（`g_dragGroup`）——根本没有自动滚动：
+`SetDropCell`/`SetDropGroup` 只改高亮，从不移动视图。侧栏 13 列 × 7 行只装得下 7 个
+分组时，第 8 个之后的分组在拖动中永远到不了可见区，也就永远挪不到顶上——只能
+「拖到能看见的位置 → 松手 → 再拖一次」，而分组越多越拖不动。格子区同理。
+
+- **探针先行**：`tests/gridtest.c` 第 ⑦ 组测纯函数 `EdgeScrollDir(p, rc, band)`：
+  带内返 0、上下边带返 ∓1、**横向越界必须返 0**（拖出面板左右是取消手势，不该带着
+  视图跑）。这一组锁定的是判定语义——一旦有人把横向判据删掉，拖到窗口外松手的
+  条目就会「掉进某一组」。
+- **实现**：新增 `EdgeScrollDir`（纯函数）+ `DragAutoScroll`（`OnMouseMove` 末尾一句：
+  方向或目标区变了才重发表）+ `InternalDragScroll`（`TIMER_DRAGSCROLL` 的内部拖动
+  分支：侧栏一次一行 `g_grpH`、格子区一次 `S_(28)`，`ClampGrpScroll`/`ClampScroll`
+  钳住，**滚不动就停表**；滚完按最后光标位置复算落点，高亮跟得上内容位移）。
+  拖条目到侧栏时滚的是分组列表，拖在格子列时滚的是格子区——由 `InGridColumn`
+  （新增，只看横向）判，拖到标题栏里仍然滚格子。
+- **收尾**：`DropClear()`（内部拖动/落组/OLE 三路共用的那一个收尾点）里清
+  `g_dragAutoDir`，与既有的「拖动态字段只有三个收尾入口」同一条纪律；滞后的那拍
+  自己停表。
+- **验证**：18 探针全绿；invariants all hold；canary 45 颗雷全炸响；e2e 五场景；
+  smoke。体积 96768 → 97280 B（红线 ≤ 100000）。
+- **门禁顺手抓到两处**：新全局 `g_dragAutoDir/g_dragAutoSide/g_dragAutoPt` 未登记到
+  ARCHITECTURE §3.1（"全局状态未登记"），以及 `p.x >= g_sideW` 手写区域判据——两条
+  都是不变量先红、我改代码而不是放宽门禁。`InGridColumn` 因此落在布局段里，与
+  `InSidebar`/`InGridArea` 做邻居。

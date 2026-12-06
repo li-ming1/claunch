@@ -138,6 +138,26 @@ int main(void)
         }
     }
 
+    // ⑦ 边缘自动滚动的方向判定（纯函数）。拖动时没它就只能拖到可见范围内：
+    //    20 个分组（侧栏只有七行）时最后几组永远重排不到顶上。横向超界必须返 0：
+    //    拖出面板左右是取消手势，不该带着视图跑。
+    {
+        RECT g = { 110, 30, 700, 420 };                  // 格子区（左边界 = 侧栏宽）
+        POINT mid    = { 300, 200 };
+        POINT nearT  = { 300, 40 };
+        POINT aboveT = { 300, 10 };
+        POINT nearB  = { 300, 410 };
+        POINT left   = { 109, 200 };
+        POINT right  = { 700, 200 };
+        Chk(EdgeScrollDir(mid, g, 24) == 0, "带内不该自动滚", 0, 0, 0);
+        Chk(EdgeScrollDir(nearT, g, 24) == -1, "顶部边带不往上滚", 0, 0, 0);
+        Chk(EdgeScrollDir(aboveT, g, 24) == -1, "拖到区域上方不该停滚（移出即向上）", 0, 0, 0);
+        Chk(EdgeScrollDir(nearB, g, 24) == 1, "底部边带不往下滚", 0, 0, 0);
+        Chk(EdgeScrollDir(left, g, 24) == 0, "横向越界不该滚（拖出面板 = 取消手势）", 0, 0, 0);
+        Chk(EdgeScrollDir(right, g, 24) == 0, "右边界越界不该滚", 0, 0, 0);
+        g_checked += 6;
+    }
+
     printf("往返比对 %d 次\n", g_checked);
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);
