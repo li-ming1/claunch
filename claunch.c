@@ -721,6 +721,23 @@ static BOOL HotkeyOk(UINT mods, UINT vk)
            (mods & ~(MOD_CONTROL | MOD_ALT | MOD_SHIFT)) == 0 &&
            vk > 0 && vk <= 0xFF && !IsModVk(vk);
 }
+
+// 「注册得上」不等于「能给用户注」。单一修饰键 + 单键的全世界都在用的组合，一旦成了
+// 全局热键，系统会把它从**所有**程序手里抽走：复制突然没反应、标签关不掉、窗口关
+// 不掉——而面板还藏在托盘里，用户根本想不到是启动器干的。双修饰组合（含默认的
+// Ctrl+Alt+K）撞不上这些单修饰惯例，一律放行。
+// 只收录确实会造成这种事的：Ctrl+字母/数字（编辑与标签页）、Alt+空格/回车/F4
+// （窗口菜单/属性/关闭）。它拦手误，不是安全边界。
+static BOOL HotkeyRisky(UINT mods, UINT vk)
+{
+    if (mods == MOD_CONTROL) {
+        if (vk >= '0' && vk <= '9') return TRUE;          // 切标签页
+        return vk >= 'A' && vk <= 'Z' && wrchr_(L"ACEFNOPRSTVWXYZ", (WCHAR)vk);
+    }
+    if (mods == MOD_ALT)
+        return vk == VK_SPACE || vk == VK_RETURN || vk == VK_F4;
+    return FALSE;
+}
 // 图标尺寸随缩放等级走：加载（EnsureIcon）与绘制（PaintGrid）共用同一公式，
 // 保证拿到的图标就是绘制尺寸，不重采样；只跟 g_cellBase 走而不跟 g_cell 走，
 // 窗口缩放时图标尺寸不变，不会引发重新加载
@@ -2527,7 +2544,7 @@ static void LoadConfig(void)
             else if (!wcmp_(key, L"DockPos")){ int v = wToI(val); g_dockPos = v >= 0 ? v : -1; }
             else if (!wcmp_(key, L"Hotkey")) {           // Hotkey=<mods> <vk>
                 unsigned mm = 0, vv = 0;
-                if (wScanU2(val, &mm, &vv) == 2 && HotkeyOk(mm, vv)) {
+                if (wScanU2(val, &mm, &vv) == 2 && HotkeyOk(mm, vv) && !HotkeyRisky(mm, vv)) {
                     g_hotMods = mm;
                     g_hotVk = vv;
                 }
@@ -5007,6 +5024,7 @@ static void TrayRemove(void)
 // Win 组合天然设不出（只读 Ctrl/Alt/Shift 三个键的实时状态）
 static UINT g_capMods, g_capVk;
 static BOOL  g_capOk;
+static BOOL  g_capWarn;   // 刚才按的那个组合不能给（见 HotkeyRisky）：提示行转红字
 
 // 实时修饰键状态（捕获框预览用）
 static UINT LiveMods(void)
@@ -5027,15 +5045,18 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         UINT mods = LiveMods();
         UINT vk = (UINT)w;
         if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }
-        if (IsModVk(vk)) { InvalidateRect(h, NULL, FALSE); return 0; }   // 修饰键：刷新预览
+        if (IsModVk(vk)) { g_capWarn = FALSE; InvalidateRect(h, NULL, FALSE); return 0; }   // 修饰键：刷新预览
         if (!HotkeyOk(mods, vk)) return 0;   // 裸字母/功能键不收（规则见 HotkeyOk）
+        // 会用得别人没法用的组合：不录用、不关窗，把提示行说清楚（沉默的「按了没反
+        // 应」比拒绝本身更难懂）
+        if (HotkeyRisky(mods, vk)) { g_capWarn = TRUE; InvalidateRect(h, NULL, FALSE); return 0; }
         g_capMods = mods; g_capVk = vk; g_capOk = TRUE;
         DestroyWindow(h);
         return 0;
     }
     case WM_KEYUP:
     case WM_SYSKEYUP:
-        if (IsModVk((UINT)w)) InvalidateRect(h, NULL, FALSE);   // 松修饰键：预览回退
+        if (IsModVk((UINT)w)) { g_capWarn = FALSE; InvalidateRect(h, NULL, FALSE); }   // 松修饰键：预览回退
         return 0;
     case WM_CLOSE:   DestroyWindow(h);   return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -5062,7 +5083,10 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
         RECT tr1 = { S_(20), S_(44), rc.right - S_(20), S_(76) };
         DrawText1(dc, g_font, tr1, prev, C_TEXT, DT_LEFT);
         RECT tr2 = { S_(20), S_(88), rc.right - S_(20), S_(112) };
-        DrawText1(dc, g_font, tr2, L"需要包含 Ctrl 或 Alt；按 Esc 取消", C_DIM, DT_LEFT);
+        if (g_capWarn)
+            DrawText1(dc, g_font, tr2, L"这个组合各程序常用（复制/粘贴/关闭）：换一个", C_CLOSE, DT_LEFT);
+        else
+            DrawText1(dc, g_font, tr2, L"需要包含 Ctrl 或 Alt；按 Esc 取消", C_DIM, DT_LEFT);
         EndPaint(h, &ps);
         return 0;
     }
@@ -5075,6 +5099,7 @@ static LRESULT CALLBACK CapProc(HWND h, UINT m, WPARAM w, LPARAM l)
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk)
 {
     g_capOk = FALSE;
+    g_capWarn = FALSE;
     if (!RunModal(owner, CAP_CLASS, L"设置唤醒快捷键", S_(380), S_(132), FALSE))
         return FALSE;
     if (g_capOk) { *mods = g_capMods; *vk = g_capVk; }

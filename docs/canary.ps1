@@ -95,6 +95,7 @@ $canaries = @(
 @{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
 @{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
 @{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }
+@{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

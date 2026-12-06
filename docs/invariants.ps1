@@ -781,6 +781,17 @@ if ($e2e -notmatch "GDI 对象多出") {
 if ($e2e -notmatch '驻留不泄漏') {
     $fail += 'e2e 绿字里不再包含「驻留不泄漏」——这一场景被拆了'
 }
+
+# 36 「注册得上」与「能给用户注」是两条规则，两个入口都得问 HotkeyRisky：捕获框拦的是
+#    手误（控制+字母键肌肉记忆），LoadConfig 拦的是已经写进文件的那种组合（旧版本写的、
+#    手改的）。只拦一个都能把 Ctrl+C 变成全局热键：系统把它从**所有**程序手里抽走，
+#    而面板还藏在托盘里，用户根本想不到是启动器干的
+if ($src -notmatch 'if \(HotkeyRisky\(mods, vk\)\)') {
+    $fail += '捕获框不再拒「各程序常用」组合（Ctrl+C 能被子误注成全局热键）'
+}
+if ($src -notmatch 'HotkeyOk\(mm, vv\) && !HotkeyRisky\(mm, vv\)') {
+    $fail += '读 ini 不再拒危险组合（手改配置或旧版本写的组合照旧生效）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

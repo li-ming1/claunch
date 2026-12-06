@@ -40,6 +40,28 @@ int main(void)
     Chk(!HotkeyOk(MOD_CONTROL, 0), "vk=0 不收");
     Chk(!HotkeyOk(MOD_CONTROL, 0x100), "vk=0x100 不收");
 
+    // ---- HotkeyRisky：注得上但会把系统键从所有程序手里抽走的组合 ----
+    // 这一组都是单一修饰键 + 单键：成了全局热键就是「全系统的复制/关闭突然失灵」，
+    // 而面板还藏在托盘里，没人会想到是启动器。
+    Chk(HotkeyRisky(MOD_CONTROL, 'C'), "Ctrl+C 不收");
+    Chk(HotkeyRisky(MOD_CONTROL, 'V'), "Ctrl+V 不收");
+    Chk(HotkeyRisky(MOD_CONTROL, 'Z'), "Ctrl+Z 不收");
+    Chk(HotkeyRisky(MOD_CONTROL, 'W'), "Ctrl+W 不收");
+    Chk(HotkeyRisky(MOD_CONTROL, '1'), "Ctrl+1 不收");
+    Chk(HotkeyRisky(MOD_ALT, VK_F4), "Alt+F4 不收");
+    Chk(HotkeyRisky(MOD_ALT, VK_SPACE), "Alt+Space 不收");
+
+    // 放行：双修饰组合不会撞上单修饰惯例（默认 Ctrl+Alt+K 就在这一档），
+    // 单修饰的冷门键（Q、F1）也没人抢
+    Chk(!HotkeyRisky(MOD_CONTROL | MOD_ALT, 'C'), "Ctrl+Alt+C 放行");
+    Chk(!HotkeyRisky(MOD_CONTROL | MOD_SHIFT, 'V'), "Ctrl+Shift+V 放行");
+    Chk(!HotkeyRisky(MOD_ALT | MOD_SHIFT, VK_SPACE), "Alt+Shift+Space 放行");
+    Chk(!HotkeyRisky(MOD_CONTROL, 'Q'), "Ctrl+Q 放行");
+    Chk(!HotkeyRisky(MOD_ALT, VK_F1), "Alt+F1 放行");
+    // 合法域与风险域互不冲突：风险集合里的每一个都仍能被 HotkeyOk 接受
+    // （否则这里的分支就是死代码——两边口径必须先分开再叠）
+    Chk(HotkeyOk(MOD_CONTROL, 'C') && HotkeyOk(MOD_ALT, VK_F4), "风险集合仍在合法域内");
+
     if (g_fail) return 1;
     printf("hotkeytest ok\n");
     return 0;

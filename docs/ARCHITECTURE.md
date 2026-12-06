@@ -132,7 +132,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
 | 配置 I/O | `g_outFile g_outBuf g_outLen g_outErr` |
 | 对话框 | `g_dlg g_set` |
-| 热键捕获 | `g_capMods g_capVk g_capOk` |
+| 热键捕获 | `g_capMods g_capVk g_capOk g_capWarn` |
 | OLE 拖放 | `g_drop` |
 | 程序入口 | `g_searchHit` |
 
@@ -321,3 +321,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
   `UndoPush`/`UndoPop` 的 `SZ_*` 与读写、属性对话框的 `DlgField f[...]`；
   持久化侧是 `SaveConfig`/`LoadConfig` 的 `Items` 五字段行。抄错其中任意一处都是
   静默数据丢失，所以不变量 2/11/12 与 `_Static_assert` 各自卡一段。
+36. 「注册得上」与「该不该给用户注」是两条规则。`HotkeyOk` 判前者（修饰位合法、键不是
+    修饰键），`HotkeyRisky` 判后者：单一修饰键 + 单键的组合（Ctrl+字母/数字、Alt+空格/
+    回车/F4）一旦注册成全局热键，系统就把它从**所有**程序手里抽走——复制突然没反应、
+    标签/窗口关不掉，而面板还藏在托盘里，用户根本想不到是启动器干的。两个入口都要问：
+    捕获框拦手误（控制+字母是肌肉记忆，最容易误按），`LoadConfig` 拦已经写进 ini 的
+    组合（旧版本写的、手改的）。双修饰组合（含默认 Ctrl+Alt+K）撞不上单修饰惯例，放行。
+    它拦手误，不是安全边界：真想要 Ctrl+Q 也给。
