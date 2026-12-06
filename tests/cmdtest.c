@@ -85,6 +85,21 @@ int wmain(void)
     Chk(!CmdLine(got, 4, L"a", L""), "boundary：恰好写满应报失败（保守侧）");
     Chk(CmdLine(got, 5, L"a", L""), "boundary：留出一个字节应成功");
 
+    // 6 工作目录默认值（R49）：直启时工作目录用目标自己的目录（Explorer 惯例）。
+    //   继承我们的 CWD 是一类静默错结果——自启时 CWD 是 System32，便携程序就在
+    //   System32 里找自己的相对文件/配置
+    {
+        WCHAR dir[MAX_PATH];
+        Chk(Same(DirOf(L"C:\\tools\\app.exe", dir, ACNT(dir)), L"C:\\tools"), "cwd：普通路径的目录不对");
+        Chk(Same(DirOf(L"C:\\app.exe", dir, ACNT(dir)), L"C:\\"), "cwd：盘根应是 C:\\ 而不是 C:");
+        Chk(Same(DirOf(L"\\\\srv\\share\\a b\\x.exe", dir, ACNT(dir)), L"\\\\srv\\share\\a b"),
+            "cwd：UNC 路径的目录不对");
+        Chk(Same(DirOf(L"explorer.exe", dir, ACNT(dir)), L""),
+            "cwd：裸命令名应返回空串（只能继承调用方 CWD）");
+        Chk(Same(DirOf(L"C:\\tools\\app.exe", dir, 5), L""),
+            "cwd：装不下应返回空串（不能拿截断的路径当 CWD）");
+    }
+
     printf("%s  (cmd line)\n", g_fail ? "FAIL" : "ok");
     return g_fail;
 }

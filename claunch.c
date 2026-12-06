@@ -2213,10 +2213,30 @@ static BOOL CmdLine(WCHAR *dst, int cch, const WCHAR *exe, const WCHAR *args)
     return wfmt(dst, cch, L"\"%s\"%s%s", exe, args[0] ? L" " : L"", args) < cch - 1;
 }
 
+// 目标自己的目录：直启时的默认工作目录（Explorer 的惯例）。裸命令名（`explorer.exe`
+// 这类靠 PATH 找的）返回空串——那种情况只能继承调用方的 CWD。装不下也返回空串：
+// 宁可继承，也不拿一个被截断、不存在的路径去当 CWD（CreateProcess 会直接失败）
+static const WCHAR *DirOf(const WCHAR *path, WCHAR *out, int cch)
+{
+    out[0] = 0;
+    const WCHAR *p = wrchr_(path, L'\\');
+    if (!p) return out;
+    int n = (int)(p - path);
+    if (n >= cch) return out;
+    for (int i = 0; i < n; i++) out[i] = path[i];
+    if (n && out[n - 1] == L':') out[n++] = L'\\';   // "C:\\x.exe" 的目录是 "C:\\" 而不是 "C:"
+    out[n] = 0;
+    return out;
+}
+
 static BOOL CreateRun(const WCHAR *exe, const WCHAR *args, const WCHAR *work)
 {
-    WCHAR cmd[CMD_MAX];
+    WCHAR cmd[CMD_MAX], dir[MAX_PATH];
     if (!CmdLine(cmd, ACNT(cmd), exe, args)) return FALSE;
+    // 调用方给的工作目录（.lnk 里那个）优先；没给就用目标自己的目录。
+    // 继承我们的 CWD 是一类静默错结果：自启时 CWD 是 System32，便携程序找
+    // 自己旁边的配置、`cmd /c x.bat` 里的相对路径都会落到别的目录去
+    if (!work[0]) work = DirOf(exe, dir, ACNT(dir));
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof si);
@@ -2260,9 +2280,11 @@ static BOOL Launch(int idx, BOOL asAdmin)
         // CreateProcess 不认识的目标（文件夹/文档/协议）：退回 shell
     }
     // ShellExecuteW 返回值 ≤32 即失败（SE_ERR_*）；调用方据此给启动反馈
+    WCHAR sdir[MAX_PATH];
+    const WCHAR *sd = DirOf(path, sdir, ACNT(sdir));
     return (INT_PTR)ShellExecuteW(g_hwnd, asAdmin ? L"runas" : L"open", path,
                                   it->args[0] ? it->args : NULL,
-                                  NULL, SW_SHOWNORMAL) > 32;
+                                  sd[0] ? sd : NULL, SW_SHOWNORMAL) > 32;
 }
 
 static void OpenLocation(const WCHAR *path)

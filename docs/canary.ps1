@@ -70,7 +70,7 @@ $canaries = @(
     @{ N = '21 清单与实现同步'; M = 'append';  F = 'docs/invariants.ps1'; V = '# 99 只在脚本里存在、文档里没有';       E = '已实现但没写进' }
     @{ N = '22 术语表与代码';   M = 'append';  F = 'docs/GLOSSARY.md'; V = '| 金丝雀 | `CanaryNoSuchId` | 无 | — |';  E = 'GLOSSARY 里的标识符' }
     @{ N = '23 窗口几何单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(RECT *r) { (void)FitRectToWorkArea(&(*r), 0, 0, 0, 0); }'; E = '用指针形参' }
-    @{ N = '24 命令行容量单一来源'; M = 'replace'; F = 'claunch.c'; Find = 'WCHAR cmd[CMD_MAX];'; Rep = 'WCHAR cmd[MAX_PATH + 208];'; E = '手算命令行容量' }
+    @{ N = '24 命令行容量单一来源'; M = 'replace'; F = 'claunch.c'; Find = 'cmd[CMD_MAX]'; Rep = 'cmd[MAX_PATH + 208]'; E = '手算命令行容量' }
     @{ N = '24a CMD_MAX 从字段派生'; M = 'replace'; F = 'claunch.c'; Find = 'ACNT(((Item *)0)->args) + 8)'; Rep = '192 + 8)'; E = '没从 Item.args 的字段声明派生' }
     @{ N = '25 回执通道单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { FlashMsg(L"x"); }'; E = '回执一律走 Notify' }
     @{ N = '25a 通道判据在 Notify 里'; M = 'replace'; F = 'claunch.c'; Find = 'if (IsWindowVisible(g_hwnd)) FlashMsg(text);'; Rep = 'FlashMsg(text);'; E = '没有面板可见性判据' }
@@ -88,6 +88,7 @@ $canaries = @(
     @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
     @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'g_scrollMemo[i] = *(const int *)r; r += 4;'; Rep = 'r += 4;'; E = 'SnapLoad 没从快照恢复 g_scrollMemo' }
+    @{ N = '33 直启工作目录'; M = 'replace'; F = 'claunch.c'; Find = 'if (!work[0]) work = DirOf(exe, dir, ACNT(dir));'; Rep = ''; E = 'CreateRun 没回退到目标目录' }
     @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item $exe -ErrorAction SilentlyContinue'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
 )

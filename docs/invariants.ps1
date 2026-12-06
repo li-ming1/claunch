@@ -741,6 +741,18 @@ if ($src -notmatch 'g_scrollMemo\[i\] = \*\(const int \*\)r; r \+= 4;') {
 if ($src -notmatch 'g_scrollMemo\[g_nGroups\] = 0;') {
     $fail += 'AddGroup 没清零新组的滚动位（会继承删组顺移留下的尾巴）'
 }
+# 33 直启必须带工作目录：`CreateRun` 在调用方没给时回退到目标自己的目录，shell 兜底
+#    也要带上同一个目录。继承我们的 CWD 是静默错结果——自启时 CWD 是 System32，
+#    便携程序会在 System32 里找自己旁边的配置、`cmd /c x.bat` 的相对路径也会落错
+if ($src -notmatch 'static const WCHAR \*DirOf\(') {
+    $fail += '找不到 DirOf（目标目录的唯一算出点）'
+}
+if ($src -notmatch 'if \(!work\[0\]\) work = DirOf\(exe, dir, ACNT\(dir\)\);') {
+    $fail += 'CreateRun 没回退到目标目录（子进程会继承我们的 CWD，自启时是 System32）'
+}
+if ($src -notmatch 'sd\[0\] \? sd : NULL, SW_SHOWNORMAL') {
+    $fail += 'ShellExecuteW 兜底没带工作目录（lpDirectory 传了 NULL）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

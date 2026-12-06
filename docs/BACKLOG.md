@@ -873,3 +873,33 @@ R45 末尾留下的两条小口子合成一轮：`g_scrollMemo` 是「每个分�
   ARCHITECTURE §3.1（"全局状态未登记"），以及 `p.x >= g_sideW` 手写区域判据——两条
   都是不变量先红、我改代码而不是放宽门禁。`InGridColumn` 因此落在布局段里，与
   `InSidebar`/`InGridArea` 做邻居。
+
+## R49 · 直启没有工作目录（不变量 33）
+
+外部 OLE 拖放、.lnk 的「起始位置」都吃到了工作目录，唯独**用户直接指一个 exe/bat**
+这条最常见路径没有：`Launch` 非 .lnk 分支调 `CreateRun(path, args, L"")`，
+`lpCurrentDirectory` 就是 NULL——子进程继承 claunch 自己的 CWD。自启（注册表 Run /
+启动文件夹）时那个 CWD 是 `C:\Windows\System32`，于是便携程序在 System32 里找自己
+旁边的配置、`cmd /c tool.bat` 里的相对路径落到别处去。这属于「静默错结果」：程序起来
+了、行为不对，没有任何提示。
+
+线索其实早在仓里：`BrowseForFile` 为了同一件事加了 `OFN_NOCHANGEDIR`
+（注释写着「不拦这一下，浏览过一次之后所有启动的 CWD 都漂了」）——防线只修了对话框
+那一侧，真正启动的那一侧没修。
+
+- **实现**：新增 `DirOf(path, out, cch)`——目标自己的目录（Explorer 的惯例）。
+  `CreateRun` 里 `if (!work[0]) work = DirOf(exe, dir, ACNT(dir));`——调用方给的
+  （.lnk 的「起始位置」）优先，没给才回退；`.lnk` 分支回退到**目标 exe** 的目录，
+  与 Explorer 一致。`ShellExecuteW` 兜底（文件夹/文档/协议）带同一个目录。
+- **刻意留空的两类**：裸命令名（`explorer.exe` 这种靠 PATH 找的，推不出目录）与
+  装不下的路径——返回空串即继承，不拿截断后不存在的路径去当 CWD（那会直接启动失败，
+  比继承更糟）。
+- **验证**：`tests/cmdtest.c` 第 6 组（普通路径 / 盘根要补 `\` 而不能是 `C:` / UNC /
+  裸命令名 / 装不下）；不变量 33 + canary 雷；真机实验台（`tmp/`，不入库）让
+  `cmd.exe /c cd` 把子进程启动时的 CWD 写进文件：改前是 harness 的目录，改后是
+  `C:\Windows\System32`，与目标目录一致。
+- 18 探针 / invariants / canary 全绿；e2e 五场景、smoke 绿。体积 97280 → 97792 B。
+- **顺带修了一条腐掉的 canary**：不变量 24 的锚点是 `WCHAR cmd[CMD_MAX];`，我把同一
+  行写成 `WCHAR cmd[CMD_MAX], dir[MAX_PATH];` 后锚点消失——canary 自己报了
+  「锚点找不到」。锚点改成 `cmd[CMD_MAX]` → `cmd[MAX_PATH + 208]`，以后再加声明也不受
+  影响。这条正是 canary 存在的理由：不是代码坏了，是**门禁**坏了。
