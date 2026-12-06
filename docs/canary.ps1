@@ -106,6 +106,7 @@ $canaries = @(
 @{ N = '43 条目文字入口兜底名'; M = 'replace'; F = 'claunch.c'; Find = '    if (!it->name[0] && it->path[0]) NameFromPath'; Rep = '    if (0) NameFromPath'; E = 'ItemSetText 没有“有路径却没名字就取路径名”的兜底' }
 @{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'AddGroup 允许空分组名' }
 @{ N = '44 拖动排序搬滚位备忘录'; M = 'replace'; F = 'claunch.c'; Find = '    g_scrollMemo[to] = memo;'; Rep = ''; E = 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo' }
+@{ N = '45 缩放后刷新悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();       // 布局变了'; Rep = '    RefreshCard();       // 布局变了'; E = 'ApplyCellBase 视图变了却没走 RefreshHoverView' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 )
 

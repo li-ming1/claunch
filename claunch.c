@@ -481,6 +481,7 @@ static int  TargetGroup(void);
 static void UpdateBtnRects(void);
 static BOOL  UpdateHoverText(void);
 static void RefreshCard(void);
+static void RefreshHoverView(void);   // 视图变了：悬停文字与卡片一起重算
 static void ClearFilter(void);    // 撤销恢复时清瞬态过滤（定义在过滤区）
 static void UpdateTrayTip(void);
 static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n);
@@ -2218,7 +2219,7 @@ static void DeleteGroup(int i)
     g_curGroup = ClampGroup(g_curGroup);
     ViewDirty();
     ClampScroll();
-    RefreshCard();       // 视图/分组列表变了：悬停目标可能已失效，卡片重算
+    RefreshHoverView();  // 视图/分组列表变了：悬停文字与卡片都要重算
 }
 
 // 默认落组：第一分组；一个分组都没有时兜底建“常用”（删光后拖入仍可落）
@@ -2741,6 +2742,7 @@ static void ApplyCellBase(int v)
     // 150ms 后一次性丢——期间的旧图标由 DrawIconEx 缩到新尺寸，只差 1~2px
     SetTimer(g_hwnd, TIMER_ICONS, 150, NULL);   // 连续拨动会不断重置，只在停稳后触发
     ClampScroll();
+    RefreshHoverView();       // 布局变了：下标含义跟着变，文字与卡片重算
     InvalidateRect(g_hwnd, NULL, FALSE);
     g_cfgDirty = TRUE;        // 缩放是连续操作：落盘交给心跳防抖，别每格滚轮都写文件
     RefreshSettings();        // 设置页开着时“格子大小”读数跟着走
@@ -3493,6 +3495,15 @@ static void RefreshCard(void)
     if (g_cardOn) { InvalidateRect(g_hwnd, &g_cardRect, FALSE); g_cardOn = FALSE; }
     UpdateCard();
     if (g_cardOn) InvalidateRect(g_hwnd, &g_cardRect, FALSE);
+}
+
+// 视图变了（滚动位/格子大小/窗口尺寸/组列表）但悬停下标没变：悬停托管的两样——
+// 标题栏文字与悬停卡片——讲的是“这个下标里现在是谁”，必须一起重算。曾有多处
+// 只刷了卡片：文字一直停在旧条目名上，回车启动的却是新条目（不变量 45）
+static void RefreshHoverView(void)
+{
+    if (UpdateHoverText()) InvalidateTitle();
+    RefreshCard();
 }
 
 // 悬停目标变化后的统一刷新（鼠标移动/键盘导航共用）：重绘旧/新格、侧栏、标题、卡片。
@@ -5684,7 +5695,7 @@ static void OnSize(HWND h, LPARAM l)
     if (rgn) SetWindowRgn(h, rgn, TRUE);
     ClampScroll();
     ClampGrpScroll();
-    RefreshCard();      // 尺寸变了：卡片按新布局重新锚定/钳制
+    RefreshHoverView();  // 尺寸变了：布局重排，文字与卡片一起重锚
     InvalidateRect(h, NULL, FALSE);
 }
 
@@ -5963,7 +5974,7 @@ static void OnLButtonDown(HWND h, LPARAM l)
                 g_scrollTo = 0;             // 回顶是明确意图：瞬时，不滑
                 ClampScroll();
                 InvalidateRect(h, NULL, FALSE);
-                RefreshCard();
+                RefreshHoverView();      // 回顶后这个下标里换了条目
             }
         } else {
             SelectGroup(g_hoverGroup);   // 切组：滚动位记忆/恢复与滚轮切组同一路径
@@ -6698,7 +6709,7 @@ static void OnTimer(HWND h, WPARAM w)
             g_scroll = (remain > -3 && remain < 3) ? g_scrollTo : g_scroll + remain / 3;
             RECT gr = { g_sideW, g_titleH, g_cw, g_ch };
             InvalidateRect(h, &gr, FALSE);
-            RefreshCard();
+            RefreshHoverView();  // 内容在光标下滑走了：文字与卡片都得跟着换人
         }
         if (g_scroll == g_scrollTo) KillTimer(h, TIMER_SCROLL);
     } else if (w == TIMER_ICONS) {

@@ -879,6 +879,27 @@ $mgBody = [regex]::Match($src, '(?s)static void MoveGroup\(int from, int to\)\s*
 if ($mgBody -notmatch 'g_scrollMemo\[from\]' -or $mgBody -notmatch 'g_scrollMemo\[to\] = memo') {
     $fail += 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo（拖动排序后两组互换滚动位置）'
 }
+# 45 悬停托管两样东西：标题栏文字（g_hoverText）与悬停卡片。它们讲的是“当前考察
+#    的下标里现在是谁”，所以视图一变（滚动/缩放/尺寸/删组）两样就得一起重算。
+#    曾有多处只刷了卡片：滚轮滚走内容后，标题一直停在旧条目名上，回车启动的是新
+#    条目。收敛到 RefreshHoverView（内部 UpdateHoverText + RefreshCard），四处视图
+#    变更点全部只许走它
+$rhvBody = [regex]::Match($src, '(?s)static void RefreshHoverView\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'RefreshCard\(\)') {
+    $fail += 'RefreshHoverView 没有同时重算悬停文字与卡片（两样必须一起刷）'
+}
+$viewSites = @{
+    'ApplyCellBase' = '(?s)static void ApplyCellBase\(int v\)\s*\{(.*?)\r?\n\}'
+    'DeleteGroup'   = '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}'
+    'TIMER_SCROLL'  = '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if'
+    '回顶'           = '(?s)if \(g_scroll \|\| g_scrollTo\) \{(.*?)\r?\n            \}'
+}
+foreach ($k in $viewSites.Keys) {
+    $body = [regex]::Match($src, $viewSites[$k]).Groups[1].Value
+    if ($body -notmatch 'RefreshHoverView\(\)') {
+        $fail += "$k 视图变了却没走 RefreshHoverView（悬停文字停在旧条目名上）"
+    }
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
