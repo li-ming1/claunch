@@ -792,6 +792,20 @@ if ($src -notmatch 'if \(HotkeyRisky\(mods, vk\)\)') {
 if ($src -notmatch 'HotkeyOk\(mm, vv\) && !HotkeyRisky\(mm, vv\)') {
     $fail += '读 ini 不再拒危险组合（手改配置或旧版本写的组合照旧生效）'
 }
+# 36 模态期两扇窗双向互斥：主面板与设置页可以同时在屏上，而属性/外观/热键这三个
+#    模态框都只遮住自己的 owner。不遮另一扇时，它照样能点（外观框开着还能去设置页
+#    换主题），而两个框落地时写的是整份字段（外观框写全 17 个颜色 + 不透明度），
+#    于是刚改的就被盖回去，全程一声不响。两条断言：模态建窗只能走 RunModal（新盖的
+#    框才会自动继承互斥），且它确实把另一扇禁/放成对
+$modalCalls = @([regex]::Matches($src, '= CreateCenteredPopup\(')).Count
+if ($modalCalls -ne 2) {
+    $fail += "CreateCenteredPopup 调用点 $modalCalls 处（应为 2：RunModal + 设置页）——新模态框绕开 RunModal 就没有互斥"
+}
+if ($src -notmatch 'HWND other = \(owner == g_hwnd\)' -or
+    $src -notmatch 'IsWindow\(other\)\) EnableWindow\(other, FALSE\)' -or
+    $src -notmatch 'IsWindow\(other\)\) EnableWindow\(other, TRUE\)') {
+    $fail += 'RunModal 不再成对禁/放另一扇窗（模态期间另一扇可点：外观框会把它这期间的改动盖回去）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

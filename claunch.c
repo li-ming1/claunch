@@ -4666,6 +4666,11 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
     ShowWindow(dlg, SW_SHOW);
     ForceForeground(dlg);
     EnableWindow(owner, FALSE);          // 等价于 DisableWindow（SDK 未声明后者）
+    // 另一扇窗也要禁：主面板与设置页可以同时在屏上，只遮 owner 时那一扇照样能点。
+    // 而属性框/外观框/热键框写的是打开那一刻的整份配置快照，落地时会把它在这段
+    // 时间里改的东西整片覆写（外观框改主题 → 设置页刚调好的缩放/钉住悄悄回退）。
+    HWND other = (owner == g_hwnd) ? g_set.hwnd : g_hwnd;
+    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
         // 模态期间主窗被销毁（托盘「退出」）→ 这条 WM_QUIT 属于进程，转发出去再退。
@@ -4680,6 +4685,7 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
         }
     }
     EnableWindow(owner, TRUE);
+    if (other && other != owner && IsWindow(other)) EnableWindow(other, TRUE);
     g_dlgOpen = FALSE;
     return dlg;
 }
@@ -4717,9 +4723,12 @@ static void ShowSettingsDialog(void)
         SetForegroundWindow(g_set.hwnd);
         return;
     }
-    // 自启以 HKCU Run 键为准：别处（任务管理器/注册表）改过也当场反映
+    // 自启以 HKCU Run 键为准：别处（任务管理器/注册表）改过也当场反映。
+    // 读回来就当场同步托盘提示：它是同一状态的另一张脸，不同步就会出现「胶囊灭着、
+    // 提示里写着自启」这种两套说法，直到下次切组/改置顶才自愈
     WCHAR rp[CMD_MAX];                          // Run 值里装的是命令行：按命令行容量收
     g_autostart = QueryAutostart(rp, ACNT(rp));
+    UpdateTrayTip();
 
     DlgCtx *c = &g_set;
     ZeroMemory(c, sizeof *c);
