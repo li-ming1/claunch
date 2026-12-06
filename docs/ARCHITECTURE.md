@@ -264,6 +264,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     报 PASS——门禁自己在说谎。装不下的配置（超 `MAX_GROUPS`/`MAX_ITEMS`）同样算
     「读不懂」的一类：超限部分会被下次保存永久削掉，所以也必须先进 `claunch.bak`
     （`dropped` 计数）。`tests/cfgtest.c` 第 9 组验这条。
+32. 撤销快照包含「分组滚动位」：`SnapSave`/`SnapLoad` 把 `g_scrollMemo`（`MAX_GROUPS*4`
+    字节）写进快照。删组会把备忘录整体顺移，快照里没有它就回不去——撤销后切组
+    停在前一个组的滚动位，看着像没撤销。新组由 `AddGroup` 清零，不继承顺移留下的
+    尾巴。`tests/cfgtest.c` 第 10 组用 `UndoCmd()`/`RedoCmd()` 真入口验往返。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、

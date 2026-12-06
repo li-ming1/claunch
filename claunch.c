@@ -1912,7 +1912,7 @@ static BYTE *SnapSave(void)
     for (int i = 0; i < g_nItems; i++) if (g_items[i].path[0]) nb++;
     // 布局：3 个 int（nItems/nGroups/curGroup）+ 组名数组 + 每条目 2 字节头
     //（内容标志+组号），非空条目再带 name/path/args/tip 全部文本
-    int size = 12 + g_nGroups * SZ_GROUP_NAME + g_nItems * 2
+    int size = 12 + MAX_GROUPS * 4 + g_nGroups * SZ_GROUP_NAME + g_nItems * 2
              + nb * (SZ_ITEM_NAME + SZ_ITEM_PATH + SZ_ITEM_ARGS + SZ_ITEM_TIP);
     BYTE *base = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size);
     if (!base) return NULL;             // 分配失败：本次操作不进撤销，功能降级不影响主流程
@@ -1920,6 +1920,7 @@ static BYTE *SnapSave(void)
     *(int *)w = g_nItems;   w += 4;
     *(int *)w = g_nGroups;  w += 4;
     *(int *)w = g_curGroup; w += 4;
+    for (int i = 0; i < MAX_GROUPS; i++) { *(int *)w = g_scrollMemo[i]; w += 4; }   // 滚动位也是状态
     for (int i = 0; i < g_nGroups; i++) { memcpy(w, g_groups[i].name, SZ_GROUP_NAME); w += SZ_GROUP_NAME; }
     for (int i = 0; i < g_nItems; i++) {
         *w++ = g_items[i].path[0] ? 1 : 0;
@@ -1983,6 +1984,7 @@ static void SnapLoad(const BYTE *r)
         g_nGroups = 0;
         g_curGroup = 0;
     }
+    for (int i = 0; i < MAX_GROUPS; i++) { g_scrollMemo[i] = *(const int *)r; r += 4; }   // 否则撤销后切组会停在邻组的滚动位
     for (int i = 0; i < g_nGroups; i++) { memcpy(g_groups[i].name, r, SZ_GROUP_NAME); r += SZ_GROUP_NAME; }
     for (int i = 0; i < g_nItems; i++) {
         BOOL has = *r++ != 0;
@@ -2121,6 +2123,7 @@ static int AddGroup(const WCHAR *name)
 {
     if (g_nGroups >= MAX_GROUPS) return -1;
     wcpy(g_groups[g_nGroups].name, ACNT(g_groups[g_nGroups].name), name);
+    g_scrollMemo[g_nGroups] = 0;   // 新组从顶上开：不清就继承删组顺移留下的尾巴
     return g_nGroups++;
 }
 
@@ -6865,3 +6868,4 @@ void __stdcall wWinMainCRTStartup(void)
 }
 
 #endif // CLAUNCH_NOCRT
+

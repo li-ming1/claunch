@@ -727,8 +727,23 @@ if (!(Test-Path $rp)) {
         $fail += 'run.ps1 编译后没判 exe 是否存在：编译失败会被当成功'
     }
 }
+# 32 撤销快照必须带「分组滚动位」：删组会整体顺移 g_scrollMemo，快照漏存它，
+#    Ctrl+Z 就回不到原样（切组停在前一个组的滚动位，看着像撤销没生效）。
+if ($src -notmatch 'int size = 12 \+ MAX_GROUPS \* 4 \+') {
+    $fail += '撤销快照长度没算上 g_scrollMemo（12 字节头后应是 MAX_GROUPS*4 的滚动位）'
+}
+if ($src -notmatch '\*\(int \*\)w = g_scrollMemo\[i\]; w \+= 4;') {
+    $fail += 'SnapSave 没把 g_scrollMemo 写进快照'
+}
+if ($src -notmatch 'g_scrollMemo\[i\] = \*\(const int \*\)r; r \+= 4;') {
+    $fail += 'SnapLoad 没从快照恢复 g_scrollMemo'
+}
+if ($src -notmatch 'g_scrollMemo\[g_nGroups\] = 0;') {
+    $fail += 'AddGroup 没清零新组的滚动位（会继承删组顺移留下的尾巴）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
 Write-Host 'architecture invariants: all hold'
+
 

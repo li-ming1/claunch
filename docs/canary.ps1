@@ -87,6 +87,7 @@ $canaries = @(
     @{ N = '29b 装不下留底'; M = 'replace'; F = 'claunch.c'; Find = 'if (AddGroup(val) < 0) dropped++;'; Rep = 'AddGroup(val);'; E = '超 MAX_GROUPS）时没记进 dropped' }
     @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
+    @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'g_scrollMemo[i] = *(const int *)r; r += 4;'; Rep = 'r += 4;'; E = 'SnapLoad 没从快照恢复 g_scrollMemo' }
     @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item $exe -ErrorAction SilentlyContinue'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
 )
@@ -152,4 +153,5 @@ foreach ($c in $canaries) {
 if (-not $ran) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
 Write-Host $(if ($bad) { "canary FAILED: $bad 条" } else { 'canary: 每条不变量都能炸（门禁有效）' })
 exit $(if ($bad) { 1 } else { 0 })
+
 
