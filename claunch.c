@@ -4656,11 +4656,21 @@ static HWND CreateCenteredPopup(HWND owner, const WCHAR *cls, const WCHAR *title
 {
     RECT or_;
     GetWindowRect(owner, &or_);
+    int x = or_.left + ((or_.right - or_.left) - w) / 2;
+    int y = or_.top + ((or_.bottom - or_.top) - h) / 2;
+    // owner 自己就在边上（贴边停靠 + 小面板）时，按它居中算出来的框会有一截落在工作区
+    // 外：1536x816 上实测设置页右下各出界 79px/94px，底部那排按钮点不到。收进 owner
+    // 中心所在显示器的工作区（工作区比框还小时只能收窄——那种分辨率下整页本来就装不下）
+    RECT wa;
+    POINT c = { x + w / 2, y + h / 2 };
+    if (WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) {
+        RECT fit = FitRectToWorkArea(wa, x, y, w, h);
+        x = fit.left; y = fit.top;
+        w = fit.right - fit.left; h = fit.bottom - fit.top;
+    }
     HWND dlg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
                                cls, title, WS_POPUP | WS_CLIPCHILDREN,
-                               or_.left + ((or_.right - or_.left) - w) / 2,
-                               or_.top + ((or_.bottom - or_.top) - h) / 2,
-                               w, h, owner, NULL, g_inst, param);
+                               x, y, w, h, owner, NULL, g_inst, param);
     if (!dlg) return NULL;
     SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, WIN_RADIUS, WIN_RADIUS), TRUE);
     return dlg;

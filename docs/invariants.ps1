@@ -813,6 +813,13 @@ $dockBody = [regex]::Match($src, '(?s)static void SettleDocked\(void\)\s*(.*?)\r
 if ($dockBody -notmatch 'RefreshSettings\(\)') {
     $fail += 'SettleDocked 改 g_dock 后未刷新设置页胶囊'
 }
+# 38 模态框按 owner 居中摆：面板贴边停靠又很短时（贴下沿、几条）owner 中心就在屏幕下
+#    三分之一，算出来的框会压到任务栏下面/屏幕外——底下那排按钮点不到。小屏实测右 94px /
+#    下 79px。收边必须过 FitRectToWorkArea（面板自己也是这么收的）
+$popBody = [regex]::Match($src, '(?s)static HWND CreateCenteredPopup\(.*?\r?\n\}').Value
+if ($popBody -notmatch 'FitRectToWorkArea\(') {
+    $fail += 'CreateCenteredPopup 没把居中后的框收进工作区（面板贴边时框会出屏）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
