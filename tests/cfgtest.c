@@ -199,6 +199,35 @@ int main(void)
         }
     }
 
+    // 9) 装不下也必须先留底：分组超过 MAX_GROUPS 时多出的会被跳过，随后保存就只写
+    //    得下 MAX_GROUPS 个——原先没有留底，手写/迁移来的配置被静默削掉一半
+    {
+        static const char big[] =
+            "[Groups]\r\n"
+            "G0=g0\r\nG1=g1\r\nG2=g2\r\nG3=g3\r\nG4=g4\r\nG5=g5\r\nG6=g6\r\nG7=g7\r\n"
+            "G8=g8\r\nG9=g9\r\nG10=g10\r\nG11=g11\r\nG12=g12\r\nG13=g13\r\n"
+            "G14=g14\r\nG15=g15\r\nG16=g16\r\nG17=g17\r\nG18=g18\r\nG19=g19\r\n"
+            "[Items]\r\nI0=a|C:\\a.exe|0\r\nI1=b|C:\\b.exe|0\r\n";
+        WCHAR bak[MAX_PATH];
+        IniSibling(bak, ACNT(bak), BAKNAME);
+        DeleteFileW(bak);
+        HANDLE f = CreateFileW(g_ini, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, NULL);
+        Chk(f != INVALID_HANDLE_VALUE, "写超限 ini 失败");
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD put = 0;
+            WriteFile(f, big, (DWORD)sizeof big - 1, &put, NULL);
+            CloseHandle(f);
+            LoadConfig();
+            Chk(g_nGroups == MAX_GROUPS, "超过 MAX_GROUPS 的分组没被跳过");
+            Chk(g_nItems == 2 && wcmp_(g_items[1].name, L"b") == 0, "超限时后面的条目也没读进来");
+            DWORD nbak = Slurp(bak, 0);
+            Chk(nbak > 0 && Has(g_buf[0], nbak, "G19=g19"),
+                "装不下时没有把原文件留底（超限部分会被下次保存永久削掉）");
+            DeleteFileW(bak);
+        }
+    }
+
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
     DestroyWindow(w);
@@ -206,3 +235,4 @@ int main(void)
     fflush(stdout);
     return g_fail ? 1 : 0;
 }
+

@@ -2460,6 +2460,7 @@ static void LoadConfig(void)
 
     static WCHAR line[LINE_MAX], section[32] = L"";   // 静态化：同 FmtLine，行缓冲不进帧
     int lines = 0;                                     // 真读到的行数：判断“文件有东西却没读懂”
+    int dropped = 0;                                   // 装不下（超 MAX_GROUPS/MAX_ITEMS）的行数
     WCHAR rect[64] = L"";
     // 无配置文件时循环条件直接为假：保持默认分组。这里不能提前 return——
     // 会跳过 SetDefaultRect，首启创建出 0x0 的不可见窗口
@@ -2508,7 +2509,7 @@ static void LoadConfig(void)
             }
         } else if (!wcmp_(section, L"Groups")) {
             if (key[0] == L'G' && key[1] >= L'0' && key[1] <= L'9' && wToI(key + 1) == g_nGroups)
-                AddGroup(val);
+                if (AddGroup(val) < 0) dropped++;
         } else if (!wcmp_(section, L"Items")) {
             if (key[0] != L'I') continue;
             int idx = wToI(key + 1);
@@ -2524,15 +2525,16 @@ static void LoadConfig(void)
             }
             int grp = (nf >= 3 && f[2][0]) ? wToI(f[2]) : 0;
             if (grp < 0 || grp >= g_nGroups) grp = DefaultGroup();
-            AddItemRaw(f[0], f[1], grp,
-                       nf >= 4 ? f[3] : NULL, nf >= 5 ? f[4] : NULL);   // 名|路径|组|参数|提示
+            if (AddItemRaw(f[0], f[1], grp,
+                           nf >= 4 ? f[3] : NULL, nf >= 5 ? f[4] : NULL) < 0) dropped++;
         }
     }
     if (r.f != INVALID_HANDLE_VALUE) CloseHandle(r.f);
-    // 有内容却一条分组/条目都没读懂（UTF-16 存错、ANSI 乱码、格式改过）：随后保存会用
-    // 默认值整体覆盖。覆盖前先把原文留一份——「读不懂」不该等于「删干净」，而且这一步
+    // 有内容却一条分组/条目都没读懂（UTF-16 存错、ANSI 乱码、格式改过），或者读懂了
+    // 但装不下（超过 MAX_GROUPS/MAX_ITEMS）：随后保存都会用当前状态整体覆盖。覆盖前
+    // 先把原文留一份——「读不懂」和「装不下」都不该等于「删干净」，而且这一步
     // 不覆盖已有的 .bak：坏文件重开十次也只留最早那次的原样
-    if (lines > 0 && g_nGroups == 0 && g_nItems == 0) {
+    if ((lines > 0 && g_nGroups == 0 && g_nItems == 0) || dropped > 0) {
         WCHAR bak[MAX_PATH];
         if (IniSibling(bak, ACNT(bak), BAKNAME)) CopyFileW(g_ini, bak, FALSE);
     }

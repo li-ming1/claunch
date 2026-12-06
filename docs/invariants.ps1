@@ -677,8 +677,11 @@ if (-not ($mIni.Success -and $mTmp.Success -and $mBak.Success)) {
 if ($src -notmatch 'CopyFileW\(g_ini, bak, FALSE\)') {
     $fail += '读不懂的配置没留底，或备份会覆盖已有 .bak（没读懂≠删干净）'
 }
-if ($src -notmatch 'if \(lines > 0 && g_nGroups == 0 && g_nItems == 0\)') {
-    $fail += '留底的判据变了：必须是「读到行但零分组零条目」才备份'
+if ($src -notmatch 'if \(\(lines > 0 && g_nGroups == 0 && g_nItems == 0\) \|\| dropped > 0\)') {
+    $fail += '留底的判据变了：必须是「读到行但零分组零条目」或「装不下（超 MAX_GROUPS/MAX_ITEMS）」才备份'
+}
+if ($src -notmatch 'if \(AddGroup\(val\) < 0\) dropped\+\+') {
+    $fail += '分组装不下（超 MAX_GROUPS）时没记进 dropped：超限部分会被下次保存永久削掉'
 }
 if (@([regex]::Matches($src, 'IniSibling\(')).Count -lt 3) {
     $fail += '换尾名没走 IniSibling（SaveConfig/备份各手写一份就会漂）'
@@ -710,7 +713,22 @@ if ($src -notmatch 'static int SlotLimit\(void\)') {
     }
 }
 
+# 31 探针必须“编译成功才算跑过”：run.ps1 编译前先删旧 exe。原先只判 exe 是否存在，
+#    编译报错时上一次的二进制还在，于是坏源码照样报 PASS——门禁自己在说谎。
+$rp = Join-Path $root 'tests/run.ps1'
+if (!(Test-Path $rp)) {
+    $fail += '找不到 tests/run.ps1（探针门禁本体）'
+} else {
+    $rb = [IO.File]::ReadAllText($rp)
+    if ($rb -notmatch 'Remove-Item \$exe -ErrorAction SilentlyContinue') {
+        $fail += 'run.ps1 编译前没删旧 exe：编译失败时会拿陈旧二进制报绿'
+    }
+    if ($rb -notmatch 'if \(!\(Test-Path \$exe\)\)') {
+        $fail += 'run.ps1 编译后没判 exe 是否存在：编译失败会被当成功'
+    }
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
 Write-Host 'architecture invariants: all hold'
+

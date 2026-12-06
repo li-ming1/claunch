@@ -47,6 +47,7 @@ $failed = @()
 foreach ($p in $probes) {
     $src = Join-Path $PSScriptRoot "$p.c"
     $exe = Join-Path $out "$p.exe"
+    Remove-Item $exe -ErrorAction SilentlyContinue   # 先删旧 exe：编译失败但旧 exe 还在时，下面会把陈旧二进制当"通过"
     $cmd = $prefix + "cl /nologo /std:c11 /W4 /O1 /MT /utf-8 `"$src`" /Fe:`"$exe`" /Fo:`"$out\\`" $libs"
     $log = cmd /c $cmd 2>&1 | Out-String
     if (!(Test-Path $exe)) {

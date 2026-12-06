@@ -84,8 +84,10 @@ $canaries = @(
     @{ N = '28 清单标识符存在'; M = 'prepend'; F = 'docs/MANUAL.md'; V = '`NoSuchFnQ`'; E = 'MANUAL.md 里的标识符在代码里不存在' }
     # 29：尾名改成不等长 = IniSibling 拒绝换名，备份/原子写那一路静默失效
     @{ N = '29 尾名等长'; M = 'replace'; F = 'claunch.c'; Find = '#define BAKNAME         L"claunch.bak"'; Rep = '#define BAKNAME         L"claunch.backup"'; E = '与 ini 名不等长' }
+    @{ N = '29b 装不下留底'; M = 'replace'; F = 'claunch.c'; Find = 'if (AddGroup(val) < 0) dropped++;'; Rep = 'AddGroup(val);'; E = '超 MAX_GROUPS）时没记进 dropped' }
     @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
+    @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item $exe -ErrorAction SilentlyContinue'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
 )
 
@@ -150,3 +152,4 @@ foreach ($c in $canaries) {
 if (-not $ran) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
 Write-Host $(if ($bad) { "canary FAILED: $bad 条" } else { 'canary: 每条不变量都能炸（门禁有效）' })
 exit $(if ($bad) { 1 } else { 0 })
+
