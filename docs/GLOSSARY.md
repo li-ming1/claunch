@@ -32,6 +32,7 @@
 | 相对路径 | `MakeRelative` `AbsPath`（ini 存相对、运行期拼绝对） | 相对路径 | relpath / normalize |
 | shell 虚拟项 | 回收站/此电脑：只有 PIDL，走 `CFSTR_SHELLIDLIST`（`g_cfShellIdList`） | OLE 拖放 | special folder / special item |
 | 独占前缀 | `g_*` 跨段（须在 ARCHITECTURE 3.1 登记）`s_*` 段内私有 `p*` 只读函数指针缓存 | 状态 | — |
+| 字段转义 | `kEsc`（`|`→`%7C`、`%`→`%25` 唯一来源）；编/解成对 `EscField` `UnescField`；行长 `LINE_MAX` `ESC_MAX` | 配置 | escape / quote |
 
 ## 已知的跨域同名（不算冲突，别合并）
 

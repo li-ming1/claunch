@@ -56,7 +56,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 4 | 状态 | L2 | 全局可变状态（窗口、滚动、悬停、淡入淡出、托盘、拖放、热键） | 全部 `g_*` |
 | 5 | 跨段契约 | L0 | 反向依赖的唯一声明区：定义在后面、却被前面的段调用的函数 | 全部前置声明（`static ...;`） |
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI` |
-| 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk SafeField FindTextI IsSepW` |
+| 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 S_ ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
 | 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
 | 10 | 图标 | L2 | 图标按需解析与缓存（关联图标、虚拟项、文件夹） | `IconFor DropIcon EnsureIcon` |
@@ -159,7 +159,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     `SZ_* ((int)sizeof(...))` 从 `Item`/`Group` 派生，改字段尺寸不会再三处错位）。
     每个用到的宽度都必须是 `#define SZ_*` 定义表的成员：两端同时换成字面量 `4` 时
     两侧依然「同构」，但尺寸的真源头从 `sizeof` 退化成两份抄写。
-12. 容量参数不写字面量：形参名 `int cch/cap` 的函数（`wcpy/wcat/wfmt/wfmtv/SafeField/
+12. 容量参数不写字面量：形参名 `int cch/cap` 的函数（`wcpy/wcat/wfmt/wfmtv/EscField/
     NameInitials/NameFromPath/SelfPath/AbsPath/RdLine/RegValueToPath/QueryAutostart/
     BuildTrayTip/ModsName/HotkeyName`）其容量实参、`DlgField` 初始化的容量列、
     截断判定 `if (wfmt(buf, ACNT(buf), ...) < 300)`，以及 `memcpy/memmove/CopyMemory/
@@ -230,6 +230,14 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     在 UAC 安全桌面收不到事件，漏一次 `WM_LBUTTONUP` 就永久卡死；且 `HookThread`
     必须先建线程消息队列再 `SetWindowsHookExW`，否则 `PostThreadMessage(WM_QUIT)`
     无处可落——线程等不到退出，底下的 `UnhookWindowsHookEx` 也跟着不执行。
+27. 配置字段转义成对：ini 条目行用 `|` 分五个字段，名/路径/参数/提示里出现 `|` 或 `%`
+    时由 `EscField` 按转义表 `kEsc` 编码成 `%7C` / `%25`，读回时 `UnescField` 按**同一张表**
+    解码。此前写侧只把 `|` 就地改成 `_`：用户的参数（`cmd /c "a|b"`）被静默篡改，存进去
+    就再也不是原来那句——而回钐只看到条日启动失败。风险从「静默截断」变成「存得进读
+    不回」，所以门禁盯两件事：两个函数都必跑 `kEsc`表，且 `'|'` 字面量只许出现在
+    `SplitField`/`EscField`/`UnescField` 三处（别处手写分隔符就是分、合各记一遍）。
+    行长 `LINE_MAX` 也随之从字段声明派生（`ESC_MAX`=3×字宽）：转义会把一行拉长到
+    三倍，旧的手写 1200 会静默截掉最长那个参数——同样是数据丢失而不是显示问题。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、

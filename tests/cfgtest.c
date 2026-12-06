@@ -164,6 +164,41 @@ int main(void)
         Chk(wcmp_(g_items[0].tip, keep2[3]) == 0, "最长提示往返被截断");
     }
 
+    // 7) 转义往返：'|' 是字段分隔符，名/路径/参数/提示里出现必须原样回来。
+    //    旧行为是静默把 '|' 写成 '_'（用户参数被篡改而无声），现在写 %7C/%25
+    {
+        wcpy(g_items[0].name, 48, L"名|%7C%");
+        wcpy(g_items[0].path, MAX_PATH, L"C:\\a|b\\%c.exe");
+        wcpy(g_items[0].args, 192, L"-x \"a|b\" %TEMP% %25");
+        wcpy(g_items[0].tip, 96, L"提示|带竖线%");
+        SaveConfig();
+        DWORD n4 = Slurp(g_ini, 0);
+        Chk(n4 > 0 && Has(g_buf[0], n4, "%7C"), "落盘没有转义 '|'（还是静默改写）");
+        g_items[0].name[0] = g_items[0].path[0] = 0;
+        g_items[0].args[0] = g_items[0].tip[0] = 0;
+        LoadConfig();
+        Chk(wcmp_(g_items[0].name, L"名|%7C%") == 0, "名字里的 | 或 % 往返失真");
+        Chk(wcmp_(g_items[0].path, L"C:\\a|b\\%c.exe") == 0, "路径里的 | 或 % 往返失真");
+        Chk(wcmp_(g_items[0].args, L"-x \"a|b\" %TEMP% %25") == 0, "参数里的 | 或 % 往返失真");
+        Chk(wcmp_(g_items[0].tip, L"提示|带竖线%") == 0, "提示里的 | 或 % 往返失真");
+    }
+
+    // 8) 旧配置兼容：手写的裸 % 不在转义表里，读回要原样保留
+    {
+        static const char old[] = "[Items]\r\nI0=a%b|c|0|d%e|f\r\n";
+        HANDLE f = CreateFileW(g_ini, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                               FILE_ATTRIBUTE_NORMAL, NULL);
+        Chk(f != INVALID_HANDLE_VALUE, "写旧式 ini 失败");
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD put = 0;
+            WriteFile(f, old, (DWORD)sizeof old - 1, &put, NULL);
+            CloseHandle(f);
+            LoadConfig();
+            Chk(wcmp_(g_items[0].name, L"a%b") == 0, "旧配置里的裸 % 被吃掉了");
+            Chk(wcmp_(g_items[0].args, L"d%e") == 0, "旧配置参数里的裸 % 被吃掉了");
+        }
+    }
+
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
     DestroyWindow(w);

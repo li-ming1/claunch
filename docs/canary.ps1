@@ -76,6 +76,10 @@ $canaries = @(
     @{ N = '25a 通道判据在 Notify 里'; M = 'replace'; F = 'claunch.c'; Find = 'if (IsWindowVisible(g_hwnd)) FlashMsg(text);'; Rep = 'FlashMsg(text);'; E = '没有面板可见性判据' }
     @{ N = '26 左键镜像走 LBtnHeld'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { if (s_lbtnDown) { } }'; E = '直接读 s_lbtnDown' }
     @{ N = '26b 先队列后装钩'; M = 'replace'; F = 'claunch.c'; Find = "    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);`r`n    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);"; Rep = "    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);`r`n    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);"; E = '先 SetWindowsHookExW 后建消息队列' }
+    # 27：转义表少一项 = '|' 或 '%' 不编码，分隔符能被打进数据里
+    @{ N = '27 转义表两项'; M = 'replace'; F = 'claunch.c'; Find = "    { L'%', L`"%25`" },`r`n"; Rep = ''; E = '转义表 kEsc 不见了或不足两项' }
+    # 27b：解码改成写死的字面量 = 表不再被读侧使用（表抄成两份的起点）
+    @{ N = '27b 解码走表'; M = 'replace'; F = 'claunch.c'; Find = "                if (p[1] == kEsc[i].code[1] && p[2] == kEsc[i].code[2]) {"; Rep = "                if (p[1] == L'7' && p[2] == L'C') {"; E = '没拿表里的 .code' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

@@ -607,6 +607,38 @@ if ($peek -lt 0 -or $hook -lt 0) {
     $fail += 'HookThread 先 SetWindowsHookExW 后建消息队列：退出信号无处落，线程退不了、钩也不解'
 }
 
+# 27 配置字段转义成对：`kEsc` 是唯一来源——`EscField` 按表编码、`UnescField` 按同一张表解码。
+#    从前写侧把 '|' 直接改成 '_'（用户参数里的竖线被静默篡改，读不回来）；修法是
+#    转义往返，于是风险变成“编码改了忘了解码”——两张表各写一遍就会存得进读不回。
+#    '|' 字面量也只许出现在切字段/编码/解码三处：别处手写分隔符就是分、合各记一次。
+$km = [regex]::Match($src, 'kEsc\[\]\s*=[^;]*;')
+if (-not $km.Success -or $km.Value -notmatch '%7C' -or $km.Value -notmatch '%25') {
+    $fail += '转义表 kEsc 不见了或不足两项（| 和 % 都要编码，否则字段分隔符能被打进数据里）'
+}
+$spans = @()
+if ($km.Success) { $spans += ,@($km.Index, ($km.Index + $km.Length)) }   # 表本身就在写 '|'
+foreach ($f in 'SplitField', 'EscField', 'UnescField') {
+    $m = [regex]::Match($src, "\b$f\s*\([^;]*?\)\s*\{")
+    if (-not $m.Success) { $fail += "$f 不见了：转义/切字段的唯一实现点" ; continue }
+    $e = $src.IndexOf("`n}", $m.Index)
+    $spans += ,@($m.Index, ($(if ($e -lt 0) { $src.Length } else { $e })))
+}
+foreach ($m in [regex]::Matches($src, "L'\|'")) {
+    $line = ($src.Substring(0, $m.Index) -split "`n").Count
+    $ls   = $src.LastIndexOf("`n", [Math]::Max(0, $m.Index - 1)) + 1
+    $le   = $src.IndexOf("`n", $m.Index); if ($le -lt 0) { $le = $src.Length }
+    $txt  = $src.Substring($ls, $le - $ls).Trim()
+    if ($txt.StartsWith('//') -or $txt.StartsWith('*')) { continue }   # 注释里说清楚是好事
+    $in = $false
+    foreach ($s in $spans) { if ($m.Index -ge $s[0] -and $m.Index -lt $s[1]) { $in = $true } }
+    if (-not $in) { $fail += "L$line 别处手写了 '|' 分隔符：切成/拼行只走 SplitField / EscField" }
+}
+foreach ($f in 'EscField', 'UnescField') {
+    $m = [regex]::Match($src, "static [A-Za-z *]+\s+$f\s*\([^)]*\)\s*\{([^}]*)\}")
+    if (-not $m.Success) { continue }
+    if ($m.Groups[1].Value -notmatch '\.code') { $fail += "$f 没拿表里的 .code 做编码/解码：编码/解码各记一遍就补出存得进读不回的坑" }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

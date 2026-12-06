@@ -123,11 +123,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define HEARTBEAT_MS    120    // 心跳拍长（TIMER_HIDE）：隐藏/淡出/拖放判定的共同节拍
 #define HIDE_DELAY_MS   30     // 光标移出多久开始淡出（心跳 HEARTBEAT_MS 一拍才是主要延迟）
 #define WHEEL_ROWS      3      // 滚轮一格＝几行（格子区的滚动手感；箭头键则是一屏）
-// 配置文件一行最长多少 WCHAR：写侧缓冲、读侧行缓冲、落盘缓冲的余量全由它派生。
-// 三曾各写 1200/3600/4096 且只靠注释约束——调大任一侧字段上限就会静默截断字段
-// （读回的路径/参数损坏），这是数据丢失而不是显示问题
-#define LINE_MAX        1200
-#define LINE_BYTES      (LINE_MAX * 3 + 1)   // 同一行的 UTF-8 最坏字节数（中文 3 字节/字）+ 结尾
+// LINE_MAX/LINE_BYTES 见下方 SZ_* 容量派生出（要按字段声明算最坏转义后的行长）
 #define FLASH_MS        1200   // 标题栏反馈消息的停留时间
 #define CURSOR_SLOP     2      // 光标在窗口判定上的外扩：贴边时不“卡”在边缘
 #define EDGE_TOUCH      2      // 触边唤出：光标离工作区边多近算“贴上”
@@ -728,12 +724,46 @@ static int IconSize(void)
     return v < ICON_SIZE_MIN ? ICON_SIZE_MIN : v > ICON_SIZE_MAX ? ICON_SIZE_MAX : v;
 }
 
-// 把 '|' 换成 '_'，避免破坏配置格式
-static const WCHAR *SafeField(WCHAR *dst, int cch, const WCHAR *src)
+// 字段转义表：'|' 分字段、'%' 引导转义，两者都要编码才能原样往返。
+// 写侧按表编码、读侧按同一张表解码——表抄成两份就会「存得进读不回」
+static const struct { WCHAR ch; WCHAR code[4]; } kEsc[] = {
+    { L'|', L"%7C" },
+    { L'%', L"%25" },
+};
+
+// 编码进 dst（cch 装不下就截断，不越界）；返回 dst，便于直接塞进 FmtLine
+static const WCHAR *EscField(WCHAR *dst, int cch, const WCHAR *src)
 {
-    wcpy(dst, cch, src);
-    for (WCHAR *p = dst; *p; p++) if (*p == L'|') *p = L'_';
+    int o = 0;
+    for (const WCHAR *p = src; *p; p++) {
+        const WCHAR *rep = NULL;
+        for (unsigned i = 0; i < ACNT(kEsc); i++) if (kEsc[i].ch == *p) rep = kEsc[i].code;
+        int n = rep ? 3 : 1;
+        if (o + n + 1 > cch) break;
+        if (rep) { for (int j = 0; j < 3; j++) dst[o++] = rep[j]; }
+        else dst[o++] = *p;
+    }
+    dst[o] = 0;
     return dst;
+}
+
+// 就地解码（EscField 的反函数）：表外写法（旧配置里的裸 %）原样留着
+static void UnescField(WCHAR *s)
+{
+    WCHAR *d = s;
+    for (const WCHAR *p = s; *p; p++) {
+        BOOL hit = FALSE;
+        if (*p == L'%')
+            for (unsigned i = 0; i < ACNT(kEsc); i++)
+                if (p[1] == kEsc[i].code[1] && p[2] == kEsc[i].code[2]) {
+                    *d++ = kEsc[i].ch;
+                    p += 2;
+                    hit = TRUE;
+                    break;
+                }
+        if (!hit) *d++ = *p;
+    }
+    *d = 0;
 }
 
 // 大小写不敏感子串查找（ASCII 折叠大小写，CJK 原样比较。不引 shlwapi 的
@@ -1851,6 +1881,18 @@ static int  g_undoN = 0, g_redoN = 0;
 #define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
 #define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
 
+// 配置文件一行最长多少 WCHAR：写侧缓冲、读侧行缓冲、落盘缓冲的余量全由它派生。
+// 三处曾各写 1200/3600/4096 且只靠注释约束——调大任一侧字段上限就会静默截断字段
+// （读回的路径/参数损坏），这是数据丢失而不是显示问题。
+// 最坏情况：每个字符都落进转义表变成 %XX（3 个 WCHAR）
+#define ESC_MAX(n)    ((n) * 3)
+#define ITEM_LINE_MAX (ESC_MAX(SZ_ITEM_NAME) + ESC_MAX(SZ_ITEM_PATH) + \
+                       ESC_MAX(SZ_ITEM_ARGS) + ESC_MAX(SZ_ITEM_TIP) + 32)   // +32："I128="、4 个 '|'、CRLF
+#define LINE_MAX      ITEM_LINE_MAX
+#define LINE_BYTES    (LINE_MAX * 3 + 1)   // 同一行的 UTF-8 最坏字节数（中文 3 字节/字）+ 结尾
+_Static_assert(ESC_MAX(SZ_ITEM_NAME) + ESC_MAX(SZ_ITEM_PATH) + ESC_MAX(SZ_ITEM_ARGS) +\
+               ESC_MAX(SZ_ITEM_TIP) + 32 > ESC_MAX(SZ_GROUP_NAME) + 16, "LINE_MAX 要容得下最宽的一行");
+
 // 当前全量状态的序列化：算长、写、读三处共用 SZ_*，改字段宽不会再有哪一处错位
 static BYTE *SnapSave(void)
 {
@@ -2286,7 +2328,7 @@ static void OutLine(const WCHAR *text)
 
 static void FmtLine(const WCHAR *fmt, ...)
 {
-    WCHAR line[LINE_MAX];
+    static WCHAR line[LINE_MAX];   // 静态化：行缓冲按最坏转义长度算很大，帧里放不住（会拉 __chkstk）
     va_list ap;
     va_start(ap, fmt);
     wfmtv(line, ACNT(line), fmt, ap);
@@ -2391,7 +2433,7 @@ static void LoadConfig(void)
     g_opacity = 100;
     g_gridLines = TRUE;
 
-    WCHAR line[LINE_MAX], section[32] = L"";
+    static WCHAR line[LINE_MAX], section[32] = L"";   // 静态化：同 FmtLine，行缓冲不进帧
     WCHAR rect[64] = L"";
     // 无配置文件时循环条件直接为假：保持默认分组。这里不能提前 return——
     // 会跳过 SetDefaultRect，首启创建出 0x0 的不可见窗口
@@ -2448,6 +2490,7 @@ static void LoadConfig(void)
             int nf = 1;
             f[0] = val;
             while (nf < 5 && (f[nf] = SplitField(f[nf - 1]))) nf++;   // 名|路径|组|参数|提示
+            for (int k = 0; k < nf; k++) if (k != 2) UnescField(f[k]);   // 2 是组号，不转义
             if (nf < 2) {         // 坏行也占位：否则 g_nItems 卡住，后面所有 I(n) 行全对不上被丢
                 AddItemRaw(L"", L"", DefaultGroup(), NULL, NULL);
                 continue;
@@ -2521,21 +2564,20 @@ static void SaveConfig(void)
     FmtLine(L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
     FmtLine(L"[Groups]\r\n");
     for (int i = 0; i < g_nGroups; i++) {
-        WCHAR nm[ACNT(((Group *)0)->name)];
-        FmtLine(L"G%d=%s\r\n", i, SafeField(nm, ACNT(nm), g_groups[i].name));
+        FmtLine(L"G%d=%s\r\n", i, g_groups[i].name);
     }
     FmtLine(L"[Items]\r\n");
     // 条目行五字段：名|路径|组|参数|提示。四个字段必须各有各的缓冲——参数求值
     // 顺序不确定，共用一块就会互相覆盖；用栈上的局部量而非函数静态，省 BSS。
-    // 缓冲宽按字段自己的声明派生（SafeField 只就地把 '|' 换成 '_'，不会拉长）
+    // 缓冲宽按转义后的最坏长度算（每个字符都可能变成 %XX）
     for (int i = 0; i < g_nItems; i++) {
-        WCHAR nm[ACNT(((Item *)0)->name)], tp[ACNT(((Item *)0)->tip)];
-        WCHAR pa[ACNT(((Item *)0)->path)], ag[ACNT(((Item *)0)->args)];
+        WCHAR nm[ESC_MAX(SZ_ITEM_NAME)], tp[ESC_MAX(SZ_ITEM_TIP)];
+        WCHAR pa[ESC_MAX(SZ_ITEM_PATH)], ag[ESC_MAX(SZ_ITEM_ARGS)];
         FmtLine(L"I%d=%s|%s|%d|%s|%s\r\n", i,
-                SafeField(nm, ACNT(nm), g_items[i].name),
-                SafeField(pa, ACNT(pa), g_items[i].path), g_items[i].group,
-                SafeField(ag, ACNT(ag), g_items[i].args),
-                SafeField(tp, ACNT(tp), g_items[i].tip));
+                EscField(nm, ACNT(nm), g_items[i].name),
+                EscField(pa, ACNT(pa), g_items[i].path), g_items[i].group,
+                EscField(ag, ACNT(ag), g_items[i].args),
+                EscField(tp, ACNT(tp), g_items[i].tip));
     }
     OutFlush();
     BOOL bad = g_outErr || !FlushFileBuffers(f);       // 写到设备：替换前的最后保障
