@@ -101,6 +101,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define APPNAME         L"claunch"
 #define ININAME         L"claunch.ini"
 #define TMPNAME         L"claunch.tmp"    // 与 ININAME 等长：原子写只需换尾名
+#define BAKNAME         L"claunch.bak"    // 同理：没读懂的旧配置留一份（等长也是换尾名的前提）
 
 #define WM_APP_WAKE     (WM_APP + 1)
 #define WM_APP_WHEEL    (WM_APP + 3)   // 低级钩子转发的滚轮（面板置顶且未聚焦时也可用）
@@ -2414,6 +2415,19 @@ static COLORREF *PaletteField(const WCHAR *key)
     return NULL;
 }
 
+// 配置的兄弟文件（claunch.ini → claunch.tmp / claunch.bak）：只换尾名、不拼路径，
+// 所以尾名必须与 ini 名等长——不等长就换名换出另一个目录，这里直接拒绝
+static BOOL IniSibling(WCHAR *dst, int cch, const WCHAR *tail)
+{
+    const int iniLen = (int)wlen_(ININAME), tailLen = (int)wlen_(tail);
+    wcpy(dst, cch, g_ini);
+    SIZE_T len = wlen_(dst);
+    if (iniLen != tailLen || len < (SIZE_T)iniLen) return FALSE;
+    if (wcmp_(dst + len - iniLen, ININAME)) return FALSE;   // ini 名不符预期：防呆
+    wcpy(dst + len - iniLen, cch - (int)(len - iniLen), tail);
+    return TRUE;
+}
+
 static void LoadConfig(void)
 {
     RdCtx r;
@@ -2434,10 +2448,12 @@ static void LoadConfig(void)
     g_gridLines = TRUE;
 
     static WCHAR line[LINE_MAX], section[32] = L"";   // 静态化：同 FmtLine，行缓冲不进帧
+    int lines = 0;                                     // 真读到的行数：判断“文件有东西却没读懂”
     WCHAR rect[64] = L"";
     // 无配置文件时循环条件直接为假：保持默认分组。这里不能提前 return——
     // 会跳过 SetDefaultRect，首启创建出 0x0 的不可见窗口
     while (r.f != INVALID_HANDLE_VALUE && RdLine(&r, line, ACNT(line))) {
+        lines++;
         if (line[0] == L'[') {
             int n = 0;
             for (int i = 1; line[i] && line[i] != L']' && n < 31; i++) section[n++] = line[i];
@@ -2502,6 +2518,13 @@ static void LoadConfig(void)
         }
     }
     if (r.f != INVALID_HANDLE_VALUE) CloseHandle(r.f);
+    // 有内容却一条分组/条目都没读懂（UTF-16 存错、ANSI 乱码、格式改过）：随后保存会用
+    // 默认值整体覆盖。覆盖前先把原文留一份——「读不懂」不该等于「删干净」，而且这一步
+    // 不覆盖已有的 .bak：坏文件重开十次也只留最早那次的原样
+    if (lines > 0 && g_nGroups == 0 && g_nItems == 0) {
+        WCHAR bak[MAX_PATH];
+        if (IniSibling(bak, ACNT(bak), BAKNAME)) CopyFileW(g_ini, bak, FALSE);
+    }
     if (g_nGroups < 1) AddGroup(L"常用");   // 空配置/全删光：兜底建首组
     g_curGroup = ClampGroup(g_curGroup);
     ViewDirty();
@@ -2522,15 +2545,9 @@ static void SaveConfig(void)
     if (!g_hwnd) return;
     // 原子写：先写等长换名的 claunch.tmp，成功后 MoveFileEx 原子替换 claunch.ini——
     // 写入中途崩溃/断电不会把配置撕成半截（直接覆盖写会）。
-    // 换名取等长替换（claunch.ini→claunch.tmp 同 11 字符），无路径拼接溢出风险
-    const int iniLen = ACNT(ININAME) - 1;             // "claunch.ini" 的字符数
-    const int tmpLen = ACNT(TMPNAME) - 1;
+    // 等长替换（claunch.ini→claunch.tmp 同 11 字符），无路径拼接溢出风险
     WCHAR tmp[MAX_PATH];
-    wcpy(tmp, ACNT(tmp), g_ini);
-    SIZE_T len = wlen_(tmp);
-    if (iniLen != tmpLen) return;                    // 等长是换名不挪窝的前提
-    if (len < iniLen || wcmp_(tmp + len - iniLen, ININAME)) return;   // ini 名不符预期：防呆不写
-    wcpy(tmp + len - iniLen, (int)(ACNT(tmp) - (len - iniLen)), TMPNAME);
+    if (!IniSibling(tmp, ACNT(tmp), TMPNAME)) return;
     HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) { g_cfgDirty = TRUE; return; }   // 建不了临时件：保留 dirty 下次重试

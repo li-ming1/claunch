@@ -658,6 +658,32 @@ if (-not (Test-Path $man)) {
     }
 }
 
+# 29 读不懂的配置不裸覆盖：LoadConfig 真读到了行、却一个分组/条目都没解析出来（UTF-16 存错、
+#    ANSI 乱码、格式改过），随后的保存会拿默认值整体覆盖——原文必须先进 claunch.bak，
+#    且备份不覆盖已有备份（坏文件开十次只留最早那次的原样）。换尾名必须走 IniSibling：
+#    它要求尾名与 ini 名等长（否则换名换到了另一个目录），两边各写一份就会漂。
+$mIni = [regex]::Match($src, '#define\s+ININAME\s+L"([^"]+)"')
+$mTmp = [regex]::Match($src, '#define\s+TMPNAME\s+L"([^"]+)"')
+$mBak = [regex]::Match($src, '#define\s+BAKNAME\s+L"([^"]+)"')
+if (-not ($mIni.Success -and $mTmp.Success -and $mBak.Success)) {
+    $fail += 'ININAME/TMPNAME/BAKNAME 三个文件名必须都定义（原子写/备份都靠换尾名）'
+} else {
+    foreach ($m in @($mTmp, $mBak)) {
+        if ($m.Groups[1].Value.Length -ne $mIni.Groups[1].Value.Length) {
+            $fail += "尾名 $($m.Groups[1].Value) 与 ini 名不等长：IniSibling 会拒绝换名，那一路径就静默失效"
+        }
+    }
+}
+if ($src -notmatch 'CopyFileW\(g_ini, bak, FALSE\)') {
+    $fail += '读不懂的配置没留底，或备份会覆盖已有 .bak（没读懂≠删干净）'
+}
+if ($src -notmatch 'if \(lines > 0 && g_nGroups == 0 && g_nItems == 0\)') {
+    $fail += '留底的判据变了：必须是「读到行但零分组零条目」才备份'
+}
+if (@([regex]::Matches($src, 'IniSibling\(')).Count -lt 3) {
+    $fail += '换尾名没走 IniSibling（SaveConfig/备份各手写一份就会漂）'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

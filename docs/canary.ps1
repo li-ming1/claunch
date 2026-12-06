@@ -82,6 +82,8 @@ $canaries = @(
     @{ N = '27b 解码走表'; M = 'replace'; F = 'claunch.c'; Find = "                if (p[1] == kEsc[i].code[1] && p[2] == kEsc[i].code[2]) {"; Rep = "                if (p[1] == L'7' && p[2] == L'C') {"; E = '没拿表里的 .code' }
     # 28：清单里写一个代码里不存在的名字 = 验证失败时去查一个不存在的实现
     @{ N = '28 清单标识符存在'; M = 'prepend'; F = 'docs/MANUAL.md'; V = '`NoSuchFnQ`'; E = 'MANUAL.md 里的标识符在代码里不存在' }
+    # 29：尾名改成不等长 = IniSibling 拒绝换名，备份/原子写那一路静默失效
+    @{ N = '29 尾名等长'; M = 'replace'; F = 'claunch.c'; Find = '#define BAKNAME         L"claunch.bak"'; Rep = '#define BAKNAME         L"claunch.backup"'; E = '与 ini 名不等长' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

@@ -1,0 +1,123 @@
+# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
+#
+#   pwsh -File tests/e2e.ps1
+#
+# 为什么要有真二进制测试：`cfgtest` 验的是内存里的 EscField/UnescField 往返，而
+# 「用户参数里的 | 会不会被悄悄改写」发生在 读文件 → 内存 → 再写文件 这条链路上，
+# 中间还有 LoadConfig 的切字段、SaveConfig 的缓冲与原子替换。`smoke.ps1` 只摸到启动。
+#
+# 用退出路径而不是杀进程：SaveConfig 只在正常退出时跑，杀进程测不到落盘。
+# 命令号 1010 = IDM_EXIT（claunch.c 的 #define），窗口类是 APP_CLASS。
+param([string]$Exe = (Join-Path $PSScriptRoot '..\claunch.exe'))
+$ErrorActionPreference = 'Stop'
+if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 pwsh -File build.ps1" }
+
+$created = $false
+$probe = [System.Threading.Mutex]::new($false, 'claunch_single_instance', [ref]$created)
+$probe.Dispose()
+if (-not $created) { throw '同会话已有 claunch 在跑（同名互斥体已被占用），先退出它再测' }
+
+# 按进程 id + 类名找窗口：不用 FindWindowW——PS 把 $null 传成空串而不是 NULL，
+# 会变成「找标题为空的窗口」而永远不着（窗口标题是 APPNAME）
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class W {
+    public delegate bool Proc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(Proc p, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    public static IntPtr Find(uint pid, string cls) {
+        IntPtr hit = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            var sb = new StringBuilder(256); GetClassNameW(h, sb, 256);
+            if (sb.ToString() == cls) { hit = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return hit;
+    }
+}
+'@
+
+# 起一个实例、等它建好窗口、发退出命令，返回退出耗时（ms）。失败写进 $script:fail
+function Invoke-Exit([string]$exe, [string]$tag) {
+    $p = Start-Process $exe -PassThru
+    try {
+        $hwnd = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $hwnd -eq [IntPtr]::Zero -and -not $p.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $hwnd = [W]::Find([uint32]$p.Id, 'ClaunchLauncherWnd')
+        }
+        if ($p.HasExited) { $script:fail += "($tag) 启动后退出 rc=$($p.ExitCode)：看 claunch_crash.txt"; return $null }
+        if ($hwnd -eq [IntPtr]::Zero) { $script:fail += "($tag) 10 秒内没找到主窗口（APP_CLASS 改名了？）"; return $null }
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        [void][W]::PostMessageW($hwnd, 0x0111, [IntPtr]1010, [IntPtr]::Zero)   # WM_COMMAND / IDM_EXIT
+        if (-not $p.WaitForExit(8000)) { $script:fail += "($tag) IDM_EXIT 后 8 秒没退出：退出路径卡住"; return $null }
+        $t.Stop()
+        if ($p.ExitCode -ne 0) { $script:fail += "($tag) 退出码 $($p.ExitCode)（应为 0）" }
+        return $t.ElapsedMilliseconds
+    } finally {
+        if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
+    }
+}
+
+$dir = Join-Path ([IO.Path]::GetTempPath()) ('claunch-e2e-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory $dir | Out-Null
+$dst = Join-Path $dir 'claunch.exe'
+$ini = Join-Path $dir 'claunch.ini'
+Copy-Item $Exe $dst
+$fail = @()
+
+try {
+    # ---- 场景 1：转义字段的磁盘往返（不变量 27）+ 干净退出 + 原子替换 ----
+    # 配置是 UTF-8 + BOM（SaveConfig 写 3 字节 BOM）：夹具必须同编码，否则 RdLine
+    # 整行解错会被当成空配置（那正是场景 2 要验的东西）
+    $fixture = @(
+        '[Groups]'
+        'G0=主组'
+        '[Items]'
+        'I0=带竖线|C:\Windows\System32\cmd.exe|0| /c echo a%7Cb |'
+        'I1=带百分号|C:\Windows\System32\cmd.exe|0| /c echo 100%25|'
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($ini, $fixture + "`r`n", [Text.UTF8Encoding]::new($true))
+
+    $ms = Invoke-Exit $dst '往返'
+    if ($ms -and $ms -gt 1500) { $fail += "退出耗时 $ms ms：接近/超过钩子线程 1s 超时" }
+
+    $back = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+    if ($back -notmatch [regex]::Escape(' /c echo a%7Cb |')) {
+        $fail += '竖线参数没往返：写回的不是 %7C（转义丢了或参数被改写）'
+    }
+    if ($back -notmatch [regex]::Escape(' /c echo 100%25|')) { $fail += '百分号参数没往返：写回的不是 %25' }
+    if (@([regex]::Matches($back, '(?m)^I\d+=')).Count -ne 2) { $fail += '落盘条目数不是 2（读坏了？）' }
+    if (-not ($back -match '(?m)^G0=主组')) { $fail += '分组名没往返（编码或字段截断）' }
+    if (Test-Path (Join-Path $dir 'claunch.tmp')) { $fail += '留下了 claunch.tmp：原子写没换名成功' }
+
+    # ---- 场景 2：读不懂的配置不许裸覆盖（不变量 29）----
+    # 用 UTF-16 存一份（编辑器里选错编码的典型结果）：程序读不出任何分组/条目，
+    # 退出时会把默认配置写回去——之前的原文必须留在 claunch.bak 里
+    Remove-Item $ini -Force
+    $bad = @('[Groups]', 'G0=主组', '[Items]', 'I0=带竖线|C:\Windows\System32\cmd.exe|0| /c echo a%7Cb |') -join "`r`n"
+    $badBytes = [Text.Encoding]::Unicode.GetBytes($bad + "`r`n")
+    [IO.File]::WriteAllBytes($ini, $badBytes)
+
+    $null = Invoke-Exit $dst '坏配置'
+    $bak = Join-Path $dir 'claunch.bak'
+    if (-not (Test-Path $bak)) {
+        $fail += 'UTF-16 配置被裸覆盖了：没有 claunch.bak（读不懂≠删干净）'
+    } elseif (-not ([Convert]::ToBase64String([IO.File]::ReadAllBytes($bak)) -eq [Convert]::ToBase64String($badBytes))) {
+        $fail += 'claunch.bak 内容与原始坏配置不一致'
+    }
+    if (-not ((Get-Content $ini -Raw -Encoding utf8) -match '\[Items\]')) {
+        $fail += '坏配置之后 ini 没被写成默认结构（保存路径断了？）'
+    }
+} finally {
+    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底'
