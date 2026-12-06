@@ -1822,6 +1822,14 @@ static void NameFromPath(const WCHAR *path, WCHAR *out, int cch)
     while (n < cch - 1 && n < cut && p[n]) n++;
     memcpy(out, p, (size_t)n * sizeof(WCHAR));
     out[n] = 0;
+    // 盘根/尾随分隔符（"C:\"、"C:\a\"）：剥完什么都不剩时退回整条路径并按尾斜杠
+    // 回收——无名格子就是一格没字的砖，用户看不出里面是什么
+    if (!out[0]) {
+        wcpy(out, cch, path);
+        int m = 0;
+        while (out[m]) m++;
+        while (m > 0 && out[m - 1] == L'\\') out[--m] = 0;
+    }
 }
 
 static int AddItemByPath(const WCHAR *path, int group)

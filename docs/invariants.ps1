@@ -852,6 +852,14 @@ if ($lvBody -notmatch 'vi == lastVi' -or $lvBody -notmatch 'lastVi = vi' -or
     $lvBody -notmatch 'lastAt = now') {
     $fail += 'LaunchView 没有同一格的启动去抖（按住回车/数字键会把同一个程序开两遍）'
 }
+# 42 NameFromPath 剥完什么都不剩时必须退回路径：拖进盘根（"C:\"）或尾随分隔符
+#    （"C:\a\"）的项目，名字段为空——面板上就是一格没字的砖，图标还在、
+#    悬停文字变成“ · 常用”。兜底必须写在 NameFromPath 里（唯一取名处），
+#    不许分叉到各调用方去各自补
+$nfBody = [regex]::Match($src, '(?s)static void NameFromPath\(const WCHAR \*path, WCHAR \*out, int cch\)\s*(.*?)\r?\n\}').Groups[1].Value
+if ($nfBody -notmatch 'if \(!out\[0\]\) \{' -or $nfBody -notmatch 'out\[--m\] = 0') {
+    $fail += 'NameFromPath 缺“空名字退回路径”的兜底（盘根/尾随分隔符会变成无名格子）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
