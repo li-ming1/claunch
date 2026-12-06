@@ -16,7 +16,7 @@
 
 ```bat
 build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前 96256）
-pwsh -File docs\invariants.ps1              :: 架构不变量 1–25（含 3b/6b/12b/13b/13c/19b/20b/24a/25a）
+pwsh -File docs\invariants.ps1              :: 架构不变量 1–26（含 3b/6b/12b/13b/13c/19b/20b/24a/25a/26b）
 pwsh -File docs\canary.ps1                  :: 门禁自检：每颗雷必须让对应不变量变红
 pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
 ```
@@ -51,28 +51,16 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
 
 ## 待办（按价值排序，均已核实存在）
 
-- [ ] R37 回执通道按可见性自动选择：`FlashMsg` 画在**面板标题栏**上，面板隐藏时
-      什么也看不见。设置页（可从托盘菜单打开，此时面板隐藏）里改自启 / 改外观的
-      五处回执就是这么写的：点了没反应、也没有提示。同一页的热键被占用却用
-      `TrayBalloon`（`L4266`）——同一个页面两条通道。做法：`Notify()` =
-      `IsWindowVisible(g_hwnd) ? FlashMsg : TrayBalloon`，五处改调它；不变量卡
-      「设置页/对话框的 `case` 里禁止直呼 `Flash*`」。待做（本轮只做命令行容量，
-      不混两个闭环）。
+- [x] R37 回执通道按可见性自动选择（ADR-030，不变量 25）
+
+- [x] R38 钩子线程：左键镜像兜底 + 先建队列后装钩（不变量 26）
 
 - [ ] **R36 扫描里看过但未修的判定（均已核实，按严重度降序）**：
-      1. `s_lbtnDown` 卡死（中）：`HookButtonDown` 置位、只有 `WM_LBUTTONUP` 清它；
-         `WH_MOUSE_LL` 在 UAC 安全桌面收不到事件，而本程序自己就有 `runas`
-         启动路径。一旦漏掉抬起，`HookEdgeWake` 首行的 `s_lbtnDown` 判断永久短路
-         —— 贴边掀出与拖放掀出整条链失灵，直到下一次真实点击。修法已经有了
-         现成的惯例：同文件的 `TIMER_DRAGDWELL` 用 `GetAsyncKeyState(VK_LBUTTON)`
-         做真实状态兜底，把它用到 `s_lbtnDown` 上即可（需真机验证，所以没混进
-         R36 的纯函数闭环）。
+      1. ~~`s_lbtnDown` 卡死~~ → R38 已修（`LBtnHeld()`）
       2. `SafeField` 把 `|` 改写成 `_`（低-中）：`path` 里 Windows 不允许 `|`，
          安全；但 `args`/`tip` 允许，`cmd /c "a|b"` 存盘读回就变成 `a_b`，且无提示。
          要改就是格式决策（转义还是拒存），不是重构（ADR-022 已有取舍记录）。
-      3. `HookThread` 顺序与注释相反（低）：注释要求“先建线程消息队列”，代码是
-         `SetWindowsHookExW` 在前、`PeekMessageW` 在后；退出恰好落在那个窗口里
-         就等满 1s 且跳过 `UnhookWindowsHookEx`。
+      3. ~~`HookThread` 顺序与注释相反~~ → R38 已修（不变量 26b）
       4. `SnapStep` 失败路径（低）：`SnapSave` 的 `HeapAlloc` 失败时旧状态已应用、
          新状态丢失，Ctrl+Y 静默无效；`UndoPush` 同理（破坏性操作照做但不压栈，
          Ctrl+Z 会跳过一次）。二者都是有意的降级，只差一条回执。
@@ -605,3 +593,27 @@ R36 记过一条「未加门禁」：失败回执要靠人眼在窗口里看见�
   （新增雷：调用点直呼 `FlashMsg` → 红；`Notify` 里删掉可见性判据 → 红）。
 - **仍未覆盖**：`IsWindowVisible` 的真实语义（淡出中、最小化、被其他窗口遮住）
   只有 `smoke.ps1` 能碰，纯函数探针盖不住；`Notify` 自身 3 行，无分支可测。
+
+## R38 · 钩子线程的两处「状态靠外部事件」修正（不变量 26）
+
+这一轮修的是 R36 扫描里两条被标为「需真机验证」的：都在钩子线程，都不崩，
+但会让一整条唤醒链**永久**停摆。
+
+- **左键镜像卡死（中）**。`s_lbtnDown` 只在 `WH_MOUSE_LL` 的 `WM_LBUTTONUP` 里被清；
+  而 `WH_MOUSE_LL` 在 UAC 安全桌面收不到任何事件，本程序自己就有 `runas` 启动路径。
+  一旦漏掉一次抬起，`HookEdgeWake` 首行的 `s_lbtnDown` 判断就永久短路——贴边掀出与
+  拖放掀出整条链失灵，直到下一次真实点击（甚至永远，如果用户从此不再左键）。
+  改法：新增 `LBtnHeld()`，镜像 FALSE 时不查（系统里最频繁的就是无键移动，省掉
+  内核查询）；镜像说「按着」时用 `GetAsyncKeyState(VK_LBUTTON)` 核对，对不上就把
+  镜像清掉——与 `TIMER_DRAGDWELL` 已有的真状态兜底同一种写法。两处呼唤点
+  （`HookDragWake` / `HookEdgeWake`）改调它。
+- **`HookThread` 先装钩后建队列（低）**。注释要求「先建线程消息队列」，代码却是
+  `SetWindowsHookExW` 在前、`PeekMessageW` 在后。后果两段：`WM_QUIT` 落在没有队列
+  的窗口里时 `PostThreadMessage` 静默失败，线程退不出（只能等满 1s 超时）；而退出
+  路径上的 `UnhookWindowsHookEx` 也就跟着不执行。改法就是把两行调个序——注释里的
+  理由一直都在，只是代码没照做。
+- **验证**：build 96256 B 不变；invariants 35 条 all hold；15 探针绿；canary 36/36
+  （新增雷：外部直接读 `s_lbtnDown` → 红；把两行调回原序 → 红）。
+- **仍未覆盖**：UAC 安全桌面上的真实丢事件、`GetMessageW` 的退出时序都需真机；
+  `LBtnHeld` 自身是「镜像→核一次」两分支，纯函数探针接不上（`GetAsyncKeyState`
+  无注入点，为它加参数会把 3 行函数变成一张表）。

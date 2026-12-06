@@ -5207,13 +5207,25 @@ static void HookButtonDown(MSLLHOOKSTRUCT *p)
     s_lastPt = p->pt;
 }
 
+// 左键是否真按着：本地镜像 + 真实状态兜底。WH_MOUSE_LL 在 UAC 安全桌面上收不到事件
+// （本程序自己就有 runas 启动路径），漏掉一次 WM_LBUTTONUP 就把镜像永久钉在 TRUE——
+// 贴边掀出与拖放掀出整条链失灵到下一次真实点击。镜像 FALSE 时不查（系统里最频繁的
+// 就是没按键的移动）；镜像 TRUE 时一次 GetAsyncKeyState 只在拖动进行中有代价。
+static BOOL LBtnHeld(void)
+{
+    if (!s_lbtnDown) return FALSE;
+    if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) return TRUE;
+    s_lbtnDown = FALSE;              // 镜像过期：抬起事件丢了
+    return FALSE;
+}
+
 // 拖放唤醒：按住左键拖动、光标从区外进入面板静置区（面板隐藏时）——就地弹回
 // 面板（WM_APP_DRAGWAKE → SW_SHOWNA 不抢拖放源的前台），让落点重新可投递。
 // 只在进入沿口发一次；普通移动/悬停零打扰。没按左键的移动是系统里最频繁的
 // 事件：先看本地镜像直接走掉，省掉 IsWindowVisible + GetAsyncKeyState 两次内核查询
 static void HookDragWake(MSLLHOOKSTRUCT *p)
 {
-    if (!s_lbtnDown) {
+    if (!LBtnHeld()) {
         s_dragInRect = FALSE;
     } else if (!g_dlgOpen && !g_dock && !IsWindowVisible(g_hwnd)) {
         // 贴边停靠时静置区即屏幕边缘那条：拖选/拖放高频路过，误唤醒成灾——
@@ -5239,7 +5251,7 @@ static void HookDragWake(MSLLHOOKSTRUCT *p)
 // 缓存把 0.7% 换成跨屏/任务栏高度变化时的一块缓存失效逻辑，亏
 static void HookEdgeWake(MSLLHOOKSTRUCT *p)
 {
-    if (!g_dock || s_lbtnDown || g_dlgOpen || IsWindowVisible(g_hwnd)) return;
+    if (!g_dock || LBtnHeld() || g_dlgOpen || IsWindowVisible(g_hwnd)) return;
     RECT wa;
     if (!WorkAreaAt(p->pt, MONITOR_DEFAULTTONEAREST, &wa)) return;
     BOOL in = FALSE, out = FALSE;
@@ -5319,11 +5331,12 @@ static DWORD WINAPI HookThread(LPVOID arg)
     // 左键状态的初值：程序可能在用户已经按住左键时启动，此后钩子只看得见
     // 后续的按下/抬起，这里补一次真实状态，拖放唤醒才不会漏掉这一场拖动
     s_lbtnDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);
     MSG msg;
     // 先建线程消息队列：OnDestroy 的 PostThreadMessage(WM_QUIT) 才有地方落，
-    // 没队列时它静默失败，退出只能退化成等满 1s 超时
+    // 没队列时它静默失败，退出只能退化成等满 1s 超时（而且线程退不了，
+    // 底下的 Unhook 也就不执行）。所以队列必须在装钩之前建好
     PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
+    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);
     if (!g_hook) PostMessageW(g_hwnd, WM_APP_HOOKFAIL, 0, 0);   // 装不上：整条唤醒链是死的，得报
     while (GetMessageW(&msg, NULL, 0, 0)) {
         TranslateMessage(&msg);

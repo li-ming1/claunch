@@ -577,6 +577,36 @@ if (-not $nm.Success) {
     }
 }
 
+# 26 左键状态必须有真实状态兜底：`s_lbtnDown` 是钩子线程的本地镜像——只允许「写」，
+#    读必须在 `LBtnHeld` 里（镜像 FALSE 直回，TRUE 时用 GetAsyncKeyState 核对）。
+#    WH_MOUSE_LL 在 UAC 安全桌面收不到事件（本程序自己就有 runas 启动路径），漏掉一次
+#    WM_LBUTTONUP 就把镜像永久钉在 TRUE，贴边/拖放掀出整条链失灵到下一次真点击。
+$lm = [regex]::Match($src, 'static BOOL LBtnHeld\s*\(\s*void\s*\)\s*\{([^}]*)\}')
+if (-not $lm.Success) {
+    $fail += 'LBtnHeld() 不见了：左键镜像的唯一核对点（漏掉的 WM_LBUTTONUP 得有人发现）'
+} else {
+    $l0 = $lm.Index; $l1 = $lm.Index + $lm.Length
+    foreach ($m in [regex]::Matches($src, '\bs_lbtnDown\b')) {
+        $line = ($src.Substring(0, $m.Index) -split "`n").Count
+        $ls   = $src.LastIndexOf("`n", [Math]::Max(0, $m.Index - 1)) + 1
+        $le   = $src.IndexOf("`n", $m.Index); if ($le -lt 0) { $le = $src.Length }
+        $txt  = $src.Substring($ls, $le - $ls).Trim()
+        if ($m.Index -ge $l0 -and $m.Index -lt $l1) { continue }     # LBtnHeld 体内
+        if ($txt -match '^static ') { continue }                      # 变量声明
+        if (($src.Substring($m.Index + 10, $le - $m.Index - 10)) -match '^\s*=') { continue }  # 写入
+        $fail += "L$line 直接读 s_lbtnDown：读一律走 LBtnHeld（它用 GetAsyncKeyState 兑镜像）"
+    }
+}
+# 26b 钩子线程先建消息队列再装钩：反过来则 PostThreadMessage(WM_QUIT) 无处可落，
+#     线程等不到退出、底下的 UnhookWindowsHookEx 也跟着不执行（见 HookThread 注释）。
+$peek = $src.IndexOf('PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE)')
+$hook = $src.IndexOf('g_hook = SetWindowsHookExW(')
+if ($peek -lt 0 -or $hook -lt 0) {
+    $fail += 'HookThread 的建队列/装钩两步找不齐（PeekMessageW 或 SetWindowsHookExW 不在了）'
+} elseif ($peek -gt $hook) {
+    $fail += 'HookThread 先 SetWindowsHookExW 后建消息队列：退出信号无处落，线程退不了、钩也不解'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

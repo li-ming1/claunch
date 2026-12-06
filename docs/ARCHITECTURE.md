@@ -225,6 +225,11 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     写在那里。此前每个调用点自己决定闪在哪，于是设置页（从托盘菜单打开时面板是隐藏的）
     里点开机自启、改外观颜色、调不透明度，回执全落在看不见的标题栏上——「操作有反馈」
     在界面上等于没有。同页的热键冲突提示却走气球，同一屏两种通道。
+26. 钩子线程的两条「状态来自外部事件」约束：读左键镜像 `s_lbtnDown` 一律走
+    `LBtnHeld()`（镜像说「按着」时用 `GetAsyncKeyState` 核对），因为 `WH_MOUSE_LL`
+    在 UAC 安全桌面收不到事件，漏一次 `WM_LBUTTONUP` 就永久卡死；且 `HookThread`
+    必须先建线程消息队列再 `SetWindowsHookExW`，否则 `PostThreadMessage(WM_QUIT)`
+    无处可落——线程等不到退出，底下的 `UnhookWindowsHookEx` 也跟着不执行。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、

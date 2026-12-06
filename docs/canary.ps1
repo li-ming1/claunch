@@ -74,6 +74,8 @@ $canaries = @(
     @{ N = '24a CMD_MAX 从字段派生'; M = 'replace'; F = 'claunch.c'; Find = 'ACNT(((Item *)0)->args) + 8)'; Rep = '192 + 8)'; E = '没从 Item.args 的字段声明派生' }
     @{ N = '25 回执通道单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { FlashMsg(L"x"); }'; E = '回执一律走 Notify' }
     @{ N = '25a 通道判据在 Notify 里'; M = 'replace'; F = 'claunch.c'; Find = 'if (IsWindowVisible(g_hwnd)) FlashMsg(text);'; Rep = 'FlashMsg(text);'; E = '没有面板可见性判据' }
+    @{ N = '26 左键镜像走 LBtnHeld'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { if (s_lbtnDown) { } }'; E = '直接读 s_lbtnDown' }
+    @{ N = '26b 先队列后装钩'; M = 'replace'; F = 'claunch.c'; Find = "    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);`r`n    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);"; Rep = "    g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);`r`n    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);"; E = '先 SetWindowsHookExW 后建消息队列' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。
