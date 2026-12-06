@@ -29,6 +29,7 @@ public static class W {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     public static IntPtr Find(uint pid, string cls) {
         IntPtr hit = IntPtr.Zero;
         EnumWindows((h, l) => {
@@ -63,6 +64,43 @@ function Invoke-Exit([string]$exe, [string]$tag) {
     } finally {
         if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
     }
+}
+
+# 量「冷启动到窗口」与「唤出到可见」，各取 Rounds 遍的最小值（最小值最不受
+# 调度噪声干扰）。夹具写成 Items 条真存在的条目：图标提取是唤出路径上唯一会
+# 随条目数增长的一项（实测只要一二十毫秒）。返回 @{ cold; show }
+function Measure-Wake([string]$exe, [string]$dirIni, [int]$items, [int]$rounds = 3) {
+    $sb = [Text.StringBuilder]::new()
+    [void]$sb.AppendLine('[Main]');  [void]$sb.AppendLine('Cell=48'); [void]$sb.AppendLine('Group=0')
+    [void]$sb.AppendLine('[Groups]'); [void]$sb.AppendLine('G0=主组')
+    [void]$sb.AppendLine('[Items]')
+    for ($k = 0; $k -lt $items; $k++) { [void]$sb.AppendLine("I$k=项$k|C:\Windows\System32\notepad.exe|0|--$k|") }
+    $text = $sb.ToString()
+
+    $cold = @(); $show = @()
+    for ($r = 0; $r -lt $rounds; $r++) {
+        [IO.File]::WriteAllText($dirIni, $text, [Text.UTF8Encoding]::new($true))
+        $t0 = [Diagnostics.Stopwatch]::StartNew()
+        $p = Start-Process $exe -PassThru
+        try {
+            $hwnd = [IntPtr]::Zero
+            while ($t0.ElapsedMilliseconds -lt 4000 -and $hwnd -eq [IntPtr]::Zero -and -not $p.HasExited) {
+                $hwnd = [W]::Find([uint32]$p.Id, 'ClaunchLauncherWnd')
+                if ($hwnd -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 1 }
+            }
+            if ($hwnd -eq [IntPtr]::Zero) { $script:fail += '延迟夹具：4 秒内没找到主窗口'; return $null }
+            $cold += $t0.ElapsedMilliseconds
+            $t1 = [Diagnostics.Stopwatch]::StartNew()
+            [void][W]::PostMessageW($hwnd, 0x0111, [IntPtr]1101, [IntPtr]::Zero)   # IDM_TRAY_SHOW
+            while ($t1.ElapsedMilliseconds -lt 4000 -and -not [W]::IsWindowVisible($hwnd)) { Start-Sleep -Milliseconds 1 }
+            $show += $t1.ElapsedMilliseconds
+            [void][W]::PostMessageW($hwnd, 0x0111, [IntPtr]1010, [IntPtr]::Zero)
+            if (-not $p.WaitForExit(8000)) { $script:fail += '延迟夹具：IDM_EXIT 后没退出'; return $null }
+        } finally {
+            if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) }
+        }
+    }
+    @{ cold = ($cold | Measure-Object -Minimum).Minimum; show = ($show | Measure-Object -Minimum).Minimum }
 }
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('claunch-e2e-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -115,9 +153,27 @@ try {
     if (-not ((Get-Content $ini -Raw -Encoding utf8) -match '\[Items\]')) {
         $fail += '坏配置之后 ini 没被写成默认结构（保存路径断了？）'
     }
+
+    # ---- 场景 3：唤出延迟的预算门禁（不是“预热有效”的证明）----
+    # 实测（本地 SSD，min/3）：0 条 30ms、96 条同一 exe 47ms、96 条不同 exe 30ms、
+    # 2 个虚拟项（此电脑/回收站，每次唤醒都要 SHGetFileInfo）29ms；把
+    # WM_APP_PRELOAD 那行删掉重编，96 条唤出仍 46ms——说明图标提取本身只要
+    # 一二十毫秒，峰值已经藏在测量噪声里。所以下面这条断言**证明不了**预热有用，
+    # 它只守一件事：唤出路径上不得再出现“几十上百毫秒的同步重活”（迁进来的
+    # 逐条磁盘/shell 操作就会撞破）。绝对值 2s 只防卡死。
+    $w0 = Measure-Wake $dst $ini 0
+    $w96 = Measure-Wake $dst $ini 96
+    if ($w0 -and $w96) {
+        Write-Host ("唤醒延迟（min/3）：0 条 {0}ms + {1}ms 冷启动；96 条 {2}ms + {3}ms 冷启动" -f
+                    $w0.show, $w0.cold, $w96.show, $w96.cold)
+        if ($w96.show -gt ($w0.show + 250)) {
+            $fail += "96 条的唤出比 0 条慢了 $($w96.show - $w0.show)ms：首帧前多了随条目数增长的同步操作"
+        }
+        if ($w96.show -gt 2000) { $fail += "唤出到可见 $($w96.show)ms：超过 2s" }
+    }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 唤出延迟在预算内'

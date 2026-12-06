@@ -80,7 +80,7 @@ pwsh -File tests/run.ps1        # 行为探针（纯函数，不建窗口）
 
 ```powershell
 pwsh -File tests/smoke.ps1   # 单实例 / 转唤醒（两个进程只有一个活下来）
-pwsh -File tests/e2e.ps1     # 真 exe：转义往返 / 干净退出 / 原子替换 / 坏配置留底
+pwsh -File tests/e2e.ps1     # 真 exe：转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 唤出延迟预算
 ```
 
 ## 发布
