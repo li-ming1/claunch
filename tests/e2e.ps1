@@ -181,6 +181,56 @@ try {
         if ($back -notmatch [regex]::Escape($want)) { $fail += "断号配置丢了「$want」" }
     }
 
+    # ---- 场景 2c：键盘自己能从零起步 + 连按不重复启动 ----
+    # 热键唤出时鼠标常常不在面板上，g_hoverCell 是 -1。方向键分支原来把 c=-1 归一
+    # 成 0 后立刻 nc=c-1=-1 撞上越界返回：左/上按了没反应，右/下还会跳过第 0 格，
+    # 回车（启动悬停格）因此永远没目标。这里用“启动一次就往标记文件写一行”的
+    # .bat 当观测点：唤出 → 按一下左 → 按住回车（10 发自动重复）→ 标记必须正好一行。
+    # 修前：锁死一行都没有（箭头白按）；去掉启动去抖后：4 行（400ms 开了 4 次）。
+    Remove-Item $ini -Force
+    $mark = Join-Path $dir 'mark.txt'
+    $bat = Join-Path $dir 'mark.bat'
+    Set-Content -Path $bat -Value ('@echo hit >> "' + $mark + '"') -Encoding ascii
+    $kbd = @(
+        '[Main]'; 'Cell=48'; 'Group=0'
+        '[Groups]'; 'G0=主组'
+        '[Items]'
+        ('I0=标记|' + $bat + '|0||')
+        ('I1=二号|' + $bat + '|0||')
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($ini, $kbd + "`r`n", [Text.UTF8Encoding]::new($true))
+    $pk = Start-Process $dst -PassThru
+    try {
+        $hk = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $hk -eq [IntPtr]::Zero -and -not $pk.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $hk = [W]::Find([uint32]$pk.Id, 'ClaunchLauncherWnd')
+        }
+        if ($hk -eq [IntPtr]::Zero) {
+            $fail += '(键盘) 10 秒内没找到主窗口'
+        } else {
+            [void][W]::PostMessageW($hk, 0x0111, [IntPtr]1101, [IntPtr]::Zero)   # IDM_TRAY_SHOW
+            Start-Sleep -Milliseconds 600
+            # 托盘唤出后没动过鼠标：此刻确实没有悬停格
+            [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x25, [IntPtr]0x001C0001)   # VK_LEFT
+            Start-Sleep -Milliseconds 200
+            foreach ($k in 1..10) {                                                  # 按住回车
+                [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x0D, [IntPtr]0x401C0001)
+                Start-Sleep -Milliseconds 40
+            }
+            for ($i = 0; $i -lt 40 -and -not (Test-Path $mark); $i++) { Start-Sleep -Milliseconds 100 }
+            $hits = if (Test-Path $mark) { @(Get-Content $mark).Count } else { 0 }
+            if ($hits -eq 0) { $fail += '无悬停时按一下方向键再回车，什么都没启动（键盘不能从零起步）' }
+            elseif ($hits -ne 1) { $fail += "连按回车（10 发/400ms）启动了 $hits 次：同一格没有去抖" }
+        }
+    } finally {
+        if (-not $pk.HasExited) {
+            $h = [W]::Find([uint32]$pk.Id, 'ClaunchLauncherWnd')
+            if ($h -ne [IntPtr]::Zero) { [void][W]::PostMessageW($h, 0x0111, [IntPtr]1010, [IntPtr]::Zero) }
+            if (-not $pk.WaitForExit(4000)) { $pk.Kill(); [void]$pk.WaitForExit(3000) }
+        }
+    }
+
     # ---- 场景 3：唤出延迟的预算门禁（不是“预热有效”的证明）----
     # 实测（本地 SSD，min/3）：0 条 30ms、96 条同一 exe 47ms、96 条不同 exe 30ms、
     # 2 个虚拟项（此电脑/回收站，每次唤醒都要 SHGetFileInfo）29ms；把
@@ -255,4 +305,4 @@ try {
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 唤出延迟在预算内 / 驻留不泄漏'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 唤出延迟在预算内 / 驻留不泄漏'

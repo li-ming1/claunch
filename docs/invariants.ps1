@@ -834,6 +834,24 @@ $dup = $mnem | Group-Object | Where-Object { $_.Count -gt 1 }
 if ($dup) {
     $fail += ('格子菜单助记符重复：' + ($dup | ForEach-Object { '&' + $_.Name }) -join ' ')
 }
+# 40 热键唤出时鼠标常常不在面板上，g_hoverCell 是 -1。方向键分支原来把 c=-1 归一成 0
+#    后立刻 nc=c-1=-1 撞上越界返回：左/上按了没反应，右/下还跳过第 0 格，而回车只启动
+#    悬停格——键盘完全没法从零起步（同一段里的 Home/End/翻页却能，所以这是不一致，
+#    不是设计）。断言只认顺序：「无悬停只建立不多走」那份赋值必须在越界返回之前
+$kbBody = [regex]::Match($src, '(?s)static void OnKeyDown\(WPARAM w\)\s*(.*?)\r?\n\}').Groups[1].Value
+$iFresh = $kbBody.IndexOf('if (fresh) nc = 0;')
+$iBound = $kbBody.IndexOf('if (nc < 0 || nc > navMax) return;')
+if ($iFresh -lt 0 -or $iBound -lt 0 -or $iFresh -gt $iBound) {
+    $fail += '方向键分支不再把“无悬停”落成第 0 格（或落点写在越界返回之后）：键盘不能从零起步'
+}
+# 41 键盘自动重复 30ms 一发，而面板要等新进程抢焦点（或移出自动隐藏）才收起：实测按住
+#    回车 400ms 把同一格开了 4 次。LaunchView 必须对“同一格 + 600ms”去抖；换格不受
+#    限制，否则“方向键选下一个再回车”这种正常连操会被逮住
+$lvBody = [regex]::Match($src, '(?s)static void LaunchView\(int vi\)\s*(.*?)\r?\n\}').Groups[1].Value
+if ($lvBody -notmatch 'vi == lastVi' -or $lvBody -notmatch 'lastVi = vi' -or
+    $lvBody -notmatch 'lastAt = now') {
+    $fail += 'LaunchView 没有同一格的启动去抖（按住回车/数字键会把同一个程序开两遍）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

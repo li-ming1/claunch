@@ -3706,6 +3706,14 @@ static BOOL FlashActive(void)
 // 启动视图位 vi 的格子并在标题栏闪现结果（单击抬起/回车/数字键 1-9 共用）
 static void LaunchView(int vi)
 {
+    // 同一格 600ms 内只启一次：键盘自动重复 30ms 一发，而面板要等新进程抢焦点
+    // （或移出自动隐藏）才收起，这中间能发好几发——实测按住回车 400ms 开了 4 次。
+    // 换格不受影响（自己做完一步就换一格的节奏不会被它逮），也就不会阻碍
+    // “方向键选下一个再回车”这类连续操作
+    static ULONGLONG lastAt; static int lastVi = -1;
+    ULONGLONG now = GetTickCount64();
+    if (vi == lastVi && now - lastAt < 600) return;
+    lastVi = vi; lastAt = now;
     int ii = ItemAtView(vi);
     if (ii >= 0 && !IsBlank(ii))
         FlashLaunch(Launch(ii, FALSE), g_items[ii].name);
@@ -6151,8 +6159,10 @@ static void OnKeyDown(WPARAM w)
     }
     int n = ViewCount();                            // 方向键：移动悬停高亮（与鼠标悬停同一套状态/重绘）
     if (n <= 0) return;
-    int c = g_hoverCell;
-    if (c < 0 || c >= n) c = 0;                     // 悬停失效时从第一格起
+    int oh = g_hoverCell;                           // 旧悬停：无悬停时是 -1，重绘要按它撤高亮
+    BOOL fresh = (oh < 0 || oh >= n);                // 还没有悬停（热键唤出时鼠标常常在别处）
+    int c = oh;
+    if (fresh) c = 0;                               // 悬停失效时从第一格起
     // 键盘悬停末界：内容末格与当前滚动下的可视末格取大者。滚动范围不再为
     // 尾部空格延伸，键盘也不能停到既无内容又滚不到的空格上
     int visLast = SlotLimit() - 1;                  // 当前滚动下屏幕末格（内容坐标）
@@ -6185,13 +6195,16 @@ static void OnKeyDown(WPARAM w)
     case VK_DOWN:  nc = c + g_cols; break;
     default: return;
     }
+    // 无悬停时这一下只负责把高亮建起来，不再多走一格：否则左/上会算成 -1 撞上
+    // 越界返回（按了没反应），右/下还会跳过第 0 格，回车（启动悬停格）永远没目标
+    if (fresh) nc = 0;
     if (nc < 0 || nc > navMax) return;
     int og = g_hoverGroup;
     g_hoverCell = nc; g_hoverGroup = -1; g_hoverBtn = 0;
     // 与 Home/End/翻页同一句：光标带着视图走。漏了这句时，条目超过一屏后
     // 按 ↓ 能把高亮推到屏幕外——看不见高亮在动，回车却启动一个看不见的条目
     BOOL moved = ScrollCellIntoView(nc);
-    RefreshHoverSpots(c, og, UpdateHoverText());
+    RefreshHoverSpots(oh, og, UpdateHoverText());
     if (moved) InvalidateRect(g_hwnd, NULL, FALSE);   // 滚动量变了才整窗重绘
 }
 
