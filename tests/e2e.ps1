@@ -155,6 +155,32 @@ try {
         $fail += '坏配置之后 ini 没被写成默认结构（保存路径断了？）'
     }
 
+    # ---- 场景 2b：断号的配置不许连读带丢（序号不是位置契约）----
+    # 手改/损坏留下的号缺口（I0,I2,I3 / G0,G2）以前会让 g_nItems 卡住，后面的行
+    # 全被 continue 掉：读进半截、既没提示也不留 .bak（g_nItems>0 且 dropped==0），
+    # 下次保存就把丢掉的行烧成灰。断言只看“写回去的条目/分组够不够”：
+    # 修前 1 条 + 1 组，修后 3 条 + 2 组
+    Remove-Item $ini -Force
+    $gap = @(
+        '[Groups]'
+        'G0=甲'
+        'G2=乙'
+        '[Items]'
+        'I0=一号|C:\Windows\System32\cmd.exe|0||'
+        'I2=三号|C:\Windows\System32\cmd.exe|0||'
+        'I3=四号|C:\Windows\System32\cmd.exe|1||'
+    ) -join "`r`n"
+    [IO.File]::WriteAllText($ini, $gap + "`r`n", [Text.UTF8Encoding]::new($true))
+    $null = Invoke-Exit $dst '断号'
+    $back = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+    $nItem = @([regex]::Matches($back, '(?m)^I\d+=')).Count
+    $nGrp = @([regex]::Matches($back, '(?m)^G\d+=')).Count
+    if ($nItem -ne 3) { $fail += "断号配置只读回 $nItem/3 条条目（序号缺口吞掉了尾巴）" }
+    if ($nGrp -ne 2) { $fail += "断号配置只读回 $nGrp/2 个分组（序号缺口吞掉了尾巴）" }
+    foreach ($want in '一号', '三号', '四号', '甲', '乙') {
+        if ($back -notmatch [regex]::Escape($want)) { $fail += "断号配置丢了「$want」" }
+    }
+
     # ---- 场景 3：唤出延迟的预算门禁（不是“预热有效”的证明）----
     # 实测（本地 SSD，min/3）：0 条 30ms、96 条同一 exe 47ms、96 条不同 exe 30ms、
     # 2 个虚拟项（此电脑/回收站，每次唤醒都要 SHGetFileInfo）29ms；把
@@ -229,4 +255,4 @@ try {
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 唤出延迟在预算内 / 驻留不泄漏'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 唤出延迟在预算内 / 驻留不泄漏'

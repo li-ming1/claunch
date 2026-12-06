@@ -2579,18 +2579,20 @@ static void LoadConfig(void)
                 if (slot && ParseHexColor(val, &cv)) *slot = cv;
             }
         } else if (!wcmp_(section, L"Groups")) {
-            if (key[0] == L'G' && key[1] >= L'0' && key[1] <= L'9' && wToI(key + 1) == g_nGroups)
-                if (AddGroup(val) < 0) dropped++;
+            if (key[0] != L'G' || key[1] < L'0' || key[1] > L'9') continue;
+            if (AddGroup(val) < 0) dropped++;
         } else if (!wcmp_(section, L"Items")) {
-            if (key[0] != L'I') continue;
-            int idx = wToI(key + 1);
-            if (key[1] < L'0' || key[1] > L'9' || idx != g_nItems) continue;
+            // 键里的序号只用来认出「这是条目行」，不当位置契约：手改/损坏留个号
+            // 缺口（I0,I2,I3）曾经会把后面的条目全部丢掉，而 g_nItems 还>0、
+            // dropped 也是0，于是既没有提示也不留 .bak，下次保存就把丢掉的那行
+            // 彻底烧掉。序号本来就是写的时候顺手套上的，读的时候按出场顺序收
+            if (key[0] != L'I' || key[1] < L'0' || key[1] > L'9') continue;
             WCHAR *f[5];
             int nf = 1;
             f[0] = val;
             while (nf < 5 && (f[nf] = SplitField(f[nf - 1]))) nf++;   // 名|路径|组|参数|提示
             for (int k = 0; k < nf; k++) if (k != 2) UnescField(f[k]);   // 2 是组号，不转义
-            if (nf < 2) {         // 坏行也占位：否则 g_nItems 卡住，后面所有 I(n) 行全对不上被丢
+            if (nf < 2) {         // 坏行也占一个位：保住用户排好的格子位置（与排版对齐无关的号）
                 AddItemRaw(L"", L"", DefaultGroup(), NULL, NULL);
                 continue;
             }
