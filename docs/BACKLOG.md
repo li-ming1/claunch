@@ -779,3 +779,23 @@ g_sideW/g_gap/g_cellBase/g_titleH` 调 `UpdateCell()`，装 128 条，然后逐�
   96768 B 不变。
 - **顺手补的假绿孔**：`tests/run.ps1` 的 `-Only` 参数一个探针也没匹配上时，原先
   直接打出 `gates green: 0 个探针` 并退出 0。
+
+## R45 · 键盘滚动停在半行上（`gridtest` 第 ⑥ 组，28px→40px 截断）
+
+R44 把可视带的上界统一成 `SlotLimit()` 之后，同一处的「高度」算式还留着一个坑：
+`ScrollCellIntoView` 用 `view = g_ch - g_titleH` 算「一格能装多高」，而真正可见的
+高度是 `Rows() * RowPitch() - g_gap`——`Rows()` 向下取整，两者差着不足一行距的零头。
+窗口高不是行距整数倍时（用户拉边改高，几乎是常态），终点 `top + g_cell - view`
+就落在半行上：首行被横向切成一条、目标格底部被窗口边截掉。
+
+- **探针先行**：`tests/gridtest.c` 加第 ⑥ 组（窗口高从 300 以 7px 步长扫到 700，
+  逐格调 `ScrollCellIntoView`），两条断言：① 终点必须是 `RowPitch()` 的整数倍；
+  ② 动画落定后目标格必须整格落在可视带内。修之前红 884 项（`ch=300` 时目标格
+  底部超出可视带 40px），修之后全绿。
+- **修法 1 行**：`int view = Rows() * RowPitch() - g_gap;`。不变量 30 加一条正则
+  卡「可见带高必须是整行」，canary 第三颗雷把它改回 `g_ch - g_titleH` 必须炸红。
+- **顺手堵的第二个假绿孔**：`tests/run.ps1` 的 `-File` 调用只把**第一个**位置参数
+  绑到 `[string[]]$Only`，其余进 `$args` —— 于是 `run.ps1 gridtest navtest` 只跑了
+  gridtest，看着"两个都跑了"。改为把 `$args` 合并进 `$Only`。
+- **验证**：18 探针全绿；invariants all hold；canary 42 颗雷全炸响；e2e 五场景；
+  smoke。体积 96768 B 不变。

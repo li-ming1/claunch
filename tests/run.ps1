@@ -11,6 +11,7 @@
 # cl；否则按下面几个位置找 vcvars64.bat。仓库不 shipping 硬编码路径的构建脚本，
 # 所以这里只做查找，找不到就明确报错。
 param([string[]]$Only)
+if ($args) { $Only = @($Only) + $args }   # -File 只绑第一个位置参数，其余在 $args（不合并就静默少跑）
 $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path $out)) { New-Item -ItemType Directory $out | Out-Null }

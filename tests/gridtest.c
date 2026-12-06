@@ -115,6 +115,29 @@ int main(void)
     }
     g_scroll = 0;
 
+    // ⑥ 键盘滚动的终点必须是整行（RowPitch 是滚动的整数单位）。
+    //    ScrollCellIntoView 曾用 view = g_ch - g_titleH 算「一格能装多高」，
+    //    而实际可见高是 Rows()*RowPitch() - g_gap（Rows 向下取整）：窗口高
+    //    不是行距整数倍时，终点会落在半行上——首行上半被切开。
+    g_cw = 700; g_ch = 420; g_sideW = 110; g_gap = 6; g_cellBase = 56; g_titleH = 30;
+    for (int ch2 = 300; ch2 <= 700; ch2 += 7) {              // 行距整数倍是特例，关键是余数
+        g_ch = ch2;
+        UpdateCell();
+        int pitch2 = RowPitch();
+        int band = Rows() * pitch2 - g_gap;                  // 可见带高（对齐后的上限）
+        for (int v = 0; v < ViewCount(); v += 7) {
+            g_scroll = 0; g_scrollTo = 0;
+            ScrollCellIntoView(v);
+            Chk(g_scrollTo % pitch2 == 0, "滚动终点不是整行（首行被切开）", v, g_scrollTo, pitch2);
+            Chk(g_scrollTo >= 0, "滚动终点为负", v, g_scrollTo, 0);
+            g_scroll = g_scrollTo;                           // 动画落定后：目标格必须整格可见
+            RECT rc = CellRect(v);
+            Chk(rc.top >= g_titleH && rc.bottom <= g_titleH + band, "滚动后目标格没整格落在可视带",
+                v, rc.top - g_titleH, rc.bottom - (g_titleH + band));
+            g_checked++;
+        }
+    }
+
     printf("往返比对 %d 次\n", g_checked);
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);

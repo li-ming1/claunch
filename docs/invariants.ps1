@@ -702,6 +702,9 @@ if ($src -notmatch 'static int SlotLimit\(void\)') {
     if ($src -notmatch 'int visLast = SlotLimit\(\) - 1') {
         $fail += '键盘悬停末界没走 SlotLimit'
     }
+    if ($src -notmatch 'int view = Rows\(\) \* RowPitch\(\) - g_gap') {
+        $fail += 'ScrollCellIntoView 的可见带高不是整行（g_ch - g_titleH 含零头，终点会落在半行上）'
+    }
     if ($src -notmatch 'if \(g_pressCell >= 0 \|\| g_pressGroup >= 0\) \{\s*\r?\n\s*OnCaptureLost\(\);') {
         $fail += '拖动中 Esc 没走取消拖动（会启动淡出、松手照样换位）'
     }

@@ -1097,7 +1097,9 @@ static BOOL ScrollCellIntoView(int vi)
     if (vi < 0 || vi >= ViewCount()) return FALSE;
     int oldT = g_scrollTo;
     int top = (vi / g_cols) * RowPitch();   // 未减滚动的行顶：这里跟的是滚动终点
-    int view = g_ch - g_titleH;
+    // 可见带高 = Rows()*RowPitch() - g_gap，不是 g_ch - g_titleH：后者含不足一行距的
+    // 零头，用它算出的终点会落在半行上（首行被切开、目标格底部被截断）
+    int view = Rows() * RowPitch() - g_gap;
     if (top < g_scrollTo) g_scrollTo = top;
     else if (top + g_cell > g_scrollTo + view) g_scrollTo = top + g_cell - view;
     ClampScroll();
