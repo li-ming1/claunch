@@ -27,6 +27,7 @@
 | 剪贴板 | `ClipItem` `ClipGet` `ClipSet` `PasteItemAt` `PasteItemNew` | 剪贴板 | copy buffer / pasteboard |
 | 命令行 | `CmdLine` `CreateRun` `CMD_MAX`（exe + 参数的唯一拼装点与容量） | 启动 / 托盘 | command string / cmdline / lpCommandLine |
 | 托盘 | `g_nid` `TrayAdd` `TrayRemove` `TrayShowMenu` `BuildTrayTip` | 托盘 | notification area / systray |
+| 回执 | `Notify` `NotifyFmt`（唯一入口，按面板可见性选通道）；原语 `FlashMsg`（标题栏）`TrayBalloon`（气球） | 绘制 / 托盘 | feedback / toast / status message |
 | 主题 | `g_theme` `ApplyTheme`；调色板 `Palette` `g_pal` `kPalKeys` `PaletteDerive` | 常量 / 资源 | skin / color scheme |
 | 相对路径 | `MakeRelative` `AbsPath`（ini 存相对、运行期拼绝对） | 相对路径 | relpath / normalize |
 | shell 虚拟项 | 回收站/此电脑：只有 PIDL，走 `CFSTR_SHELLIDLIST`（`g_cfShellIdList`） | OLE 拖放 | special folder / special item |

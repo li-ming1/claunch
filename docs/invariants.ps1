@@ -554,6 +554,29 @@ foreach ($m in [regex]::Matches($src, 'WCHAR\s+\w+\s*\[[^\]\r\n]*MAX_PATH\s*\+')
     $fail += "L$line 手算命令行容量（写 CMD_MAX：它从 Item.path/args 派生）: $($m.Value.Trim())"
 }
 
+# 25 回执通道单一来源：`FlashMsg`（标题栏闪现，绘制原语）与 `TrayBalloon`（托盘气球）
+#    只许在 `Notify` 体内被调用；面板可见性判据也只许写在那里。从前每个调用点自己决定
+#    闪在哪，于是设置页（从托盘打开时面板是隐藏的）里点自启、改外观，回执全落在看不见
+#    的标题栏上——「操作有反馈」在界面上等于没有。
+$nm = [regex]::Match($src, 'static void Notify\s*\(\s*const WCHAR \*text\s*\)\s*\{([^}]*)\}')
+if (-not $nm.Success) {
+    $fail += '回执通道 Notify(text) 不见了：面板可见/隐藏的通道判据只剩这一处'
+} else {
+    if ($nm.Groups[1].Value -notmatch 'IsWindowVisible\s*\(\s*g_hwnd\s*\)') {
+        $fail += 'Notify 里没有面板可见性判据（IsWindowVisible(g_hwnd)）：通道又回到各调用点自己记'
+    }
+    $b0 = $nm.Index; $b1 = $nm.Index + $nm.Length
+    foreach ($f in 'FlashMsg', 'TrayBalloon') {
+        foreach ($m in [regex]::Matches($src, "\b$f\s*\(")) {
+            $line = ($src.Substring(0, $m.Index) -split "`n").Count
+            $ls   = $src.LastIndexOf("`n", [Math]::Max(0, $m.Index - 1)) + 1
+            if (($src.Substring($ls, $m.Index - $ls).Trim()) -match '^static\s+void$') { continue }
+            if ($m.Index -ge $b0 -and $m.Index -lt $b1) { continue }      # Notify 体内
+            $fail += "L$line 直接调 $f（回执一律走 Notify：它按面板可见性选通道）"
+        }
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

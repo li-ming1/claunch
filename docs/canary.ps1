@@ -72,6 +72,8 @@ $canaries = @(
     @{ N = '23 窗口几何单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(RECT *r) { (void)FitRectToWorkArea(&(*r), 0, 0, 0, 0); }'; E = '用指针形参' }
     @{ N = '24 命令行容量单一来源'; M = 'replace'; F = 'claunch.c'; Find = 'WCHAR cmd[CMD_MAX];'; Rep = 'WCHAR cmd[MAX_PATH + 208];'; E = '手算命令行容量' }
     @{ N = '24a CMD_MAX 从字段派生'; M = 'replace'; F = 'claunch.c'; Find = 'ACNT(((Item *)0)->args) + 8)'; Rep = '192 + 8)'; E = '没从 Item.args 的字段声明派生' }
+    @{ N = '25 回执通道单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { FlashMsg(L"x"); }'; E = '回执一律走 Notify' }
+    @{ N = '25a 通道判据在 Notify 里'; M = 'replace'; F = 'claunch.c'; Find = 'if (IsWindowVisible(g_hwnd)) FlashMsg(text);'; Rep = 'FlashMsg(text);'; E = '没有面板可见性判据' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

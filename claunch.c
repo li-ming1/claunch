@@ -467,7 +467,7 @@ static BOOL ApplyHotkey(HWND h);                  // 注册/更换唤醒快捷�
 static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定义在托盘区）
 static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
-static void FlashMsg(const WCHAR *text);           // 底部一闪回执（UndoCmd 在它定义前用）
+static void Notify(const WCHAR *text);              // 回执唯一通道：面板可见闪标题栏/隐藏走气球（UndoCmd 在它定义前用）
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
@@ -1968,8 +1968,8 @@ static BOOL RedoPop(void) { return SnapStep(g_redo, &g_redoN, g_undo, &g_undoN);
 
 // 撤销/重做的对外唯一入口：回退一层并给一个可见回执。格子菜单 / 标题菜单 /
 // Ctrl+Z / Ctrl+Y 四处共用——回执文案与“只在真回退了才提示”的语义只在这里
-static void UndoCmd(void) { if (UndoPop()) FlashMsg(L"已撤销"); }
-static void RedoCmd(void) { if (RedoPop()) FlashMsg(L"已重做"); }
+static void UndoCmd(void) { if (UndoPop()) Notify(L"已撤销"); }
+static void RedoCmd(void) { if (RedoPop()) Notify(L"已重做"); }
 
 // ---------------------------------------------------------------- 槽位操作
 // 槽位模型：格子是固定槽位，条目住在槽位里。清空不挪其他格子；插入/删除才挪。
@@ -2060,7 +2060,7 @@ static void SweepCmd(void)
     WCHAR msg[128];
     if (removed) wfmt(msg, ACNT(msg), L"已清理 %d 个失效项（Ctrl+Z 可撤销）", before - g_nItems);
     else         wcpy(msg, ACNT(msg), L"没有可清理的失效项（U 盘/网络路径不参与）");
-    TrayBalloon(msg);
+    Notify(msg);
 }
 
 static int AddGroup(const WCHAR *name)
@@ -2785,7 +2785,7 @@ static void HotkeyRetry(void)
     g_hotOk = TRUE;
     HotkeyName(t, ACNT(t));
     wfmt(msg, ACNT(msg), L"唤醒快捷键 %s 已恢复", t);
-    TrayBalloon(msg);
+    Notify(msg);
 }
 
 // 面板唤醒的唯一收尾：隐藏就显示（cmd 决定抢不抢激活）+ 淡入 + 重启隐藏心跳。
@@ -3503,6 +3503,7 @@ static void InvalidateSidebar(void)
 }
 
 // 标题栏闪现一条消息 FLASH_MS（时间戳驱动，不占新定时器；过期重绘由 TIMER_HIDE 顺带做）
+// 绘制原语：通道选择不在这里（见 Notify），所以它只有 Notify 一个调用点。
 static void FlashMsg(const WCHAR *text)
 {
     wcpy(g_flashText, ACNT(g_flashText), text);
@@ -3511,20 +3512,29 @@ static void FlashMsg(const WCHAR *text)
     InvalidateTitle();
 }
 
-// 闪现一条格式化消息：启动结果、剪贴板反馈等“文字里带变量”的场景共用
-static void FlashFmt(const WCHAR *fmt, ...)
+// 回执的唯一通道。面板可见 → 闪标题栏（回执就落在操作处，不用抬头找）；面板隐藏 →
+// 走托盘气球。这条判据以前是每个调用点自己记的，于是设置页（从托盘打开时面板是隐藏的）
+// 里点自启、改外观、改颜色，回执全闪在看不见的标题栏上 —— 等于没有反馈。
+static void Notify(const WCHAR *text)
+{
+    if (IsWindowVisible(g_hwnd)) FlashMsg(text);
+    else TrayBalloon(text);
+}
+
+// 回执里带变量（名字/数量/阈值）时用这个：格式化后同样只走 Notify 一条路
+static void NotifyFmt(const WCHAR *fmt, ...)
 {
     WCHAR t[128];
     va_list ap;
     va_start(ap, fmt);
     wfmtv(t, ACNT(t), fmt, ap);
     va_end(ap);
-    FlashMsg(t);
+    Notify(t);
 }
 
 static void FlashLaunch(BOOL ok, const WCHAR *name)
 {
-    FlashFmt(ok ? L"已启动: %s" : L"启动失败: %s", name);
+    NotifyFmt(ok ? L"已启动: %s" : L"启动失败: %s", name);
     g_flashColor = ok ? C_ACCEL : C_BAD;   // 结果一眼可辨：成功绿 / 失败红
 }
 
@@ -4290,8 +4300,8 @@ static void HandleSettingsCommand(HWND h, int id, int code)
             g_hotMods = om; g_hotVk = ov;
             // 先撤后注之间被别人抢走的窗口极小，但真丢了得说实话：菜单还显示着原键
             g_hotOk = ApplyHotkey(g_hwnd);
-            TrayBalloon(g_hotOk ? L"该组合已被其他程序占用，已保留原快捷键"
-                                : L"原快捷键也已被其他程序占用，请重新设置");
+            Notify(g_hotOk ? L"该组合已被其他程序占用，已保留原快捷键"
+                           : L"原快捷键也已被其他程序占用，请重新设置");
         }
         break;
     }
@@ -4638,13 +4648,13 @@ static void ShowAppearanceDialog(HWND owner)
     Palette np = g_pal;                     // 先写副本：任一项非法整单拒绝
     for (int i = 0; i < iOpacity; i++) {
         if (!ParseHexColor(buf[i], (COLORREF *)((BYTE *)&np + off[i]))) {
-            FlashMsg(L"颜色格式应为 RRGGBB（6 位十六进制）");
+            Notify(L"颜色格式应为 RRGGBB（6 位十六进制）");
             return;
         }
     }
     int op = wToI(buf[iOpacity]);
     if (ClampOpacity(op) != op) {
-        FlashFmt(L"不透明度应为 %d-%d", OPACITY_MIN, OPACITY_MAX);
+        NotifyFmt(L"不透明度应为 %d-%d", OPACITY_MIN, OPACITY_MAX);
         return;
     }
 
@@ -4659,7 +4669,7 @@ static void ShowAppearanceDialog(HWND owner)
     }
     g_opacity = op;
     CommitSettings();
-    FlashMsg(L"外观已应用");
+    Notify(L"外观已应用");
 }
 
 // ---------------------------------------------------------------- 开机自启
@@ -4728,9 +4738,9 @@ static void ToggleAutostart(void)
         g_autostart = !g_autostart;
         UpdateTrayTip();      // 托盘提示里的“自启”标记跟着变
         RefreshSettings();
-        FlashFmt(L"开机自启动已%s", g_autostart ? L"开启" : L"关闭");
+        NotifyFmt(L"开机自启动已%s", g_autostart ? L"开启" : L"关闭");
     } else {
-        FlashMsg(L"自启动设置失败（注册表被占用？）");   // 失败不能一声不响
+        Notify(L"自启动设置失败（注册表被占用？）");   // 失败不能一声不响
     }
 }
 
@@ -5393,7 +5403,7 @@ static void OnCreate(HWND h)
         WCHAR t[40], msg[128];
         HotkeyName(t, ACNT(t));
         wfmt(msg, ACNT(msg), L"唤醒快捷键 %s 被其他程序占用：请从托盘菜单更换，或改用托盘/桌面双击唤醒", t);
-        TrayBalloon(msg);
+        Notify(msg);
     } else {
         g_hotOk = TRUE;
     }
@@ -5401,7 +5411,7 @@ static void OnCreate(HWND h)
         WCHAR t[40], msg[160];
         HotkeyName(t, ACNT(t));
         wfmt(msg, ACNT(msg), L"claunch 已驻留托盘：单击图标显示面板，%s 随时唤醒，双击桌面空白也可以", t);
-        TrayBalloon(msg);
+        Notify(msg);
     }
 }
 
@@ -5827,17 +5837,17 @@ static void OnKeyDown(WPARAM w)
             if (ii >= 0 && !IsBlank(ii)) {
                 ItemToClip(&g_items[ii], &ci);
                 if (ClipSet(&ci))              // 剪贴板被占用则不反馈（用户重试即可）
-                    FlashFmt(L"已复制: %s", g_items[ii].name);
+                    NotifyFmt(L"已复制: %s", g_items[ii].name);
             }
             return;
         }
-        if (!ClipGet(&ci)) { FlashMsg(L"剪贴板没有可粘贴的内容"); return; }
+        if (!ClipGet(&ci)) { Notify(L"剪贴板没有可粘贴的内容"); return; }
         int ii = ItemAtView(g_hoverCell);
         // 悬停在最后一个条目之后的空格：补齐到该格再粘贴（拖放走 EnsureSlot，同款）
         if (ii < 0 && g_hoverCell >= 0) { EnsureSlot(g_hoverCell); ii = ItemAtView(g_hoverCell); }
         if (ii >= 0) PasteItemAt(ii, &ci);
         else PasteItemNew(&ci);
-        FlashFmt(L"已粘贴: %s", ci.name);
+        NotifyFmt(L"已粘贴: %s", ci.name);
         return;
     }
     if ((w == 'Z' || w == 'Y') && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
@@ -5859,7 +5869,7 @@ static void OnKeyDown(WPARAM w)
         int ii = ItemAtView(g_hoverCell);
         if (ii >= 0 && !IsBlank(ii)) {
             ClearSlotAt(g_hoverCell);
-            FlashMsg(L"已清空（Ctrl+Z 撤销）");
+            Notify(L"已清空（Ctrl+Z 撤销）");
         }
         return;
     }
@@ -6017,7 +6027,7 @@ static int HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
         if (DropApply(&c, (int)k, path, NULL)) applied++;   // 只数真落位的：报多了源端会删文件
     }
     DropFinish(h, &c);
-    if (over) FlashFmt(L"一次最多收 %d 个，其余未收", MAX_ITEMS);
+    if (over) NotifyFmt(L"一次最多收 %d 个，其余未收", MAX_ITEMS);
     return applied;
 }
 
@@ -6495,8 +6505,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
                                else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) TrayShowMenu();
                                                                         return 0; }
     case WM_APP_WAKE:          ShowLauncher();                           return 0;
-    case WM_APP_HOOKFAIL:      TrayBalloon(L"全局鼠标钩子安装失败：桌面双击/拖放唤醒不可用"
-                                          L"（托盘与热键不受影响）");                       return 0;
+    case WM_APP_HOOKFAIL:      Notify(L"全局鼠标钩子安装失败：桌面双击/拖放唤醒不可用"
+                                     L"（托盘与热键不受影响）");                     return 0;
     // 桌面双击唤醒候选：钩子只报时序，这里在 UI 线程确认落点确实是桌面再唤醒
     case WM_APP_WAKE_CAND:   { POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
                                if (!IsWindowVisible(h) && IsDesktopPoint(p)) ShowLauncher();

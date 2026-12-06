@@ -73,7 +73,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyDwmTheme MixColor` |
 | 22 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 23 | 悬停小卡片 | L4 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard` |
-| 24 | 绘制 | L4 | 整窗绘制与失效 | `DrawText1 PaintWindow InvalidateCell SetDropCell SetDropGroup InvalidateSidebar FlashMsg LaunchView TogglePin` |
+| 24 | 绘制 | L4 | 整窗绘制与失效 | `DrawText1 PaintWindow InvalidateCell SetDropCell SetDropGroup InvalidateSidebar FlashMsg Notify NotifyFmt LaunchView TogglePin` |
 | 25 | 标题栏按钮图形 | L4 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
 | 26 | 对话框 | L5 | 通用模态小窗的基础设施（字段描述、自绘、子类化） | `DlgField RunDialog` |
 | 27 | 设置页 | L5 | 非模态设置页：创建、自绘、命令分派 | `CreateSettingsPage HandleSettingsCommand DrawSettingsItem` |
@@ -220,6 +220,11 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     （`MAX_PATH + 208` / `+16` / `+4` / `+8`），每个都是「`args` 宽 192」这条知识的副本：
     字段一改宽，命令行就在别处静默截断——而 `wfmt` 写满即停、不报错，截断后的命令行
     会去启动另一个程序（比启动失败危险得多）。拼装点也只剩 `CmdLine()` 一个。
+25. 回执通道单一来源：`FlashMsg`（标题栏闪现，纯绘制原语）与 `TrayBalloon`（托盘气球）
+    只许在 `Notify(text)` 体内被调用，面板可见性判据（`IsWindowVisible(g_hwnd)`）也只许
+    写在那里。此前每个调用点自己决定闪在哪，于是设置页（从托盘菜单打开时面板是隐藏的）
+    里点开机自启、改外观颜色、调不透明度，回执全落在看不见的标题栏上——「操作有反馈」
+    在界面上等于没有。同页的热键冲突提示却走气球，同一屏两种通道。
 
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、
