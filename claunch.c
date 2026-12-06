@@ -1881,11 +1881,20 @@ static void MoveGroup(int from, int to)
 {
     if (from < 0 || to < 0 || from >= g_nGroups || to >= g_nGroups || from == to) return;
     Group tmp = g_groups[from];
-    if (from < to)
+    // 滚位备忘录跟着分组走，不跟着行号走。删组那条路已经搬了 memo，这里是同一个
+    // 坑的另一半：漏了它，拖动排序后两组就互换了“上次看到哪”，切组时跳到别人的位置
+    int memo = g_scrollMemo[from];
+    if (from < to) {
         memmove(&g_groups[from], &g_groups[from + 1], (size_t)(to - from) * sizeof(Group));
-    else
+        memmove(&g_scrollMemo[from], &g_scrollMemo[from + 1],
+                (size_t)(to - from) * sizeof g_scrollMemo[0]);
+    } else {
         memmove(&g_groups[to + 1], &g_groups[to], (size_t)(from - to) * sizeof(Group));
+        memmove(&g_scrollMemo[to + 1], &g_scrollMemo[to],
+                (size_t)(from - to) * sizeof g_scrollMemo[0]);
+    }
     g_groups[to] = tmp;
+    g_scrollMemo[to] = memo;
     for (int i = 0; i < g_nItems; i++) {
         int g = g_items[i].group;
         if (g == from) g_items[i].group = to;

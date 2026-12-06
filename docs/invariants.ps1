@@ -872,6 +872,13 @@ $agBody = [regex]::Match($src, '(?s)static int AddGroup\(const WCHAR \*name\)\s*
 if ($agBody -notmatch 'L"未命名"') {
     $fail += 'AddGroup 允许空分组名（G0= 留空就是一个看不见的页签）'
 }
+# 44 滚位备忘录 g_scrollMemo 按分组号存“这一组上次看到哪”。删组那条路已经搬了
+#    memo（R？的注释写着“否则剩下的组全继承邻组的滚动位置”），拖动排序却只搬
+#    g_groups——同一个坑的另一半：排完序两组就互换了滚动位置，切组时跳到别人的位置
+$mgBody = [regex]::Match($src, '(?s)static void MoveGroup\(int from, int to\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($mgBody -notmatch 'g_scrollMemo\[from\]' -or $mgBody -notmatch 'g_scrollMemo\[to\] = memo') {
+    $fail += 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo（拖动排序后两组互换滚动位置）'
+}
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
