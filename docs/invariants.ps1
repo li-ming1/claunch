@@ -893,12 +893,24 @@ $viewSites = @{
     'DeleteGroup'   = '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}'
     'TIMER_SCROLL'  = '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if'
     '回顶'           = '(?s)if \(g_scroll \|\| g_scrollTo\) \{(.*?)\r?\n            \}'
+    'OnLButtonUp'   = '(?s)static BOOL OnLButtonUp\(void\)\s*\{(.*?)\r?\n\}'
 }
 foreach ($k in $viewSites.Keys) {
     $body = [regex]::Match($src, $viewSites[$k]).Groups[1].Value
     if ($body -notmatch 'RefreshHoverView\(\)') {
         $fail += "$k 视图变了却没走 RefreshHoverView（悬停文字停在旧条目名上）"
     }
+}
+# 45 的另一半：数据变更（增/删/换/互换）走 SyncAndSave——它体内就是这两样加落盘。
+# 只 SaveConfig 就等于只存盘不收尾：删掉的可能正是悬停格，屏幕上还画着死条目、
+# 标题写着它的名字，而回车启动的是顺移上来的下一个
+$ssBody = [regex]::Match($src, '(?s)static void SyncAndSave\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($ssBody -notmatch 'UpdateHoverText\(\)' -or $ssBody -notmatch 'RefreshCard\(\)') {
+    $fail += 'SyncAndSave 没有同时重算悬停文字与卡片（数据变更的统一收尾缺一半）'
+}
+$sweepBody = [regex]::Match($src, '(?s)static void SweepCmd\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAndSave\(\)') {
+    $fail += 'SweepCmd 清了失效项却不收尾（屏幕留着死条目、悬停文字写着它）'
 }
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

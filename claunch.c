@@ -2181,7 +2181,9 @@ static void SweepCmd(void)
 {
     int before = g_nItems;
     BOOL removed = PruneInvalidItems();
-    if (removed) SaveConfig();
+    // 数据变更走统一收尾：删掉的可能正是悬停格——不重算就留着死条目的名字，
+    // 而回车启动的是顺移上来的下一个（纯 SaveConfig 只落盘、不收尾）
+    if (removed) SyncAndSave();
     WCHAR msg[128];
     if (removed) wfmt(msg, ACNT(msg), L"已清理 %d 个失效项（Ctrl+Z 可撤销）", before - g_nItems);
     else         wcpy(msg, ACNT(msg), L"没有可清理的失效项（U 盘/网络路径不参与）");
@@ -6036,7 +6038,9 @@ static BOOL OnLButtonUp(void)
             SelectGroup(toGrp);            // 视图跟过去：拖到哪组看哪组（内部含全套收尾）
             for (int v = 0; v < ViewCount(); v++)   // 条目新位置滚进可视区，落在哪看得见
                 if (ItemAtView(v) == fi) { ScrollCellIntoView(v); break; }
-            SaveConfig();
+            // SelectGroup 在「拖进的正是当前组」时早退（不换组就不收尾），
+            // 而这一拖恰是内容换了：统一收尾靠它兜住
+            SyncAndSave();
         } else {
             InvalidateCell(from);          // 原组落回：只擦源格与目标行高亮
             InvalidateGroup(toGrp);
@@ -6063,7 +6067,7 @@ static BOOL OnLButtonUp(void)
         }
         InvalidateCell(from);
         InvalidateCell(to);
-        RefreshCard();       // 互换后同一悬停格对应的条目变了
+        RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）
     } else {
         InvalidateCell(from);            // 拖出格子区：取消，抹掉源/落点高亮
         if (to >= 0 && to != from) InvalidateCell(to);

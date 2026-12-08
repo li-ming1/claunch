@@ -917,3 +917,20 @@
 - 后果：`ItemSetText` 从此保证"名字为空 ⇒ 路径也为空"，`NameFromPath` 自己的兜底保留
   （它是"从路径取名"那一层的独立契约）。门禁：不变量 43 + 两颗 canary 雷 + e2e 场景 2d
   （反向验证：拆掉兜底重编，2d 两条断言都红）。
+
+## ADR-051 · 收尾有两条臂：换内容走 SyncAndSave，换视图走 RefreshHoverView
+
+- 背景：R64 追"文字与目标不一致"同一类缺陷时，发现两条路径**只存盘不收尾**：
+  `SweepCmd`（手动清理失效项，claunch.c:2179 附近）在 `PruneInvalidItems` 之后只调了
+  `SaveConfig()`；拖拽互换格子（`OnLButtonUp`，claunch.c:6066 附近）只调了 `RefreshCard()`。
+  前者删掉的可能正是悬停格——屏幕继续画着死条目、标题写着它的名字，回车启动的是顺移上来
+  的下一个；后者互换后同一格换了程序，卡片换了、标题没换。
+- 决定：把"收尾"显式分成两条臂，一句话记住走哪条：
+  - **换内容**（增/删/改/换组/互换/清理）→ `SyncAndSave()`。它体内固定五件：
+    `UpdateHoverText` + `RefreshCard` + `UpdateTrayTip` + 整窗重绘 + `SaveConfig`。
+  - **换视图**（滚动/缩放/布局，内容来源不变）→ `RefreshHoverView()`（只有文字 + 卡片，
+    只在文字真变了时擦标题栏）。视图路径不能走 `SyncAndSave`——滚动每一帧都落盘。
+- 为什么不用一个函数打天下：滚动/缩放的触发频率是"每帧"，落盘和 TrayTip 重算是"每次数据
+  变更"，混在一起就得靠调用方记得别调用错的那一半——而这正是 R62/R63/R64 三次缺陷的来源。
+- 后果：写着"只 `SaveConfig()`"的路径是**漏收尾的信号**，不是优化。门禁：不变量 45 的两半
+  （`$viewSites` 表 + `SyncAndSave` 体内两样都在 + `SweepCmd` 必须调它），三颗 canary 雷。

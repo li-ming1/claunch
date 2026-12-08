@@ -107,6 +107,8 @@ $canaries = @(
 @{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'AddGroup 允许空分组名' }
 @{ N = '44 拖动排序搬滚位备忘录'; M = 'replace'; F = 'claunch.c'; Find = '    g_scrollMemo[to] = memo;'; Rep = ''; E = 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo' }
 @{ N = '45 缩放后刷新悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();       // 布局变了'; Rep = '    RefreshCard();       // 布局变了'; E = 'ApplyCellBase 视图变了却没走 RefreshHoverView' }
+@{ N = '45 拖拽互换后刷悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）'; Rep = '        RefreshCard();'; E = 'OnLButtonUp 视图变了却没走 RefreshHoverView' }
+@{ N = '45 清理失效项走统一收尾'; M = 'replace'; F = 'claunch.c'; Find = '    if (removed) SyncAndSave();'; Rep = '    if (removed) SaveConfig();'; E = 'SweepCmd 清了失效项却不收尾' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 )
 
