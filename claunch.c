@@ -458,6 +458,7 @@ typedef struct {
 // 前向声明：只保留使用点早于定义的函数。这是单编译单元里唯一允许的「反向依赖」
 // 形状，所以全部集中在这一个段——想知道某个后面的段被谁提前使上，只读这里
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetText 在定义之前用（有空路径就取名的兜底）
+static void UndoPush(void);   // MoveGroup 在定义之前用（分组重排也要能 Ctrl+Z）
 static void ClampToWorkArea(void);
 static void MoveToPoint(POINT pt);
 static void BeginHide(BOOL force);
@@ -1881,6 +1882,7 @@ static void RemoveItemAt(int k)
 static void MoveGroup(int from, int to)
 {
     if (from < 0 || to < 0 || from >= g_nGroups || to >= g_nGroups || from == to) return;
+    UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次
     Group tmp = g_groups[from];
     // 滚位备忘录跟着分组走，不跟着行号走。删组那条路已经搬了 memo，这里是同一个
     // 坑的另一半：漏了它，拖动排序后两组就互换了“上次看到哪”，切组时跳到别人的位置
@@ -2190,11 +2192,17 @@ static void SweepCmd(void)
     Notify(msg);
 }
 
+// 分组名的唯一写入口：新建 / 重命名两处共用（空名落成「未命名」只此一处）
+static void GroupSetName(int gi, const WCHAR *name)
+{
+    wcpy(g_groups[gi].name, ACNT(g_groups[gi].name),
+         (name && name[0]) ? name : L"未命名");   // 空名字＝看不见的分组页签
+}
+
 static int AddGroup(const WCHAR *name)
 {
     if (g_nGroups >= MAX_GROUPS) return -1;
-    wcpy(g_groups[g_nGroups].name, ACNT(g_groups[g_nGroups].name),
-         (name && name[0]) ? name : L"未命名");   // 空名字＝看不见的分组页签
+    GroupSetName(g_nGroups, name);
     g_scrollMemo[g_nGroups] = 0;   // 新组从顶上开：不清就继承删组顺移留下的尾巴
     return g_nGroups++;
 }
@@ -2248,6 +2256,7 @@ static void NewGroup(void)
     DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
     if (!RunDialog(g_hwnd, L"新建分组", f, 1)) return;
     if (!name[0]) wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
+    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次
     int ni = AddGroup(name);
     if (ni < 0) return;
     SelectGroup(ni);      // 切过去：滚动位/侧栏可见性/悬停/卡片全套收尾
@@ -5273,16 +5282,18 @@ static void ShowCellMenu(int vi)
     case IDM_PROPS: if (it) {
         WCHAR oldPath[MAX_PATH];
         wcpy(oldPath, ACNT(oldPath), it->path);
+        // 改副本、确认才落地（同分组重命名）：模态框直接写条目字段，取消就白压一层栈，
+        // 压栈又赶在改动之前。落地走 ItemSetText——相对路径收敛与空名兜底只在它那里
+        Item tmp = *it;
         DlgField f[4] = {
-            { L"名称(N):",     it->name, ACNT(it->name),    0 },
-            { L"文件名(F):",   it->path, ACNT(it->path), 1 },
-            { L"参数(P):",     it->args, ACNT(it->args),    0 },
-            { L"工具提示(T):", it->tip,  ACNT(it->tip),  0 },
+            { L"名称(N):",     tmp.name, ACNT(tmp.name), 0 },
+            { L"文件名(F):",   tmp.path, ACNT(tmp.path), 1 },
+            { L"参数(P):",     tmp.args, ACNT(tmp.args), 0 },
+            { L"工具提示(T):", tmp.tip,  ACNT(tmp.tip),  0 },
         };
         if (RunDialog(g_hwnd, L"格子属性", f, 4)) {
-            MakeRelative(it->path);         // 同目录目标收敛成相对存储（与 ItemSetText 同一规则）
-            if (!it->name[0])               // 名字被清空：回落按路径取名
-                NameFromPath(it->path, it->name, ACNT(it->name));
+            UndoPush();
+            ItemSetText(it, tmp.name, tmp.path, tmp.args, tmp.tip);
             if (wcmp_(oldPath, it->path))   // 目标变了：丢掉旧图标，绘制时按新目标重载
                 DropIcon(ii);
             ViewDirty();                    // 名字/提示/路径都可能改了：过滤视图必须重建（与粘贴路径同一协议）
@@ -5305,9 +5316,14 @@ static void ShowGroupMenu(int gi)
     AppendMenuW(m, MF_STRING, IDM_GRP_NEW, L"新建分组");
     int cmd = PopupAt(m);
     if (cmd == IDM_GRP_RENAME && gi >= 0 && gi < g_nGroups) {
-        DlgField f[1] = { { L"名称(N):", g_groups[gi].name, ACNT(g_groups[gi].name), 0 } };
+        // 改副本、确认才落地：模态框直接写分组名字的话，「先压栈」就压在了改动之前，
+        // 不压栈则重命名永远不可撤销（Ctrl+Z 会越过它去撤上一次）
+        WCHAR nm[SZ_GROUP_NAME];
+        wcpy(nm, ACNT(nm), g_groups[gi].name);
+        DlgField f[1] = { { L"名称(N):", nm, ACNT(nm), 0 } };
         if (RunDialog(g_hwnd, L"重命名分组", f, 1)) {
-            if (!g_groups[gi].name[0]) wcpy(g_groups[gi].name, ACNT(g_groups[gi].name), L"未命名");
+            UndoPush();
+            GroupSetName(gi, nm);
             SyncAndSave();
         }
     } else if (cmd == IDM_GRP_DEL) {
@@ -6056,6 +6072,7 @@ static BOOL OnLButtonUp(void)
         if (to != from && to >= 0) {
             int fi = ItemAtView(from), ti = ItemAtView(to);
             if (fi >= 0 && ti >= 0) {
+                UndoPush();    // 互换是整格覆盖写：不压栈，Ctrl+Z 就越过这次排布去撤上一次
                 // 槽位模型：落点（空格或程序）与源互换——拖谁跟谁换，其余格子原位不动
                 Item tmp = g_items[fi];
                 g_items[fi] = g_items[ti];
@@ -6329,7 +6346,7 @@ static void DropFinish(HWND h, const DropCtx *c)
     if (c->g >= 0 && c->g != g_curGroup) SelectGroup(c->g);
     SaveConfig();
     ClampScroll();
-    RefreshCard();                         // 视图/名称可能变了，卡片同步
+    RefreshHoverView();                    // 落点那格可能换了目标：文字与卡片一起刷（只刷卡片会把标题停在旧条目名上）
     if (c->lo < 0) {
         InvalidateRect(h, NULL, FALSE);    // 拖到网格外：追加到末尾，整窗重绘
     } else {

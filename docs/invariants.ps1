@@ -868,9 +868,9 @@ $istBody = [regex]::Match($src, '(?s)static void ItemSetText\(Item \*it.*?\r?\n\
 if ($istBody -notmatch 'if \(!it->name\[0\] && it->path\[0\]\) NameFromPath') {
     $fail += 'ItemSetText 没有“有路径却没名字就取路径名”的兜底（手改配置 N= 留空会成无名格子）'
 }
-$agBody = [regex]::Match($src, '(?s)static int AddGroup\(const WCHAR \*name\)\s*(.*?)\r?\n\}').Groups[1].Value
-if ($agBody -notmatch 'L"未命名"') {
-    $fail += 'AddGroup 允许空分组名（G0= 留空就是一个看不见的页签）'
+$gsnBody = [regex]::Match($src, '(?s)static void GroupSetName\(int gi, const WCHAR \*name\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($gsnBody -notmatch 'L"未命名"') {
+    $fail += 'GroupSetName 允许空分组名（G0= 留空就是一个看不见的页签）'
 }
 # 44 滚位备忘录 g_scrollMemo 按分组号存“这一组上次看到哪”。删组那条路已经搬了
 #    memo（R？的注释写着“否则剩下的组全继承邻组的滚动位置”），拖动排序却只搬
@@ -894,6 +894,7 @@ $viewSites = @{
     'TIMER_SCROLL'  = '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if'
     '回顶'           = '(?s)if \(g_scroll \|\| g_scrollTo\) \{(.*?)\r?\n            \}'
     'OnLButtonUp'   = '(?s)static BOOL OnLButtonUp\(void\)\s*\{(.*?)\r?\n\}'
+    'DropFinish'    = '(?s)static void DropFinish\(HWND h, const DropCtx \*c\)\s*\{(.*?)\r?\n\}'
 }
 foreach ($k in $viewSites.Keys) {
     $body = [regex]::Match($src, $viewSites[$k]).Groups[1].Value
@@ -911,6 +912,38 @@ if ($ssBody -notmatch 'UpdateHoverText\(\)' -or $ssBody -notmatch 'RefreshCard\(
 $sweepBody = [regex]::Match($src, '(?s)static void SweepCmd\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
 if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAndSave\(\)') {
     $fail += 'SweepCmd 清了失效项却不收尾（屏幕留着死条目、悬停文字写着它）'
+}
+# 46 撤销栈是整份状态的快照，不是操作日志：某个入口改了状态却没压栈，Ctrl+Z 并不会
+#    “跳过”它——弹出来的快照来自更早的一次操作，于是一次撤销回到两件事之前（用户看到
+#    的是“撤销把上一个也撤了”），Ctrl+Y 同理。条目/分组的入口逐个点名：漏压栈 = 一次
+#    数据改动没有退路，不是少个便利功能。视图变更（滚动/缩放/主题/贴边）不在此表：
+#    它们不在快照里，压了反而多出一层空撤销
+$undoSites = @{
+    'InsertSlotAt'       = '(?s)static void InsertSlotAt\(int vi\)\s*\{(.*?)\r?\n\}'
+    'ClearSlotAt'        = '(?s)static void ClearSlotAt\(int vi\)\s*\{(.*?)\r?\n\}'
+    'DeleteSlotAt'       = '(?s)static void DeleteSlotAt\(int vi\)\s*\{(.*?)\r?\n\}'
+    'PruneInvalidItems'  = '(?s)static BOOL PruneInvalidItems\(void\)\s*\{(.*?)\r?\n\}'
+    'PasteItemAt'        = '(?s)static void PasteItemAt\(int ii, const ClipItem \*ci\)\s*\{(.*?)\r?\n\}'
+    'MoveGroup'          = '(?s)static void MoveGroup\(int from, int to\)\s*\{(.*?)\r?\n\}'
+    'NewGroup'           = '(?s)static void NewGroup\(void\)\s*\{(.*?)\r?\n\}'
+    'DeleteGroup'        = '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}'
+    'HandleDroppedFiles' = '(?s)static int HandleDroppedFiles\(HWND h, HDROP hd, POINT p, UINT nf\)\s*\{(.*?)\r?\n\}'
+    'ShowCellMenu'       = '(?s)static void ShowCellMenu\(int vi\)\s*\{(.*?)\r?\n\}'
+    'ShowGroupMenu'      = '(?s)static void ShowGroupMenu\(int gi\)\s*\{(.*?)\r?\n\}'
+    'OnLButtonUp'        = '(?s)static BOOL OnLButtonUp\(void\)\s*\{(.*?)\r?\n\}'
+}
+foreach ($k in $undoSites.Keys) {
+    $body = [regex]::Match($src, $undoSites[$k]).Groups[1].Value
+    if ($body -notmatch 'UndoPush\(\)') {
+        $fail += "$k 改了快照里的状态却没压撤销栈（Ctrl+Z 会越过它去撤上一次）"
+    }
+}
+# 46 的另一半：分组名只有一个写入口（GroupSetName），空名晃成「未命名」就在那一道。
+#    写两处就等着两边各滞一套兜底（重命名把页签清空过一次）；快照恢复的 memcpy
+#    是唯一例外：它恢复的是曾经合法的名字，不该再被“修正”
+$gnWrites = [regex]::Matches($src, 'wcpy\(g_groups\[[^\]]*\]\.name')
+if ($gnWrites.Count -ne 1 -or $gsnBody -notmatch 'wcpy\(g_groups\[gi\]\.name') {
+    $fail += "分组名有 $($gnWrites.Count) 处手写(wcpy g_groups[].name)，应只走 GroupSetName"
 }
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'

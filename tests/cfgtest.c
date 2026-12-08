@@ -281,6 +281,29 @@ int main(void)
         g_scrollMemo[3] = 0;
     }
 
+    // 第 11 组：分组重排走真入口必须能撤。MoveGroup 只改 g_groups/g_scrollMemo/组号，
+    // 不压栈的话 Ctrl+Z 弹回来的是更早一次操作的状态——用户看到的是“撤销把上一个也撤了”。
+    // 组名跟着顺序走，所以用名字断言（组号确实平移，但名字是用户看得见的东西）
+    {
+        SnapDropAll(g_undo, &g_undoN);   // 清场：前面几组可能压过栈
+        SnapDropAll(g_redo, &g_redoN);
+        g_nGroups = 3;
+        g_nItems = 0;
+        g_curGroup = 0;
+        GroupSetName(0, L"a");
+        GroupSetName(1, L"b");
+        GroupSetName(2, L"c");
+        MoveGroup(0, 2);                  // a 挪到最后 → b,c,a
+        Chk(wcmp_(g_groups[0].name, L"b") == 0 && wcmp_(g_groups[2].name, L"a") == 0,
+            "MoveGroup 没把分组挪到位");
+        UndoCmd();                        // 走真入口：顺序应回到 a,b,c
+        Chk(wcmp_(g_groups[0].name, L"a") == 0 && wcmp_(g_groups[2].name, L"c") == 0,
+            "分组重排撤销不回来（MoveGroup 没压撤销栈）");
+        RedoCmd();
+        Chk(wcmp_(g_groups[0].name, L"b") == 0 && wcmp_(g_groups[2].name, L"a") == 0,
+            "分组重排重做不回来");
+    }
+
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
     DestroyWindow(w);

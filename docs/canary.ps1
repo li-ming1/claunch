@@ -104,11 +104,17 @@ $canaries = @(
 @{ N = '41 同格启动去抖'; M = 'replace'; F = 'claunch.c'; Find = '    if (vi == lastVi && now - lastAt < 600) return;'; Rep = ''; E = 'LaunchView 没有同一格的启动去抖' }
 @{ N = '42 空名字退路径'; M = 'replace'; F = 'claunch.c'; Find = '    if (!out[0]) {'; Rep = '    if (0) {'; E = 'NameFromPath 缺“空名字退回路径”的兜底' }
 @{ N = '43 条目文字入口兜底名'; M = 'replace'; F = 'claunch.c'; Find = '    if (!it->name[0] && it->path[0]) NameFromPath'; Rep = '    if (0) NameFromPath'; E = 'ItemSetText 没有“有路径却没名字就取路径名”的兜底' }
-@{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'AddGroup 允许空分组名' }
+@{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'GroupSetName 允许空分组名' }
 @{ N = '44 拖动排序搬滚位备忘录'; M = 'replace'; F = 'claunch.c'; Find = '    g_scrollMemo[to] = memo;'; Rep = ''; E = 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo' }
 @{ N = '45 缩放后刷新悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();       // 布局变了'; Rep = '    RefreshCard();       // 布局变了'; E = 'ApplyCellBase 视图变了却没走 RefreshHoverView' }
 @{ N = '45 拖拽互换后刷悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）'; Rep = '        RefreshCard();'; E = 'OnLButtonUp 视图变了却没走 RefreshHoverView' }
 @{ N = '45 清理失效项走统一收尾'; M = 'replace'; F = 'claunch.c'; Find = '    if (removed) SyncAndSave();'; Rep = '    if (removed) SaveConfig();'; E = 'SweepCmd 清了失效项却不收尾' }
+@{ N = '45 拖入文件落到当前组'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();                    // 落点那格可能换了目标：文字与卡片一起刷（只刷卡片会把标题停在旧条目名上）'; Rep = ''; E = 'DropFinish 视图变了却没走 RefreshHoverView' }
+@{ N = '46 分组重排压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次'; Rep = ''; E = 'MoveGroup 改了快照里的状态却没压撤销栈' }
+@{ N = '46 新建组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次'; Rep = ''; E = 'NewGroup 改了快照里的状态却没压撤销栈' }
+@{ N = '46 删组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = ('    if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）' + "`r`n" + '    UndoPush();'); Rep = '    if (i < 0 || i >= g_nGroups) return;'; E = 'DeleteGroup 改了快照里的状态却没压撤销栈' }
+
+@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈'; Rep = ''; E = 'HandleDroppedFiles 改了快照里的状态却没压撤销栈' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 )
 
