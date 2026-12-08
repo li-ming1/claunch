@@ -116,6 +116,9 @@ $canaries = @(
 
 @{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈'; Rep = ''; E = 'HandleDroppedFiles 改了快照里的状态却没压撤销栈' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
+@{ N = '47 删组钳侧栏'; M = 'replace'; F = 'claunch.c'; Find = '    ClampGrpScroll();    // 分组少了：侧栏滚动位也要收（不收就停在越界位，列表整排画到窗上方＝看着像分组全没了）'; Rep = ''; E = 'DeleteGroup 没钳侧栏滚动' }
+@{ N = '47 侧栏写入点白名单'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { g_grpScroll = 0; }'; E = 'g_grpScroll 出现新的写入点' }
+@{ N = '47 OnSize 成对钳制'; M = 'replace'; F = 'claunch.c'; Find = ('    ClampScroll();' + "`r`n" + '    ClampGrpScroll();' + "`r`n" + '    RefreshHoverView();  // 尺寸变了'); Rep = ('    ClampScroll();' + "`r`n" + '    RefreshHoverView();  // 尺寸变了'); E = 'OnSize 不再同时钳两个滚动区' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

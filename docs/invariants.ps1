@@ -945,6 +945,37 @@ $gnWrites = [regex]::Matches($src, 'wcpy\(g_groups\[[^\]]*\]\.name')
 if ($gnWrites.Count -ne 1 -or $gsnBody -notmatch 'wcpy\(g_groups\[gi\]\.name') {
     $fail += "分组名有 $($gnWrites.Count) 处手写(wcpy g_groups[].name)，应只走 GroupSetName"
 }
+# 47 两个滚动区（格子区 g_scroll/g_scrollTo、侧栏 g_grpScroll）是同一条规则：内容或
+#    可视高变了，偏移就得钳回范围。OnSize 两个都钳，删组却只钳了格子区——16 个分组
+#    滚到底、删到只剩两组，侧栏每行都画在窗口上方（看着像分组全没了），点空白还会命中
+#    原先看不见的那一行。写 g_grpScroll 的地方逐个点名：白名单外的写入点直接报出来，
+#    新路径得自己记得钳
+$dgBody = [regex]::Match($src, '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($dgBody -notmatch 'ClampGrpScroll\(\)') {
+    $fail += 'DeleteGroup 没钳侧栏滚动（删组后侧栏停在越界位：列表画到窗上方、点空白命中隐藏组）'
+}
+if ($src -notmatch '(?s)static void OnSize\(HWND h, LPARAM l\).*?ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
+    $fail += 'OnSize 不再同时钳两个滚动区（窗口一变高，侧栏就停在越界位）'
+}
+$grpScrOk = @(
+    'if (g_grpScroll > maxS) g_grpScroll = maxS;',
+    'if (g_grpScroll < 0) g_grpScroll = 0;',
+    'if (top - g_grpScroll < 0) g_grpScroll = top;',
+    'else if (bottom - g_grpScroll > view) g_grpScroll = bottom - view;',
+    'if (g_dragAutoSide) { g_grpScroll += g_dragAutoDir * g_grpH; ClampGrpScroll(); }',
+    'g_grpScroll += d > 0 ? -g_grpH : g_grpH;'
+)
+$grpScrWrites = [regex]::Matches($src, '(?m)^.*g_grpScroll\s*(?:\+=|-=|(?<![=!<>])=(?!=)).*$') |
+                 ForEach-Object { $_.Value.Trim() } |
+                 Where-Object { $_ -notmatch '^static\b' }    # 声明行不是写入点
+$unkGrp = @($grpScrWrites | Where-Object { $grpScrOk -notcontains $_ })
+if ($unkGrp.Count) {
+    $fail += ('g_grpScroll 出现新的写入点（自己钳了吗？）：' + ($unkGrp -join ' | '))
+}
+if ($grpScrWrites.Count -lt 6) {
+    $fail += "g_grpScroll 写入点只剩 $($grpScrWrites.Count) 处（钳制 4 行 + 滚轮 + 自动滚）——有路径被删了"
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

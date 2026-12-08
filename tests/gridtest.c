@@ -158,6 +158,22 @@ int main(void)
         g_checked += 6;
     }
 
+    // ⑧ 两个滚动区一套钳制：内容或可视高变了，偏移就得收回范围。R68 的缺陷是删组
+    //    只钳了格子区——20 个分组滚到底、删到只剩两组，侧栏每一行都画在窗口上方
+    //    （看着像分组全没了），点空白还会命中原先看不见的那一行。
+    {
+        g_ch = 300; g_titleH = 30; g_grpPadY = 0; g_grpH = 34; g_grpPadTop = 0;
+        g_nGroups = MAX_GROUPS;
+        int view = g_ch - g_titleH;
+        int maxS = SidebarContentH() - view;
+        Chk(maxS > 0, "前提：满员分组应超出可视高（否则本段没测到越界）", maxS, 0, 0);
+        g_grpScroll = maxS;                                    // 滚到最底
+        while (g_nGroups > 2) DeleteGroup(g_nGroups - 1);       // 删到只剩两组
+        Chk(g_grpScroll == 0, "删组后侧栏仍停在越界位（列表画到窗上方、点空白命中隐藏组）",
+            g_grpScroll, SidebarContentH() - view, 0);
+        g_checked++;
+    }
+
     printf("往返比对 %d 次\n", g_checked);
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);

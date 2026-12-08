@@ -2234,6 +2234,7 @@ static void DeleteGroup(int i)
     g_curGroup = ClampGroup(g_curGroup);
     ViewDirty();
     ClampScroll();
+    ClampGrpScroll();    // 分组少了：侧栏滚动位也要收（不收就停在越界位，列表整排画到窗上方＝看着像分组全没了）
     RefreshHoverView();  // 视图/分组列表变了：悬停文字与卡片都要重算
 }
 
