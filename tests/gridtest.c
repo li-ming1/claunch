@@ -174,6 +174,27 @@ int main(void)
         g_checked++;
     }
 
+    // ⑨ 条目换组 = 视图缓存作废。视图是按组过滤出来的表，归属变了而表没重建，读
+    //    `ViewCount`/`ItemAtView` 就拿到旧成员表（屏幕与数据不一致）。过滤视图下把
+    //    别组条目拖到当前组行正好走这条路：`SelectGroup` 在「拖进的正是当前组」时
+    //    早退，没人重建。这里直接对写入口断言，不必真拖。
+    {
+        g_nItems = 0; g_nGroups = 2; g_curGroup = 0;
+        int a = AddItemRaw(L"a", L"a.exe", 0, NULL, NULL);
+        int b = AddItemRaw(L"b", L"b.exe", 1, NULL, NULL);
+        Chk(a == 0 && b == 1, "前提：两条子应落入两个组", a, b, 0);
+        ViewRebuild();
+        Chk(ViewCount() == 1, "前提：当前组视图只该有一条（否则本段没测到换组）",
+            ViewCount(), 0, 0);
+        ItemSetGroup(b, 0);                      // 换成当前组：缓存必须作废
+        Chk(!g_viewValid, "ItemSetGroup 没作废视图缓存（视图停在旧成员表上）",
+            g_viewValid, 0, 0);
+        ViewRebuild();
+        Chk(ViewCount() == 2, "换组后视图没跟着长（条目归属变了、屏幕还是旧排布）",
+            ViewCount(), 0, 0);
+        g_checked += 3;
+    }
+
     printf("往返比对 %d 次\n", g_checked);
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);

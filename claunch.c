@@ -1859,6 +1859,17 @@ static int AddNamedItem(const WCHAR *path, const WCHAR *name, int group)
     return AddItemByPath(path, group);
 }
 
+// 条目换组的唯一写入口：归属变了，视图缓存就得作废。视图是按组过滤出来的表，
+// 先改 group 再读 ViewCount/ItemAtView 会拿到旧成员表；而 SelectGroup 在
+// 「拖进的正是当前组」时早退（不换组就不收尾），兜不住这一手——过滤视图下把
+// 别组的条目拖到当前组行上正好走这条路（拖完屏幕上还是旧排布）
+static void ItemSetGroup(int ii, int group)
+{
+    if (ii < 0 || ii >= g_nItems) return;
+    g_items[ii].group = group;
+    ViewDirty();
+}
+
 // 把格子 ii 改指向 path 的新程序：取名、换目标、清参数/提示、丢旧图标。
 // 图标不在本函数加载——一律由 PaintGrid 对可见格按需解析：批量拖 50 个
 // 文档到屏幕外时，就地加载要同步付 50 次图标链解析（每次 ~0.4-1ms）
@@ -1868,7 +1879,7 @@ static void SetItemTarget(int ii, const WCHAR *path, int group)
     NameFromPath(path, name, ACNT(name));
     DropIcon(ii);
     ItemSetText(&g_items[ii], name, path, L"", L"");   // 旧参数/提示描述的是旧目标
-    g_items[ii].group = group;
+    ItemSetGroup(ii, group);
 }
 
 static void RemoveItemAt(int k)
@@ -1905,9 +1916,9 @@ static void MoveGroup(int from, int to)
     g_scrollMemo[to] = memo;
     for (int i = 0; i < g_nItems; i++) {
         int g = g_items[i].group;
-        if (g == from) g_items[i].group = to;
-        else if (from < to && g > from && g <= to) g_items[i].group = g - 1;
-        else if (from > to && g >= to && g < from) g_items[i].group = g + 1;
+        if (g == from) ItemSetGroup(i, to);
+        else if (from < to && g > from && g <= to) ItemSetGroup(i, g - 1);
+        else if (from > to && g >= to && g < from) ItemSetGroup(i, g + 1);
     }
     if (g_curGroup == from) g_curGroup = to;
     else if (from < to && g_curGroup > from && g_curGroup <= to) g_curGroup--;
@@ -2125,7 +2136,7 @@ static void InsertSlotAt(int vi)
     int g = TargetGroup();
     memmove(&g_items[pos + 1], &g_items[pos], (size_t)(g_nItems - pos) * sizeof(Item));
     ZeroMemory(&g_items[pos], sizeof g_items[pos]);
-    g_items[pos].group = g;
+    ItemSetGroup(pos, g);
     g_nItems++;
     SlotOpRefresh();
 }
@@ -2139,7 +2150,7 @@ static void ClearSlotAt(int vi)
     int g = g_items[at].group;            // 空格留在原来的组里
     DropIcon(at);
     ZeroMemory(&g_items[at], sizeof g_items[at]);
-    g_items[at].group = g;
+    ItemSetGroup(at, g);
     SlotOpRefresh();
 }
 
@@ -2228,7 +2239,7 @@ static void DeleteGroup(int i)
     }
     g_nGroups--;
     for (int k = 0; k < g_nItems; k++)
-        if (g_items[k].group > i) g_items[k].group--;
+        if (g_items[k].group > i) ItemSetGroup(k, g_items[k].group - 1);
     // 当前组跟着编号平移走：否则删掉前面的组后，视图会莫名跳到别的组
     if (g_curGroup > i) g_curGroup--;
     g_curGroup = ClampGroup(g_curGroup);
@@ -6056,7 +6067,7 @@ static BOOL OnLButtonUp(void)
         int fi = ItemAtView(from);
         if (fi >= 0 && toGrp != g_items[fi].group) {
             UndoPush();
-            g_items[fi].group = toGrp;
+            ItemSetGroup(fi, toGrp);
             SelectGroup(toGrp);            // 视图跟过去：拖到哪组看哪组（内部含全套收尾）
             for (int v = 0; v < ViewCount(); v++)   // 条目新位置滚进可视区，落在哪看得见
                 if (ItemAtView(v) == fi) { ScrollCellIntoView(v); break; }

@@ -393,3 +393,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     的地方逐行点名（钳制 4 行 + 滚入视图 + 滚轮 + 拖动自动滚），白名单外的写入点
     门禁直接报出来；`DeleteGroup` 必须两个都钳。`tests/gridtest.c` 第 ⑧ 组真入口
     删组验往返。
+48. 条目换组只有一个写入口 `ItemSetGroup`，它顺手 `ViewDirty()`。视图 `g_view` 是
+    按当前组（有过滤词则全组）过滤出来的表，形状依赖「条目挂在哪个组」；先改
+    `group` 再读 `ViewCount`/`ItemAtView` 就拿到旧成员表。`SelectGroup` 在「拖进的
+    正是当前组」时早退（不换组就不收尾），所以「过滤视图下把别组条目拖到当前组行」
+    这条路没人兜：归属变了、屏幕还是旧排布。裸写 `g_items[].group =` 只准出现在
+    `ItemSetGroup` 体内；`AddItemRaw`/`UndoRestore` 的 `it->group =` 是给刚分配/
+    刚恢复的槽赋值，各自随后 `ViewDirty()`。

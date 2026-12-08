@@ -976,6 +976,21 @@ if ($grpScrWrites.Count -lt 6) {
     $fail += "g_grpScroll 写入点只剩 $($grpScrWrites.Count) 处（钳制 4 行 + 滚轮 + 自动滚）——有路径被删了"
 }
 
+# 48 条目换组只有一个写入口 ItemSetGroup：它顺手作废视图缓存。视图是按组过滤出来的
+#    表（g_view），先改 group 再读 ViewCount/ItemAtView 就拿到旧成员表；而 SelectGroup
+#    在「拖进的正是当前组」时早退（不换组就不收尾），那条路兜不住。过滤视图下把别组
+#    的条目拖到当前组行上刚好走到它：条目归属变了、屏幕还是旧排布。AddItemRaw /
+#    UndoRestore 里的 `it->group =` 不算：它们给刚分配/刚恢复的槽赋值，各自随后
+#    ViewDirty
+$igWrites = [regex]::Matches($src, 'g_items\[[^\]]+\]\.group\s*=[^=]')
+if ($igWrites.Count -ne 1) {
+    $fail += "条目换组有 $($igWrites.Count) 处裸写，应只走 ItemSetGroup（它顺手作废视图缓存）"
+}
+$isgBody = [regex]::Match($src, '(?s)static void ItemSetGroup\(int ii, int group\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+if ($isgBody -notmatch 'ViewDirty\(\)') {
+    $fail += 'ItemSetGroup 改了归属却没作废视图缓存（视图停在旧成员表上）'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
