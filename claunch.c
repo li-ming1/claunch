@@ -523,6 +523,11 @@ static void ExitApp(void);
 #define DLG_GAP_BTN  S_(12)   // 末行到按钮行的间距
 #define DLG_BTN_H    S_(27)   // 底部按钮高
 #define DLG_PAD      S_(14)   // 右、下边距（内容与按钮的外沿）
+#define DLG_LABEL_W  S_(100)  // 标签列宽：属性框与设置页共用
+// 设置页的顶部内边距比模态框深：模态框只有 1-2 行，10px 才不显空；设置页 8 行
+// （SET_ROWS），10px 会让首行顶在标题栏上。shortcut: 两个值不统一，
+// 哪天把两页并排看了觉得别扭再合成一个
+#define SET_PAD_TOP  S_(16)   // 标题栏下到首行（设置页）
 
 // 定长宽字符拷贝：截断且必带 NUL。替代 wcsncpy_s——后者每次调用都走 CRT 的
 // 参数校验分支，热路径（悬停文字、每格字段）上纯属白付
@@ -4417,7 +4422,7 @@ static void CreateSettingsPage(HWND h)
     SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_CELL_INC);
 
     // 关闭：主按钮
-    int by = c->titleH + S_(16) + SET_ROWS * c->rowH + S_(10);
+    int by = c->titleH + SET_PAD_TOP + SET_ROWS * c->rowH + DLG_GAP_BTN;
     SettingsBtn(h, L"关闭", c->dlgW - S_(16) - S_(96), by, S_(96), S_(32), DLG_CANCEL);
     StepLimits(h);
 }
@@ -4781,7 +4786,7 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
     g_dlg.dlgW   = S_(540);
     g_dlg.titleH = TITLEBAR_H;
     g_dlg.rowH   = S_(32);
-    g_dlg.labW   = S_(100);
+    g_dlg.labW   = DLG_LABEL_W;
     g_dlg.browseW = S_(86);
 
     int dlgH = g_dlg.titleH + DLG_PAD_TOP + n * g_dlg.rowH + DLG_GAP_BTN + DLG_BTN_H + DLG_PAD;
@@ -4815,9 +4820,9 @@ static void ShowSettingsDialog(void)
     c->dlgW    = S_(540);
     c->titleH  = TITLEBAR_H;
     c->rowH    = S_(40);
-    c->labW    = S_(96);
+    c->labW    = DLG_LABEL_W;
     c->settings = TRUE;
-    int dlgH = c->titleH + S_(16) + SET_ROWS * c->rowH + S_(10) + S_(32) + S_(16);
+    int dlgH = c->titleH + SET_PAD_TOP + SET_ROWS * c->rowH + DLG_GAP_BTN + S_(32) + S_(16);
 
     c->hwnd = CreateCenteredPopup(g_hwnd, DLG_CLASS, c->title, c->dlgW, dlgH, &g_set);
     if (!c->hwnd) return;

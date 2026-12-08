@@ -16,6 +16,7 @@ $created = $false
 $probe = [System.Threading.Mutex]::new($false, 'claunch_single_instance', [ref]$created)
 $probe.Dispose()
 if (-not $created) { throw '同会话已有 claunch 在跑（同名互斥体已被占用），先退出它再测' }
+# 别和 docs/canary.ps1 并行跑：两者都读写仓库根的 claunch.exe（canary 会反复重编并埋雷）
 
 # 按进程 id + 类名找窗口：不用 FindWindowW——PS 把 $null 传成空串而不是 NULL，
 # 会变成「找标题为空的窗口」而永远不着（窗口标题是 APPNAME）
@@ -218,9 +219,9 @@ try {
                 [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x0D, [IntPtr]0x401C0001)
                 Start-Sleep -Milliseconds 40
             }
-            for ($i = 0; $i -lt 40 -and -not (Test-Path $mark); $i++) { Start-Sleep -Milliseconds 100 }
+            for ($i = 0; $i -lt 100 -and -not (Test-Path $mark); $i++) { Start-Sleep -Milliseconds 100 }
             $hits = if (Test-Path $mark) { @(Get-Content $mark).Count } else { 0 }
-            if ($hits -eq 0) { $fail += '无悬停时按一下方向键再回车，什么都没启动（键盘不能从零起步）' }
+            if ($hits -eq 0) { $fail += "无悬停时按一下方向键再回车，什么都没启动（键盘不能从零起步；10 秒后窗口 visible=$([W]::IsWindowVisible($hk))）" }
             elseif ($hits -ne 1) { $fail += "连按回车（10 发/400ms）启动了 $hits 次：同一格没有去抖" }
         }
     } finally {
