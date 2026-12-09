@@ -1,9 +1,9 @@
 # tests/run.ps1 — 行为门禁：编译并逐个跑 tests/ 下的探针，全绿才退出 0。
 #
 # 探针都是 `#include "../claunch.c"` 的纯函数/纯数据模型断言：不建窗口、不碰
-# 键鼠，所以能在 CI 和任何装了 MSVC 的机器上跑。真机 UI 探针（键鼠驱动、截图
-# 差分）留在 tmp/ 实验台，不进这个门禁——同目录的 smoke.ps1 / soak.ps1 就是这
-# 两类（要真桌面会话），它们不在下面的 $probes 名单上，CI 不会跑到。
+# 键鼠，所以能在 CI 和任何装了 MSVC 的机器上跑。真机脚本（要能建窗口的桌面会话）不进这个门禁：
+# 同目录的 smoke.ps1 / soak.ps1 / pixels.ps1 就是这一类，它们不在下面的 $probes
+# 名单上，CI 不会跑到。
 #
 #   pwsh -File tests/run.ps1              # 全部
 #   pwsh -File tests/run.ps1 nametest     # 单个
