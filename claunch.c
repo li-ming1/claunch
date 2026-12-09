@@ -6854,6 +6854,9 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_MOUSEWHEEL:        OnWheel(h, m, w, l);                      return 0;
     case WM_KEYDOWN:           OnKeyDown(w);                             return 0;
     case WM_CHAR:              OnChar(w);                                return 0;
+    // 输入法：这行挡的是 IME 自己的候选/组字窗，不是按键——实测（tmp/ime2.ps1，中文
+    // 布局 0x08040804 下打 zu）改前改后都是标题区 8.33% / 格子区 10.53%，字照常进过滤框。
+    // 看起来像“把输入法挡在门外”，其实不是；要改先看 BACKLOG 里 R71 那条实测记录
     case WM_IME_SETCONTEXT:                                              return 0;
     case WM_CLOSE:             CloseToTray();                            return 0;
     // 菜单命令走一张表：托盘/标题栏菜单与外部 WM_COMMAND 共用，行为不可分叉
