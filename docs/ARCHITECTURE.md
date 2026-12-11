@@ -422,3 +422,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     「已粘贴」——给没发生的事盖章（与 R35 的空剪贴板、假 COPY 回执同源）。
     三处都要 `Notify*` 解释原因，粘贴的回执必须看 `PasteItemNew` 的返回值。
     配置装载不在此列：装不下的行另有 `.bak` 兜底，启动时弹「格子已满」只是噪音。
+53. DPI 切换（`OnDpiChanged`）必须一次换完五样：`ScaleMetrics()` / `MakeFontsAndBrushes()` /
+    `UpdateCell()` / `DropAllIcons()`，末尾还要 `ClampScroll(); ClampGrpScroll();`。
+    漏一样就是「挪到另一个显示器后只有一半跟着变」。收钳那两条尤其隐荫：跨屏后像素
+    尺寸不变时系统**不发 WM_SIZE**，`OnSize` 里的收钳就不会跑，而行高随 DPI 变了 →
+    滚到中段再换屏＝滚过尾部，格子整排画到标题栏上方（与 47 逐组那处同一个病）。
+    这条只能做形状门禁：本机只有一块 96dpi 屏，而 `WM_DPICHANGED` 的 `lParam` 是进程内
+    `RECT*`，跨进程塞不进去。

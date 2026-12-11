@@ -129,6 +129,10 @@ $canaries = @(
 @{ N = '51 失败不解释'; M = 'replace'; F = 'claunch.c'; Find = '    if (g_hwnd) Notify(L"配置写不进去（磁盘已满或无权限）：改动只在内存里，会自动重试");'; Rep = ''; E = 'CfgSaveFailed 没有同时做到' }
 @{ N = '52 插入格子静默到顶'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_nItems >= MAX_ITEMS) { NotifyItemsFull(); return; }'; Rep = 'if (g_nItems >= MAX_ITEMS) return;'; E = 'InsertSlotAt 到顶时静默返回' }
 @{ N = '52 粘贴回执不看返回值'; M = 'replace'; F = 'claunch.c'; Find = 'if (ok) NotifyFmt(L"已粘贴: %s", ci.name);'; Rep = 'NotifyFmt(L"已粘贴: %s", ci.name);'; E = '回执不再看返回值' }
+# 53 的雷会全局删掉所有「ClampScroll(); 换行 ClampGrpScroll();」对（含 OnSize/加载/删组那几处），
+# 所以除期望消息外还会带出别的红。这正好就是「有人手一栗删了收钳」的真实形态。
+@{ N = '53 换屏不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = "    ClampScroll();`r`n    ClampGrpScroll();"; Rep = ''; E = 'OnDpiChanged 不收钳滚动位' }
+@{ N = '53 换屏不重算栅格'; M = 'replace'; F = 'claunch.c'; Find = "    UpdateCell();`r`n    // 行高与侧栏行高"; Rep = '    // 行高与侧栏行高'; E = 'OnDpiChanged 不重算栅格' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

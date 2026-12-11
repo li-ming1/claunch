@@ -10,6 +10,12 @@
 #
 # 新增规范的姿势：先写断言让它红，再改代码让它绿。断言必须能指出「哪个名字、
 # 哪个文件」，否则下一个人只会看到一条无信息量的失败。
+#
+# 取函数体时一律以 `\r?\n\}` 收尾。R77 教训：唯一一条没有收尾符的写法
+# （'(?s)static void OnSize...*?ClampScroll();...'）平时看着没问题，等到辖区外侧
+# 出现同样的语句，`.*?` 就滑到那边去，断言在「绿」的状态下什么都不检查了。
+# 列首的 `}` 只有函数结尾与文件作用域的 `};`（五处初始化表），都在 0 缩进，
+# 所以「首个列首 }」就是函数边界——但只有带上那个收尾符才成立。
 
 param(
     [string]$Exe = "claunch.exe",
@@ -954,7 +960,12 @@ $dgBody = [regex]::Match($src, '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r
 if ($dgBody -notmatch 'ClampGrpScroll\(\)') {
     $fail += 'DeleteGroup 没钳侧栏滚动（删组后侧栏停在越界位：列表画到窗上方、点空白命中隐藏组）'
 }
-if ($src -notmatch '(?s)static void OnSize\(HWND h, LPARAM l\).*?ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
+# 47（OnSize 这一段以前写成 '(?s)static void OnSize...*?ClampScroll();\s*\n\s*ClampGrpScroll();'——
+#    `.*?` 没有封在函数体内，于是它会一直往后猬，猬到后面另一个函数的同名成对调用上。
+#    R77 给 OnDpiChanged 加了同一对之后，这条就变成了「删掉 OnSize 的收钳也还是绿的」。
+#    现在按函数体取，和 53 同一个形状。)
+$osBody = [regex]::Match($src, '(?s)static void OnSize\(HWND h, LPARAM l\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($osBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
     $fail += 'OnSize 不再同时钳两个滚动区（窗口一变高，侧栏就停在越界位）'
 }
 $grpScrOk = @(
@@ -1050,6 +1061,20 @@ if ($src -notmatch 'if \(ok\) NotifyFmt\(L"已粘贴') {
 $ngBody = [regex]::Match($src, '(?s)static void NewGroup\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
 if ($ngBody -notmatch 'NotifyFmt\(') {
     $fail += 'NewGroup 到顶时静默返回（新建分组没反应也不说为什么）'
+}
+
+# 53 DPI 切换这一条路此前一个字都没被门禁提过，而它要在一条消息里换掉四套东西：
+#    度量、字体画刷、栅格几何、图标尺寸。少换一套的症状都是「挪到另一个显示器后只有
+#    一半跟着变」。而它在这台机器上**测不了**：只有一块 96dpi 显示器，且
+#    WM_DPICHANGED 的 lParam 是进程内 RECT 指针，跨进程塞不进去（塞了就是野指针）。
+#    所以这里是形状门禁：五个动作一个都不允许少。
+$dpiBody = [regex]::Match($src, '(?s)static void OnDpiChanged\(HWND h, WPARAM w, LPARAM l\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($dpiBody -notmatch 'ScaleMetrics\(\);') { $fail += 'OnDpiChanged 不重算度量（标题栏/格宽/侧栏行高停在旧 DPI 上）' }
+if ($dpiBody -notmatch 'MakeFontsAndBrushes\(\);') { $fail += 'OnDpiChanged 不重建字体画刷（字号与边框停在旧 DPI 上）' }
+if ($dpiBody -notmatch 'UpdateCell\(\);') { $fail += 'OnDpiChanged 不重算栅格（列数/格宽用旧间距）' }
+if ($dpiBody -notmatch 'DropAllIcons\(\);') { $fail += 'OnDpiChanged 不丢图标缓存（图标被拉伸发虚）' }
+if ($dpiBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
+    $fail += 'OnDpiChanged 不收钳滚动位（像素尺寸不变的 DPI 切换不走 OnSize，会滚过尾部）'
 }
 
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }

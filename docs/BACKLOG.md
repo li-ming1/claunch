@@ -1578,3 +1578,43 @@ e2e 第十条场景。**没做的**：容量三条路径在 e2e 里够不着（�
 
 **结果。** build 99328 B / 不变量 1–52 hold / canary 59 颗全炸 / 18 探针 / e2e 十场景
 连跑 3 次全绿 / smoke / pixels 四断言 / 驻留 GDI 107→107。
+
+## R77 · 换屏（DPI）这条路径一个字都没被门禁提过 —— 以及它把我另一条门禁照出了原形
+
+**起手。** 找"最需要优化的地方"时我把 47 个 `case WM_*` 的覆盖情况又过了一遍：
+`WM_DPICHANGED` 有完整实现（`OnDpiChanged`：重算度量、重建字体画刷、重算栅格、丢图标缓存、
+重建托盘图标、按建议矩形 `SetWindowPos`），而 `docs/invariants.ps1` 里**一次都没提过
+DPI**。一个要在一条消息里换掉四套东西的处理器，零覆盖。
+
+**缺陷。** `OnDpiChanged` 调了 `UpdateCell()` 重算栅格——`g_slots` 与 `RowPitch()` 都随
+DPI 变了——但**没有收钳滚位**。平时收钳是 `OnSize` 的活，而它自己的注释就写着：
+"跨屏后像素尺寸不变的 DPI 切换不会发 WM_SIZE"。那条路径上 `OnSize` 根本不跑，于是：
+16 行内容滚到底 → 挪到 DPI 更低的显示器（行变矮、能装更多）→ `g_scroll` 仍是旧值，
+**超过新的 ScrollMax**，格子整排画到标题栏上方、尾部露一片空白，点击还会命中错位的格子。
+与 R68（删组只钳了一个滚动区）是同一个病的第三次发作。
+
+**修。** `OnDpiChanged` 在 `UpdateCell()` 之后补 `ClampScroll(); ClampGrpScroll();`。
+
+**测。** 这条路径在这台机器上**没法从外面测**：只有一块 96dpi 屏（枚举确认），而
+`WM_DPICHANGED` 的 `lParam` 是进程内 `RECT*`，跨进程塞进去就是野指针。所以分两层：
+`tests/gridtest.c` 第 ⑩ 组直接把机制钉死——`g_cellBase` 160→96 模拟降 DPI，先断言
+`ScrollMax()` 确实变小，再断言 `ClampScroll()` 之后 `g_scroll == ScrollMax()`
+（**反向验证**：删掉那行 `ClampScroll()` → `FAIL 降 DPI 后滚位没收到新上限 (416, 2184, 0)`，
+即旧滚位 2184 超过新上限 416）；`docs/invariants.ps1` 不变量 53 锁形状——五个动作一个不许少。
+
+**顺手抓到的门禁缺陷（这轮最值钱的一条）。** 不变量 47 里 OnSize 那条检查写的是
+
+    (?s)static void OnSize\(HWND h, LPARAM l\).*?ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);
+
+`.*?` 没有封在函数体内，于是它一直往后猬。以前 OnSize 自己就是第一个命中处，看不出问题；
+**我给 `OnDpiChanged` 加上同一对之后，它猬到了后面那个函数上**——canary 立刻报
+`47 OnSize 成对钳制: 种了雷却还是绿的`：把 OnSize 的收钳删掉，不变量 47 依然绿。
+
+这正是 canary 存在的理由：它抓的不是产品缺陷，是**门禁自己悄悄失效**。改法是把检查按函数体
+取（`OnSize` 的 `{...}` 闭区间），和 53 同一个形状。
+
+**门禁。** build 99328 B / 不变量 1–53 hold / canary 61 颗全炸 / 18 探针（gridtest ⑩ 新增）
+/ e2e 十场景 / smoke / pixels 四断言 / 驻留 GDI 107→107。
+
+**没做的。** 真机跨屏验证——本机没有第二块不同 DPI 的显示器，`SendInput` 也造不出 DPI 变化。
+这条只能靠 gridtest 的机制断言 + 形状门禁，实机证据缺一块。

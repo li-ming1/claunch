@@ -5795,6 +5795,11 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
     // 列数/格宽/标题按钮矩形只在 WM_SIZE 里算：跨屏后像素尺寸不变的 DPI 切换
     // 不会发 WM_SIZE，栅格就会用旧间距排到底、右侧对不齐
     UpdateCell();
+    // 行高与侧栏行高也都随 DPI 变了，滚位却还是旧的：上面那条「像素尺寸不变就不发
+    // WM_SIZE」的路径同样绕过了 OnSize 里的收钳，滚到中段时换屏＝滚过尾部，格子
+    // 整排画到标题栏上方、尾部露出一片空白（与 R68 删组那处同一个病）
+    ClampScroll();
+    ClampGrpScroll();
     // 图标尺寸 = S_(格基)×3/7 随 DPI 变：缓存图标不丢就会被拉伸到新尺寸（发虚），
     // 与 ApplyCellBase 同一处理——丢掉，随后那次绘制按新 DPI 重载
     DropAllIcons();

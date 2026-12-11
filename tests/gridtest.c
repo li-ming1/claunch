@@ -195,6 +195,27 @@ int main(void)
         g_checked += 3;
     }
 
+    // ⑩ 换屏降 DPI 后滚位必须收钳（R77）。行高 = S_(g_cellBase) 随 DPI 变，屏幕能
+    //    装下的行跟着变，而跨屏后像素尺寸不变时系统**不发 WM_SIZE**：OnSize 里的
+    //    收钳根本不会跑。行变矮＝能装的多了＝ScrollMax 变小，旧滚位就超过了尾部，
+    //    格子整排画到标题栏上方、尾部露一片空白（与 R68 删组那处同一个病）。
+    {
+        g_cw = 800; g_ch = 600; g_sideW = 80; g_titleH = 40; g_gap = 8;
+        g_cellBase = 160;                        // 站在高 DPI 屏上
+        UpdateCell();
+        Fill(60);
+        g_scroll = ScrollMax();                   // 滚到底
+        int before = ScrollMax();
+        g_cellBase = 96;                          // 挪到低 DPI 屏：行变矮、能装更多
+        UpdateCell();
+        int after = ScrollMax();
+        ClampScroll();
+        Chk(after < before, "前提：降 DPI 后 ScrollMax 应该变小（否则本段没测到收钳）",
+            before, after, 0);
+        Chk(g_scroll == after, "降 DPI 后滚位没收到新上限（滚过尾部）", after, g_scroll, 0);
+        g_checked += 2;
+    }
+
     printf("往返比对 %d 次\n", g_checked);
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);
