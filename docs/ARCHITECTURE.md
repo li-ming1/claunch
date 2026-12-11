@@ -110,7 +110,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | `g_items[].icon` / `ownIcon` / `iconTried` | 图标 | `EnsureIcon()` 按需加载，`DropIcon()` 失效 |
 | `g_hoverCell` / `g_hoverGroup` / `g_hoverBtn` / `g_hoverText` | 悬停 | `UpdateHoverText()` 单点重算 |
 | `g_alpha` / `g_fadeDir` | 显示/隐藏 | `StartFadeIn()` / `BeginHide()` / `StepFade()` |
-| `g_cfgDirty` | 配置 | 置脏后由 `TIMER_HIDE` 心跳统一 `SaveConfig()`；只有「立即生效」的路径直接写 |
+| `g_cfgDirty` | 配置 | 置脏后由 `TIMER_HIDE` 心跳统一 `SaveConfig()`；只有「立即生效」的路径直接写。落盘失败统一走 `CfgSaveFailed()`：置脏重试 + 解释一次（`g_cfgWarned`，写成功复位） |
 | `g_undo*` / `g_redo*` | 撤销 | 变更前 `UndoPush()`；撤销/重做走 `UndoCmd()` / `RedoCmd()`（同一段 `SnapStep`） |
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
 | `g_nid.szTip` | 托盘 | 派生视图，不单独维护：`SyncAndSave()` 收尾时按 `g_curGroup/g_pinned/g_autostart` 重算（`BuildTrayTip`），文本未变不发 `NIM_MODIFY` |
@@ -126,7 +126,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 |---|---|
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
 | 数据 | `g_items g_nItems g_groups g_nGroups g_viewIdx g_viewN g_viewEnd g_viewValid` |
-| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_scrollMemo g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleOk g_oleAllow g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
+| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_scrollMemo g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleOk g_oleAllow g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
@@ -411,3 +411,14 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     的 32767。字段只有 48/260/192/96 字，超长输入在 OK 时被 `GetWindowTextW` **静默
     截断**——屏幕上看到一个值、存下去是另一个（参数可能被截在引号中间，启动就错）。
     上限按 `c->f[i].cch` 算而不是写死数字：加字段时带对容量，不用再想这件事。
+51. 配置落盘失败不可静默（`SaveConfig` 两条失败路径都走 `CfgSaveFailed`）：置脏让心跳
+    重试，并且**只解释一次**。磁盘满、目录只读、安全软件锁住时，不写盘没人知道；
+    用户看到的是「设置都生效了」，重启后全变回去，只会以为这程序记不住东西。
+    「只一次」是刻意的：这是个每秒都在重试的失败，说一次是告知，说一万次是把用户
+    训练成忽略提示：写成功一次就复位，下次再失败仍会说。`tests/e2e.ps1` 的「只读配置」
+    场景从真文件上验：钉只读→改动不落盘且进程活着→解锁→改动自己补上去。
+52. 容量到顶必须出声：`InsertSlotAt`（插入格子）、`PasteItemNew`（Ctrl+V 追加）、
+    `NewGroup`（新建分组）到顶时原本都是「按了没反应」；粘贴那条还无条件回一句
+    「已粘贴」——给没发生的事盖章（与 R35 的空剪贴板、假 COPY 回执同源）。
+    三处都要 `Notify*` 解释原因，粘贴的回执必须看 `PasteItemNew` 的返回值。
+    配置装载不在此列：装不下的行另有 `.bak` 兜底，启动时弹「格子已满」只是噪音。

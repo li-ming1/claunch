@@ -125,6 +125,10 @@ $canaries = @(
 @{ N = '49 捕获框没有 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; Rep = 'if (vk == 0 && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; E = '没有 Esc 分支' }
 @{ N = '50 编辑框不设容量上限'; M = 'replace'; F = 'claunch.c'; Find = '        SendMessageW(ed, EM_SETLIMITTEXT, (WPARAM)(c->f[i].cch - 1), 0);'; Rep = ''; E = '有字段会静默截断输入' }
 @{ N = '50 编辑框上限写死数字'; M = 'replace'; F = 'claunch.c'; Find = '(WPARAM)(c->f[i].cch - 1)'; Rep = '(WPARAM)255'; E = '编辑框容量上限不是按字段容量算的' }
+@{ N = '51 失败路径退回裸置脏'; M = 'replace'; F = 'claunch.c'; Find = 'if (f == INVALID_HANDLE_VALUE) { CfgSaveFailed(); return; }'; Rep = 'if (f == INVALID_HANDLE_VALUE) { g_cfgDirty = TRUE; return; }'; E = '还在直接置脏' }
+@{ N = '51 失败不解释'; M = 'replace'; F = 'claunch.c'; Find = '    if (g_hwnd) Notify(L"配置写不进去（磁盘已满或无权限）：改动只在内存里，会自动重试");'; Rep = ''; E = 'CfgSaveFailed 没有同时做到' }
+@{ N = '52 插入格子静默到顶'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_nItems >= MAX_ITEMS) { NotifyItemsFull(); return; }'; Rep = 'if (g_nItems >= MAX_ITEMS) return;'; E = 'InsertSlotAt 到顶时静默返回' }
+@{ N = '52 粘贴回执不看返回值'; M = 'replace'; F = 'claunch.c'; Find = 'if (ok) NotifyFmt(L"已粘贴: %s", ci.name);'; Rep = 'NotifyFmt(L"已粘贴: %s", ci.name);'; E = '回执不再看返回值' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

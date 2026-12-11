@@ -372,6 +372,7 @@ static BOOL g_hotOk = FALSE;     // 唤醒热键是否在手：占用者退出�
 static BOOL g_autostart = FALSE; // 开机自启：以 HKCU Run 键为准，启动时读入（不进配置）
 static UINT g_clipFmt = 0;       // 私有剪贴板格式原子（Ctrl+C/V；注册失败则只用纯文本）
 static BOOL g_cfgDirty = FALSE;  // 配置有待落盘：缩放等连续操作防抖，避免每格滚轮都写文件
+static BOOL g_cfgWarned = FALSE; // 这连次的落盘失败已经解释过（心跳每秒重试，每拍都弹就是噪音）
 static int  g_curGroup = 0;
 static WCHAR g_filter[24];   // 名称搜索过滤词（瞬态，不持久化）：非空时视图只保留名称含它的条目
 static int  g_scroll = 0;       // 格子区滚动（像素）：布局权威值，命中/绘制直读
@@ -472,6 +473,7 @@ static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定
 static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
 static void Notify(const WCHAR *text);              // 回执唯一通道：面板可见闪标题栏/隐藏走气球（UndoCmd 在它定义前用）
+static void NotifyFmt(const WCHAR *fmt, ...);        // 同上，要带数字时用（容量上限）
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
@@ -1820,6 +1822,14 @@ static int AddItemRaw(const WCHAR *name, const WCHAR *path, int group,
     return g_nItems - 1;
 }
 
+// 条目容量到顶：插入格子 / 粘贴新格两条静默失败共用一句。
+// 刻意不放进 AddItemRaw——配置装载也走它，装不下的行另有 .bak 兜底，
+// 启动时弹一条「格子已满」是噪音，而用户手动加格子时一声不吭才是缺陷
+static void NotifyItemsFull(void)
+{
+    NotifyFmt(L"格子已满（最多 %d 个）：先删掉一些再加", MAX_ITEMS);
+}
+
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch)
 {
     const WCHAR *p = wrchr_(path, L'\\');
@@ -2128,7 +2138,7 @@ static void SlotOpRefresh(void)
 // 在视图位 vi 前插入一个空格（其后条目整体后移）；vi 超出视图则追加到末尾
 static void InsertSlotAt(int vi)
 {
-    if (g_nItems >= MAX_ITEMS) return;
+    if (g_nItems >= MAX_ITEMS) { NotifyItemsFull(); return; }
     UndoPush();            // 插格让后面的槽位整体后移，是破坏性写：Ctrl+Z 能撤回
     ClearFilter();         // 过滤视图下 vi 是搜索结果的格位，全量视图里对不上（与拖放同款）
     int at = ItemAtView(vi);
@@ -2267,7 +2277,10 @@ static int TargetGroup(void)
 // 建出来再"重命名分组"要多点一次右键，创建这一步直接把名字定了
 static void NewGroup(void)
 {
-    if (g_nGroups >= MAX_GROUPS) return;       // 预检：别弹了框再静默失败
+    if (g_nGroups >= MAX_GROUPS) {             // 预检：别弹了框再静默失败
+        NotifyFmt(L"分组已满（最多 %d 个）", MAX_GROUPS);
+        return;
+    }
     WCHAR name[48];
     wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
     DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
@@ -2678,6 +2691,18 @@ static void LoadConfig(void)
     ClampGrpScroll();
 }
 
+// 落盘失败的唯一出口：置脏等下个心跳重试，并且只解释一次。
+// 一句不说的话，磁盘满/目录只读/安全软件锁住时用户看到的是「设置都生效了」，
+// 重启后全变回去——他不会想到是写盘失败，只会以为这程序记不住东西。
+// 通道复用 Notify：面板可见闪标题栏、静默态走托盘气球，两种情况都看得见
+static void CfgSaveFailed(void)
+{
+    g_cfgDirty = TRUE;
+    if (g_cfgWarned) return;
+    g_cfgWarned = TRUE;
+    if (g_hwnd) Notify(L"配置写不进去（磁盘已满或无权限）：改动只在内存里，会自动重试");
+}
+
 static void SaveConfig(void)
 {
     if (!g_hwnd) return;
@@ -2688,7 +2713,7 @@ static void SaveConfig(void)
     if (!IniSibling(tmp, ACNT(tmp), TMPNAME)) return;
     HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) { g_cfgDirty = TRUE; return; }   // 建不了临时件：保留 dirty 下次重试
+    if (f == INVALID_HANDLE_VALUE) { CfgSaveFailed(); return; }   // 建不了临时件：置脏重试
     g_outFile = f;
     g_outLen = 0;
     g_outErr = FALSE;
@@ -2742,10 +2767,11 @@ static void SaveConfig(void)
     // 替换也要求落到盘：WRITE_THROUGH 让目录项同步完成，断电不会停在“旧的没新、新的没名”
     if (bad || !MoveFileExW(tmp, g_ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp);
-        g_cfgDirty = TRUE;   // 落盘失败：置脏让心跳重试，别把这次改动静默丢掉
+        CfgSaveFailed();   // 落盘失败：置脏重试，并且告诉用户这次没写成
         return;
     }
     g_cfgDirty = FALSE;   // 磁盘已与内存一致
+    g_cfgWarned = FALSE;  // 写成功一次，下次再失败重新解释
 }
 
 // 设置落地后的统一收尾：主题/透明度/自定义色改完必须三件事一起做——重建 GDI、
@@ -2908,13 +2934,17 @@ static void PasteItemAt(int ii, const ClipItem *ci)
 }
 
 // 追加为新条目到当前组（分组被删光时兜底建“常用”）
-static void PasteItemNew(const ClipItem *ci)
+// 返回是否真落地：调用方无条件回一句「已粘贴」，曾在满格时给没发生的事盖章
+static BOOL PasteItemNew(const ClipItem *ci)
 {
     int g = TargetGroup();
-    if (AddItemRaw(ci->name, ci->path, g, ci->args, ci->tip) >= 0) {
-        ClampScroll();
-        SyncAndSave();
+    if (AddItemRaw(ci->name, ci->path, g, ci->args, ci->tip) < 0) {
+        NotifyItemsFull();
+        return FALSE;
     }
+    ClampScroll();
+    SyncAndSave();
+    return TRUE;
 }
 
 // ---------------------------------------------------------------- 显示/隐藏
@@ -6205,9 +6235,10 @@ static void OnKeyDown(WPARAM w)
         int ii = ItemAtView(g_hoverCell);
         // 悬停在最后一个条目之后的空格：补齐到该格再粘贴（拖放走 EnsureSlot，同款）
         if (ii < 0 && g_hoverCell >= 0) { EnsureSlot(g_hoverCell); ii = ItemAtView(g_hoverCell); }
+        BOOL ok = TRUE;
         if (ii >= 0) PasteItemAt(ii, &ci);
-        else PasteItemNew(&ci);
-        NotifyFmt(L"已粘贴: %s", ci.name);
+        else ok = PasteItemNew(&ci);
+        if (ok) NotifyFmt(L"已粘贴: %s", ci.name);
         return;
     }
     if ((w == 'Z' || w == 'Y') && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {

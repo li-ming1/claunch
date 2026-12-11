@@ -1017,6 +1017,41 @@ if ($src -notmatch 'EM_SETLIMITTEXT, \(WPARAM\)\(c->f\[i\]\.cch - 1\)') {
     $fail += '编辑框容量上限不是按字段容量算的（写死数字会和字段容量走偏）'
 }
 
+# 51 配置落盘失败不可静默：SaveConfig 两条失败路径都走 CfgSaveFailed（置脏重试 + 只解释
+#    一次）。直接 `g_cfgDirty = TRUE; return;` 等于用户改完看着生效、重启全变回去，
+#    而全过程没有一个字告诉他为什么。这是 75 轮里第一次碰到「真丢用户东西」的那一类
+$saveBody = [regex]::Match($src, '(?s)static void SaveConfig\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if (([regex]::Matches($saveBody, 'CfgSaveFailed\(\)')).Count -ne 2) {
+    $fail += 'SaveConfig 的失败路径没有都走 CfgSaveFailed（静默丢改动的口子又开了）'
+}
+if ($saveBody -match 'g_cfgDirty = TRUE') {
+    $fail += 'SaveConfig 里还在直接置脏（绕过了「告知用户」这一步）'
+}
+$csfBody = [regex]::Match($src, '(?s)static void CfgSaveFailed\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($csfBody -notmatch 'g_cfgDirty = TRUE' -or $csfBody -notmatch 'Notify\(') {
+    $fail += 'CfgSaveFailed 没有同时做到「置脏重试」与「告诉用户」'
+}
+
+# 52 容量到顶必须出声：插入格子/粘贴新格/新建分组三条路到顶时都是「按了没反应」，
+#    用户分不清是满了还是坏了。粘贴那条还无条件回一句「已粘贴」——满格时给没发生的
+#    事盖章（与 R35 的空剪贴板、假的 COPY 回执同一个毛病）。所以三处都要有解释，
+#    且回执必须看返回值。装载路径不在此列：它装不下时另有 .bak 兜底
+$insBody = [regex]::Match($src, '(?s)static void InsertSlotAt\(int vi\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($insBody -notmatch 'NotifyItemsFull\(\)') {
+    $fail += 'InsertSlotAt 到顶时静默返回（「在此插入格子」没反应也不说为什么）'
+}
+$pinBody = [regex]::Match($src, '(?s)static BOOL PasteItemNew\(const ClipItem \*ci\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($pinBody -notmatch 'NotifyItemsFull\(\)' -or $pinBody -notmatch 'return FALSE') {
+    $fail += 'PasteItemNew 没把「满格」告诉调用方（会报粘贴成功而实际什么也没发生）'
+}
+if ($src -notmatch 'if \(ok\) NotifyFmt\(L"已粘贴') {
+    $fail += 'Ctrl+V 的回执不再看返回值（回到了无条件「已粘贴」）'
+}
+$ngBody = [regex]::Match($src, '(?s)static void NewGroup\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($ngBody -notmatch 'NotifyFmt\(') {
+    $fail += 'NewGroup 到顶时静默返回（新建分组没反应也不说为什么）'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

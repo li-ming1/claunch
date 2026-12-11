@@ -188,12 +188,14 @@ try {
     # 回车（启动悬停格）因此永远没目标。这里用“启动一次就往标记文件写一行”的
     # .bat 当观测点：唤出 → 按一下左 → 按住回车（10 发自动重复）→ 标记必须正好一行。
     # 修前：锁死一行都没有（箭头白按）；去掉启动去抖后：4 行（400ms 开了 4 次）。
+    # Pinned=1：面板「鼠标移出即隐藏」，而测试机的鼠标不一定在谁手上（实测光标自己从
+    # 768,154 漂到 1118,314），面板一收走，后发的键就打在收起的面板上——这条曾经忽红忽绿
     Remove-Item $ini -Force
     $mark = Join-Path $dir 'mark.txt'
     $bat = Join-Path $dir 'mark.bat'
     Set-Content -Path $bat -Value ('@echo hit >> "' + $mark + '"') -Encoding ascii
     $kbd = @(
-        '[Main]'; 'Cell=48'; 'Group=0'
+        '[Main]'; 'Cell=48'; 'Group=0'; 'Pinned=1'
         '[Groups]'; 'G0=主组'
         '[Items]'
         ('I0=标记|' + $bat + '|0||')
@@ -212,7 +214,7 @@ try {
         } else {
             [void][W]::PostMessageW($hk, 0x0111, [IntPtr]1101, [IntPtr]::Zero)   # IDM_TRAY_SHOW
             Start-Sleep -Milliseconds 600
-            # 托盘唤出后没动过鼠标：此刻确实没有悬停格
+            # 托盘唤出后没动过鼠标：此刻确实没有悬停格（Pinned=1 已保证面板不会被收走）
             [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x25, [IntPtr]0x001C0001)   # VK_LEFT
             Start-Sleep -Milliseconds 200
             foreach ($k in 1..10) {                                                  # 按住回车
@@ -323,9 +325,59 @@ try {
     } finally {
         if (-not $lp.HasExited) { $lp.Kill(); [void]$lp.WaitForExit(3000) }
     }
+
+    # ---- 场景 10：配置写不进去时不静默、也不丢改动 ----
+    # 两条一起验：①落盘失败时进程照常活着、旧文件原封不动；②失败解除后改动由心跳
+    # 自己补写上去。第二条以前从没被测过——「置脏让心跳重试」一直只是注释里的一句话
+    $seed = @('[Main]'; 'Cell=48'; 'Group=0'; 'Pinned=1'; '[Groups]'; 'G0=主组'; '[Items]';
+              'I0=甲|C:\Windows\System32\cmd.exe|0||') -join "`r`n"
+    $seed = $seed + "`r`n"
+    Remove-Item $ini -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($ini, $seed, [Text.UTF8Encoding]::new($true))
+    (Get-Item $ini).IsReadOnly = $true            # 等价于 attrib +R：MoveFileEx 替换会被拒
+    $rp = Start-Process $dst -PassThru
+    try {
+        $rw = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $rw -eq [IntPtr]::Zero -and -not $rp.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $rw = [W]::Find([uint32]$rp.Id, 'ClaunchLauncherWnd')
+        }
+        if ($rw -eq [IntPtr]::Zero) {
+            $fail += '只读配置：没找到主窗口'
+        } else {
+            # 先显式唤出：静默启动时面板是隐藏的，而隐藏会停掉心跳定时器（进托盘零轮询）——
+            # 不唤出就只能验到「文件没被改」，验不到重试。1101 是「显示」，幂等（0x8001 是 toggle）
+            # 种子里的 Pinned=1 保证它不会再被鼠标位置收走，重试才有机会发生
+            [void][W]::PostMessageW($rw, 0x0111, [IntPtr]1101, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 600
+            [void][W]::PostMessageW($rw, 0x0111, [IntPtr]1121, [IntPtr]::Zero)   # IDM_THEME_LIGHT
+            Start-Sleep -Seconds 2
+            if ($rp.HasExited) { $fail += '只读配置：一次落盘失败就把进程弄死了' }
+            $now = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+            if ($now -ne $seed) { $fail += '只读配置：文件居然被改了（只读没挡住，这条场景什么也没验到）' }
+            Start-Sleep -Milliseconds 1200        # 再等一拍：断言不是“每秒猛敲磁盘”的死循环
+            if ([IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8) -ne $seed) {
+                $fail += '只读配置：第二轮居然写进去了（只读失效？）'
+            }
+            (Get-Item $ini).IsReadOnly = $false   # 解除失败：改动应该由心跳自己补上去
+            $landed = $false
+            for ($i = 0; $i -lt 20 -and -not $landed; $i++) {
+                Start-Sleep -Milliseconds 200
+                $landed = ([IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8) -match 'Preset=light')
+            }
+            if (-not $landed) {
+                $fail += '只读配置：失败解除后 4 秒内改动没自己落盘（置脏重试是断的，给用户的改动就这么丢了）'
+            }
+            [void][W]::PostMessageW($rw, 0x0111, [IntPtr]1010, [IntPtr]::Zero)   # IDM_EXIT
+            if (-not $rp.WaitForExit(6000)) { $fail += '只读配置：退出卡住' }
+        }
+    } finally {
+        if (-not $rp.HasExited) { $rp.Kill(); [void]$rp.WaitForExit(3000) }
+        (Get-Item $ini).IsReadOnly = $false
+    }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动'
