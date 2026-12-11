@@ -8,6 +8,9 @@
 #   pwsh -File tests/run.ps1              # 全部
 #   pwsh -File tests/run.ps1 nametest     # 单个
 #
+# 必须用 pwsh（PowerShell 7）：仓库里的门禁脚本是 UTF-8 无 BOM，`powershell.exe`（5.1）
+# 按 ANSI 读，中文注释会被拆成乱码并吃掉引号，报的是“字符串没结尾”这类看不懂的语法错。
+#
 # 编译环境：已在 VS 开发者命令行（或 CI 的 msvc-dev-cmd）里时直接用 PATH 上的
 # cl；否则按下面几个位置找 vcvars64.bat。仓库不 shipping 硬编码路径的构建脚本，
 # 所以这里只做查找，找不到就明确报错。
@@ -45,22 +48,30 @@ if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) {
 }
 
 $failed = @()
+# 全量输出落盘：历史上有两次只看了末行就丢了证据（canary 一次「24 条全红」、
+# run.ps1 一次 parsefuzz 红），事后完全无法复盘。落到 tests/build/run.log（产物目录，不入库）
+$logPath = Join-Path $out 'run.log'
+[IO.File]::WriteAllText($logPath, "run.ps1 $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))`r`n")
 foreach ($p in $probes) {
     $src = Join-Path $PSScriptRoot "$p.c"
     $exe = Join-Path $out "$p.exe"
     Remove-Item $exe -ErrorAction SilentlyContinue   # 先删旧 exe：编译失败但旧 exe 还在时，下面会把陈旧二进制当"通过"
     $cmd = $prefix + "cl /nologo /std:c11 /W4 /O1 /MT /utf-8 `"$src`" /Fe:`"$exe`" /Fo:`"$out\\`" $libs"
     $log = cmd /c $cmd 2>&1 | Out-String
+    [IO.File]::AppendAllText($logPath, "=== $p (compile) `r`n$log`r`n")
     if (!(Test-Path $exe)) {
         Write-Host "FAIL $p （编译失败）"
         Write-Host (($log.Trim() -split "`n" | Select-Object -Last 15) -join "`n")
+        Write-Host "（可能只是产物被杀软/托管进程短期占用，重跑一次即可定性；完整日志 $logPath）"
         $failed += $p
         continue
     }
     $runLog = & $exe 2>&1 | Out-String
+    [IO.File]::AppendAllText($logPath, "=== $p (run rc=$LASTEXITCODE) `r`n$runLog`r`n")
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL $p (rc=$LASTEXITCODE)"
         Write-Host (($runLog.Trim() -split "`n" | Select-Object -Last 30) -join "`n")
+        Write-Host "（完整日志 $logPath）"
         $failed += $p
     } else {
         Write-Host "PASS $p"

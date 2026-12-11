@@ -121,6 +121,8 @@ $canaries = @(
 @{ N = '47 OnSize 成对钳制'; M = 'replace'; F = 'claunch.c'; Find = ('    ClampScroll();' + "`r`n" + '    ClampGrpScroll();' + "`r`n" + '    RefreshHoverView();  // 尺寸变了'); Rep = ('    ClampScroll();' + "`r`n" + '    RefreshHoverView();  // 尺寸变了'); E = 'OnSize 不再同时钳两个滚动区' }
 @{ N = '48 条目换组裸写'; M = 'append'; F = 'claunch.c'; V = "`r`nstatic void canary(void) { g_items[0].group = 0; }`r`n"; E = '应只走 ItemSetGroup' }
 @{ N = '48 ItemSetGroup 不作废缓存'; M = 'replace'; F = 'claunch.c'; Find = ('    g_items[ii].group = group;' + "`r`n" + '    ViewDirty();'); Rep = '    g_items[ii].group = group;'; E = '改了归属却没作废视图缓存' }
+@{ N = '49 RunModal 不接 IsDialogMessage'; M = 'replace'; F = 'claunch.c'; Find = 'if (!tabNav || !IsDialogMessageW(dlg, &msg)) {'; Rep = 'if (!tabNav || FALSE) {'; E = '没把 IsDialogMessage 接上' }
+@{ N = '49 捕获框没有 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; Rep = 'if (vk == 0 && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; E = '没有 Esc 分支' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。
@@ -140,6 +142,7 @@ foreach ($n in $implNums) {
 
 $bad = 0
 $ran = 0
+$why = @()
 try {
 foreach ($c in $canaries) {
     if ($Only -and ($Only -notcontains ($c.N -split '\s+')[0])) { continue }
@@ -156,6 +159,7 @@ foreach ($c in $canaries) {
     }
     if ($null -eq $mutated) {
         $bad++
+        $why += "$($c.N): 锚点找不到（$($c.F)）"
         Write-Host "FAIL $($c.N): 锚点找不到（$($c.F)）——代码改了名就同步这条 canary"
         continue
     }
@@ -164,10 +168,12 @@ foreach ($c in $canaries) {
         $out = (& pwsh -NoProfile -File $inv -SkipBinary 2>&1 | Out-String)
         if ($out -notmatch 'FAIL:') {
             $bad++
+            $why += "$($c.N): 种了雷却还是绿的"
             Write-Host "FAIL $($c.N): 种了雷却还是绿的——这条不变量已经失效（$($c.F)）"
         } elseif ($out -notmatch [regex]::Escape($c.E)) {
             $bad++
             $got = ($out -split "`r?`n" | Where-Object { $_ -match 'FAIL:' } | Select-Object -First 2) -join ' / '
+            $why += "$($c.N): 红错了「$got」"
             Write-Host "FAIL $($c.N): 红了，但不是因为期望的那条「$($c.E)」：$got"
         } else {
             Write-Host "ok   $($c.N)"
@@ -182,6 +188,25 @@ foreach ($c in $canaries) {
 }
 # -Only 写错了一个都跑不了的话，上面的循环会安静地报绿——同一个假绿陷阱换了地方
 if (-not $ran) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
+
+# 失败清单先落盘再看：历史上有一次「24 条全红」是一次性的，而当时我把输出只用
+# Select-Object -Last 1 看了最后一行（还差点被 Select-Object -First 提前掐死进程），
+# 事后完全无法复盘。红的时候原因必须留得住
+$log = Join-Path $root 'tmp/canary-last.log'
+if ($bad) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+    $lines = @($why | Where-Object { $_ })
+    if ($lines.Count -eq 0) { $lines = @('（没有 mine 级条目：-Only 写法不对，或进程在早期就退出了）') }
+    $lines | Set-Content $log
+    Write-Host "（失败清单已写入 $log）"
+}
+elseif (Test-Path $log) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+
+# 一次红一半以上 = 副本/编译坏了，不是不变量集体腐坏。这两种红的处置方向完全相反：
+# 前者去查门禁自己，后者去改代码——不分开就会被「反正红了」混过去
+if ($bad * 2 -gt $canaries.Count) {
+    Write-Host "FAIL: 一轮红了 $bad/$($canaries.Count) 条——先查副本与编译（门禁坏了），不要当成 $($canaries.Count) 条不变量同时失效"
+}
 Write-Host $(if ($bad) { "canary FAILED: $bad 条" } else { 'canary: 每条不变量都能炸（门禁有效）' })
 exit $(if ($bad) { 1 } else { 0 })
 

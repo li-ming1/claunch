@@ -400,3 +400,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     这条路没人兜：归属变了、屏幕还是旧排布。裸写 `g_items[].group =` 只准出现在
     `ItemSetGroup` 体内；`AddItemRaw`/`UndoRestore` 的 `it->group =` 是给刚分配/
     刚恢复的槽赋值，各自随后 `ViewDirty()`。
+49. 模态框的键盘闭环靠 `IsDialogMessage`（`RunModal` 里 `!tabNav || IsDialogMessageW`）：
+    Tab 换焦点、回车点默认按钮、Esc 发 `WM_COMMAND(IDCANCEL)`，全在它肚子里。
+    去掉它，属性框/外观框就只剩鼠标，用户拿不到「取消」的退路。热键捕获框是例外
+    （`tabNav = FALSE`）：它自己吃 `WM_KEYDOWN`，所以 Esc 必须自己处理
+    （`CapProc` 里 `vk == VK_ESCAPE && !mods`）。这两处都是系统的约定而不是我们
+    写的逻辑，被「简化」掉时不会报错，只会静默失效；`tests/pixels.ps1` 第 4 条
+    从真实对话框上验回车/Esc。

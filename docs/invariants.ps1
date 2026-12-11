@@ -991,6 +991,20 @@ if ($isgBody -notmatch 'ViewDirty\(\)') {
     $fail += 'ItemSetGroup 改了归属却没作废视图缓存（视图停在旧成员表上）'
 }
 
+# 49 模态框的键盘闭环靠 IsDialogMessage：Tab 换焦点、回车点默认按钮、Esc 发
+#    IDCANCEL，全在它肚子里。没了它，模态框就只剩鼠标（用户拿不到“取消”的退路）。
+#    热键捕获框是例外（tabNav=FALSE）：它自己吃 WM_KEYDOWN，所以 Esc 必须自己处理。
+#    这两处都不是我们自己写的逻辑，一旦被“简化”掉，回车/Esc 就静默失效——
+#    画面门禁第 4 条从真实对话框上验这一条（tests/pixels.ps1）
+$rmBody = [regex]::Match($src, '(?s)static HWND RunModal\((.*?)\r?\n\}').Groups[1].Value
+if ($rmBody -notmatch 'if \(!tabNav \|\| !IsDialogMessageW\(dlg, &msg\)\)') {
+    $fail += 'RunModal 没把 IsDialogMessage 接上（模态框的 Tab/回车/Esc 全没了）'
+}
+$capBody = [regex]::Match($src, '(?s)static LRESULT CALLBACK CapProc\((.*?)\r?\n\}').Groups[1].Value
+if ($capBody -notmatch 'vk == VK_ESCAPE') {
+    $fail += '热键捕获框没有 Esc 分支（按 Esc 出不去，只剩标题栏 X）'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

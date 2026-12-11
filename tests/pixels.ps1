@@ -1,4 +1,4 @@
-# tests/pixels.ps1 — 画面门禁：抓真窗口，比「该变的变了、不该变的没变」。
+﻿# tests/pixels.ps1 — 画面门禁：抓真窗口，比「该变的变了、不该变的没变」。
 #
 # 为什么是**差分**而不是「墨占比」：这个程序的历史缺陷几乎都是
 # 「数据/视图变了，派生画面没跟上」（R63 的五处刷新、R64 的三处收尾漏点、
@@ -7,18 +7,23 @@
 # 而不是「某块区域有多少非底色像素」——后者与前者的相关性差，且随主题/主题色/字号
 # 抖动（第一版就是这么写的，一次合法的布局变化就让格子区从 13.2% 掉到 4.0%）。
 #
-# 四条断言，全部用键盘/托盘命令驱动，不猜坐标：
+# 五条断言，全部用键盘/托盘命令驱动，不猜坐标：
 #   0 静止：连抓两帧，全窗差异必须 ≈ 0。——这条是其余三条的前提：
 #     两帧无操作都能差 3%，别的阈值就毫无意义。
 #   1 悬停换格：VK_RIGHT 两次，每次之后标题区必须变。——R63/R59 的家族。
 #   2 换主题：深→浅，全窗必须大改；再切回深，必须回到原样。——绘制/主题整条路。
 #   3 清理失效项：悬停在第 0 格时删掉它的目标文件，IDM_SWEEP 之后标题必须换人。
 #     ——R64 的 SweepCmd 只落盘不除尾，死条目的名字会留在标题栏，这条会红。
+#   4 模态框的键盘闭环：开外观框（唯一能从外部打开的模态框，IDM_THEME_CUSTOM），
+#     静止 800ms 必须还在（先证它不会自己跑掉），**回车必须关掉**，再开一次 Esc 也必须关。
+#     ——模态骨架靠 RunModal 里的 IsDialogMessage，Tab/Enter/Esc 全从那来；
+#     这条路径此前没有任何门禁（属性框只能从格子石键菜单里开，从外面碰不到）。
 #
 # 以下三颗雷各验过一次（种下去必须红，拿掉必须绿）：
 #   1 ← RefreshHoverSpots(oh, og, FALSE)     方向键不复算悬停文字
 #   2 ← if (preset != THEME_CUSTOM) return;  预设永不生效
 #   3 ← if (removed) SaveConfig();           R64 那个真缺陷（清理只落盘）
+#   4 ← if (TRUE || !IsDialogMessageW(...))  模态框不接 IsDialogMessage
 #
 # 它**抓不到**什么（记下来，别以为它覆盖了）：PrintWindow 会强制整窗重画，
 # 所以「状态对、只是没发脏区」这类缺陷在这里是绿的——把 RefreshHoverSpots 里的
@@ -53,29 +58,33 @@ public static class PX {
     [DllImport("user32.dll")] public static extern bool EnumWindows(Proc p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, int f);
 }
 '@
 [PX]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null    # 物理像素：别拿被 125% 缩放糊过的位图
 
 $WM_KEYDOWN = 0x100; $WM_KEYUP = 0x101; $WM_COMMAND = 0x111
-$VK_RIGHT = 0x27; $VK_HOME = 0x24
+$VK_RIGHT = 0x27; $VK_HOME = 0x24; $VK_RETURN = 0x0D; $VK_ESCAPE = 0x1B
 $IDM_TRAY_SHOW = 1101; $IDM_SWEEP = 1105; $IDM_THEME_DARK = 1120; $IDM_THEME_LIGHT = 1121
+$IDM_THEME_CUSTOM = 1122
 
 $root = Split-Path -Parent $PSScriptRoot
 $dir = Join-Path ([IO.Path]::GetTempPath()) "claunch-pixels-$PID"
 if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 
-function Find-Main($procId) {
+function Find-Main($procId, $cls = 'ClaunchLauncherWnd') {
+    $script:found = [IntPtr]::Zero
     $null = [PX]::EnumWindows({
             param($h, $l)
             $sb = New-Object System.Text.StringBuilder 64
             if ([PX]::GetClassNameW($h, $sb, 64) -eq 0) { return $true }
-            if ($sb.ToString() -ne 'ClaunchLauncherWnd') { return $true }
+            if ($sb.ToString() -ne $cls) { return $true }
             $p = 0
             [PX]::GetWindowThreadProcessId($h, [ref]$p) | Out-Null
             if ($p -eq $procId) { $script:found = $h; return $false }
@@ -124,12 +133,23 @@ function Park-Cursor($w) {
     [PX]::SetCursorPos([int](($rr.L + $rr.R) / 2), [int](($rr.T + $rr.B) / 2)) | Out-Null
 }
 
+# 光标位置指纹：分辨「画面真没变」和「有人动了鼠标、悬停被重置」。
+# 这是真桌面，跑门禁的时候人还在用这台机器。
+function Mouse-Tag {
+    $p = New-Object PX+POINT
+    [PX]::GetCursorPos([ref]$p) | Out-Null
+    return "$($p.X),$($p.Y)"
+}
+
 # 稳定的一帧：连抓直到两帧相同（主题切换这种会重建整条 GDI，600ms 可能还在半途）
-function Capture-Stable($w, $bw, $bh, $tries = 6) {
+# -NoPark 只在「断言动作刚发生」那一拍用：Park-Cursor 会 SetCursorPos 造一次 WM_MOUSEMOVE，
+# 而鼠标一动 OnMouseMove 就按光标所在格重算悬停——键盘刚建立的悬停会被它清掉，抓回来的
+# 帧和动作前完全一样（0.00%），看起来像「画面没跟着键盘变」。R72 就是这么假红了三轮。
+function Capture-Stable($w, $bw, $bh, [switch]$NoPark) {
     Show-Panel $w
-    Park-Cursor $w
+    if (-not $NoPark) { Park-Cursor $w }
     $prev = Capture $w $bw $bh
-    for ($i = 1; $i -lt $tries; $i++) {
+    for ($i = 1; $i -lt 6; $i++) {
         Start-Sleep -Milliseconds 200
         $cur = Capture $w $bw $bh
         if ((PixelDiff $prev $cur 0 0 $bw $bh) -lt 0.05) { return $cur }
@@ -140,6 +160,9 @@ function Capture-Stable($w, $bw, $bh, $tries = 6) {
 
 # 两帧在区域内的差异：通道差之和 > 24 记一个不同点（抗 JPEG 式的抖动与色彩量化）
 function PixelDiff($a, $b, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
+    # 空帧会让下面的除法返回 $null，而调用处写的是 `-ge 0`/`-ne 0`——
+    # [double]$null 是 0，于是「测量坏了」永远表现为「画面没变」或「稳定」。硬拦。
+    if ($null -eq $a -or $null -eq $b) { throw 'PixelDiff 收到空帧（抓图失败）' }
     $n = 0; $d = 0
     for ($y = $y0; $y -lt $y1; $y += 2) {
         for ($x = $x0; $x -lt $x1; $x += 2) {
@@ -157,10 +180,15 @@ function PixelDiff($a, $b, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
 
 $fail = @()
 $shotNo = 0
+$script:sawHidden = $false
 # 上一轮遗留的进程会拿着全局单实例互斥体（claunch_single_instance），让新进程起了就退。
-# 只清本脚本自己临时目录里的那种，不动用户正在跑的实例。
+# 清的范围是所有**测试实例**（临时目录下的），不只是本脚本自己那个：e2e/smoke 跑完可能留
+# 一个在驻留（e2e 有一条就是测驻留），它既抢互斥体，又会自己跳出来抢前台——面板被抢
+# 前台后会隐藏，而隐藏窗口的 PrintWindow 只有旧帧，所有差异变 0%（R72 实录）。
+# 用户真正在跑的那个不进临时目录，不会被动到。
+$tmpRoot = [IO.Path]::GetTempPath()
 Get-Process claunch -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path -like '*claunch-pixels-*' } |
+    Where-Object { $_.Path -and $_.Path.StartsWith($tmpRoot, 'OrdinalIgnoreCase') } |
     Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 200
 $old = New-Object PX+POINT
@@ -232,30 +260,66 @@ try {
     if ($dStill -gt 0.3) { $fail += "两帧无操作画面差 $([Math]::Round($dStill,2))%（> 0.3%：界面自己在动或抓图不稳定，其余阈值无意义）" }
 
     # 1) 键盘换悬停：两次 VK_RIGHT，每次之后标题区都得变（悬停名字换了）
+    #    面板看不见的时候 PrintWindow 给的是旧帧，差异恒为 0——那和「真没变」长得一样。
+    #    所以每步先确认在屏，并且看见它掉出去就重来一次（本机同时跑着另一个启动器
+    #    CLaunch 4.10，它会抢前台把面板顶掉）
     $prev = $a1
     $dHover = @()
+    $hoverClean = 0
+    $script:unmeasured = @()
     for ($k = 0; $k -lt 2; $k++) {
-        [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]0x014D0001) | Out-Null
-        [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]0xC14D0001) | Out-Null
-        Start-Sleep -Milliseconds 250
-        $cap = Capture-Stable $w $bw $bh
-        $dHover += (PixelDiff $prev $cap $sx 0 $bw $ty)
+        $d = 0; $moved = 0; $clean = $false
+        for ($try = 0; $try -lt 3; $try++) {
+            Show-Panel $w; Park-Cursor $w
+            $before = Capture-Stable $w $bw $bh
+            $mt = Mouse-Tag
+            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_HOME, [IntPtr]0x01470001) | Out-Null
+            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
+            Start-Sleep -Milliseconds 120
+            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]0x014D0001) | Out-Null
+            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]0xC14D0001) | Out-Null
+            Start-Sleep -Milliseconds 250
+            $cap = Capture-Stable $w $bw $bh -NoPark
+            $d = PixelDiff $before $cap $sx 0 $bw $ty
+            if ($d -le 0.2 -and (Mouse-Tag) -ne $mt) {
+                $moved++
+                Write-Host "  (第 $($k+1) 步 try=$try：鼠标被别人动了，悬停被重置，两帧都无悬停——这一帧不算数)"
+                continue
+            }
+            Write-Host ("  [dbg k=$k try=$try] 标题 {0:N2}% 全窗 {1:N2}% fg={2} vis={3}" -f $d, (PixelDiff $before $cap 0 0 $bw $bh), ([PX]::GetForegroundWindow() -eq $w), [PX]::IsWindowVisible($w))
+            $clean = $true
+            if ($d -gt 0.2) { break }
+            if (![PX]::IsWindowVisible($w)) {
+                # 差异 0 且面板已不在屏上：这一帧不算数，重来
+                $script:sawHidden = $true
+                Write-Host "  (第 $($k+1) 步：捕捉时面板已隐藏，重试)"
+                continue
+            }
+            break                       # 面板在屏、差异却是 0：这才是真红
+        }
+        $dHover += $d
+        $hoverClean += $clean
         $prev = $cap
     }
     Write-Host ("悬停换格后标题区差异 {0:N2}% / {1:N2}%" -f $dHover[0], $dHover[1])
-    if ($dHover[0] -le 0.2 -or $dHover[1] -le 0.2) {
+    # 两次都没污染、却真的没变 → 红；两次都被鼠标搅了 → 未测量（不是措，是没量到）
+    if ($hoverClean -eq 2 -and ($dHover[0] -le 0.2 -or $dHover[1] -le 0.2)) {
         $fail += "方向键换格后标题区没变（{0:N2}% / {1:N2}%）：悬停起来了但标题没跟上" -f $dHover[0], $dHover[1]
+    } elseif ($hoverClean -lt 2) {
+        $script:unmeasured += "方向键换格（{0}/2 步被鼠标干扰）" -f (2 - $hoverClean)
     }
 
-    # 2) 换主题：深→浅必须大改，切回深必须回到原样
-    $dark = $prev
+    # 2) 换主题：深→浅必须大改，切回深必须回到原样。
+    #    基准要用「停好光标、无悬停」的那一帧：上一段结束时第 1 格还悬停着（键盘设的），
+    #    拿它当基准，切回来就只剩「悬停没了」这点差别 2.47%，看着像主题没还原。
+    $dark = Capture-Stable $w $bw $bh
     [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_THEME_LIGHT, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 300
     $light = Capture-Stable $w $bw $bh
     $dTheme = PixelDiff $dark $light 0 0 $bw $bh
     [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_THEME_DARK, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 300
-    $back = Capture-Stable $w $bw $bh
+    $back = Capture-Stable $w $bw $bh -NoPark
     $dBack = PixelDiff $dark $back 0 0 $bw $bh
     Write-Host ("换浅色差异 {0:N1}%  切回深色后与原来的差异 {1:N2}%" -f $dTheme, $dBack)
     if ($dTheme -lt 20) { $fail += "切浅色后整窗只变了 $([Math]::Round($dTheme,1))%（< 20%：主题没生效或没重绘）" }
@@ -267,18 +331,63 @@ try {
     [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
     Start-Sleep -Milliseconds 200
     Remove-Item $gone -Force
-    $before = Capture-Stable $w $bw $bh
+    $before = Capture-Stable $w $bw $bh -NoPark   # 悬停是上一行 HOME 建立的，别被 Park-Cursor 清掉
+    $mt2 = Mouse-Tag
     [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_SWEEP, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 1800   # 等那条「已清理 N 个」回执过期（FLASH_MS=1200），否则比的是回执不是悬停名
-    $after = Capture-Stable $w $bw $bh
+    $after = Capture-Stable $w $bw $bh -NoPark
     $dSweepTitle = PixelDiff $before $after $sx 0 $bw $ty
     $dSweepGrid = PixelDiff $before $after $sx $ty $bw $bh
     Write-Host ("清理悬停格之后 标题区 {0:N2}%  格子区 {1:N1}%" -f $dSweepTitle, $dSweepGrid)
-    if ($dSweepTitle -lt 0.1) {
+    $sweepClean = (Mouse-Tag) -eq $mt2
+    if (-not $sweepClean) { $script:unmeasured += '清理后重绘（鼠标被动了）' }
+    elseif ($dSweepTitle -lt 0.1) {
         $fail += "清理掉悬停格之后标题区没变（$([Math]::Round($dSweepTitle,2))%）：死条目的名字还留在标题栏"
     }
-    if ($dSweepGrid -lt 0.5) {
+    if ($sweepClean -and $dSweepGrid -lt 0.5) {
         $fail += "清理后格子区几乎没变（$([Math]::Round($dSweepGrid,1))%）：条目删了但格子没重绘"
+    }
+
+    # 4) 模态框的键盘闭环。先证明「静止也不会自己关」（否则下面的回车关窗是假绿），
+    #    再验回车关窗；最后开一次验 Esc 关窗（取消路径不能只剩标题栏 X）
+    function Send-Key($hwnd, $vk) {
+        [PX]::PostMessageW($hwnd, $WM_KEYDOWN, [IntPtr]$vk, [IntPtr]0x001C0001) | Out-Null
+        [PX]::PostMessageW($hwnd, $WM_KEYUP, [IntPtr]$vk, [IntPtr]0xC01C0001) | Out-Null
+        Start-Sleep -Milliseconds 400
+    }
+    [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_THEME_CUSTOM, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 700
+    $dlg = Find-Main $proc.Id 'ClaunchDialogWnd'
+    if ($dlg -eq [IntPtr]::Zero) {
+        $fail += "外观框没打开（WM_COMMAND $IDM_THEME_CUSTOM 无反应）：模态框的入口断了"
+    }
+    else {
+        Start-Sleep -Milliseconds 800
+        if (![PX]::IsWindow($dlg)) {
+            $fail += "外观框静止 800ms 自己关上了：模态骨架不对（回车那条断言会变成假绿）"
+        }
+        else {
+            Send-Key $dlg $VK_RETURN
+            if ([PX]::IsWindow($dlg)) {
+                $fail += "外观框里按回车没确认（窗口还在）：模态框的默认按钮没接上"
+            }
+            Write-Host "模态框：静止 800ms 仍在、回车后关闭"
+        }
+        # Esc 路径：再开一次（上一个已经关了）
+        if (![PX]::IsWindow($dlg)) {
+            [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_THEME_CUSTOM, [IntPtr]::Zero) | Out-Null
+            Start-Sleep -Milliseconds 700
+            $dlg2 = Find-Main $proc.Id 'ClaunchDialogWnd'
+            if ($dlg2 -eq [IntPtr]::Zero) {
+                $fail += "外观框第二次没打开（上一次关掉后状态没复位）"
+            }
+            else {
+                Send-Key $dlg2 $VK_ESCAPE
+                if ([PX]::IsWindow($dlg2)) {
+                    $fail += "外观框里按 Esc 没关（窗口还在）：取消路径只剩标题栏 X"
+                }
+            }
+        }
     }
 }
 catch {
@@ -296,7 +405,17 @@ finally {
 
 if ($fail) {
     $fail | ForEach-Object { Write-Host "FAIL $_" }
+    if ($script:sawHidden) {
+        Write-Host "（注意：本轮有捕捉发生在面板已隐藏时。本机同时跑着另一个启动器 CLaunch 4.10，" +
+                    "它会抢前台把面板顶掉；已重试三次，仍红则到那台机器上重跑一次确认后再改代码）"
+    }
     Write-Host "pixels FAILED: $($fail.Count) 项"
     exit 1
 }
-Write-Host 'pixels green: 静止不动、悬停跟手、主题生效、清理后重绘'
+if ($script:unmeasured.Count -gt 0) {
+    # 这不是绿：鼠标被外部动了，这几条根本没量到。用独立退出码，禁止“静默通过”。
+    $script:unmeasured | ForEach-Object { Write-Host "未测量 $_" }
+    Write-Host 'pixels INCONCLUSIVE：有断言没量到（鼠标在动），请重跑；不要当成通过'
+    exit 2
+}
+Write-Host 'pixels green: 静止不动、悬停跟手、主题生效、清理后重绘、模态框回车/ Esc'
