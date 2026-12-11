@@ -1005,6 +1005,18 @@ if ($capBody -notmatch 'vk == VK_ESCAPE') {
     $fail += '热键捕获框没有 Esc 分支（按 Esc 出不去，只剩标题栏 X）'
 }
 
+# 50 对话框的编辑框必须按字段容量设上限：不设就是 Win32 默认的 32767，而字段只有
+#    47/191/95/259 字。用户在框里打了 200 字参数、按确定，GetWindowTextW 静默截到 191——
+#    屏幕上看到一个值，存下去是另一个（命令行可能被截在引号中间，跑起来就错）。
+#    上限只有 OnDlgCreate 的建框循环一处，所以全文件计数必须恰好 1，且必须按 cch 算
+$limWrites = [regex]::Matches($src, 'EM_SETLIMITTEXT')
+if ($limWrites.Count -ne 1) {
+    $fail += "编辑框容量上限有 $($limWrites.Count) 处（应为 1，且在建框循环里）——有字段会静默截断输入"
+}
+if ($src -notmatch 'EM_SETLIMITTEXT, \(WPARAM\)\(c->f\[i\]\.cch - 1\)') {
+    $fail += '编辑框容量上限不是按字段容量算的（写死数字会和字段容量走偏）'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

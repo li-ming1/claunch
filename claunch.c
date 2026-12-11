@@ -4555,6 +4555,10 @@ static void OnDlgCreate(HWND h)
                                   ex, y, ew, S_(23), h,
                                   (HMENU)(INT_PTR)(ID_EDIT_BASE + i), g_inst, NULL);
         SendMessageW(ed, WM_SETFONT, (WPARAM)g_font, TRUE);
+        // 编辑框默认吃 32767 个字符，而字段只有 cch 那么长：超出部分在 OK 时被
+        // GetWindowTextW 静默截断（名称 47 字、参数 191 字）。把上限压到字段容量，
+        // 超了当场就不接受输入——看得见的拒绝，好过看不见的丢字
+        SendMessageW(ed, EM_SETLIMITTEXT, (WPARAM)(c->f[i].cch - 1), 0);
         c->ed[i] = ed;
         if (c->f[i].mode) {
             HWND b = CreateWindowExW(0, L"BUTTON",
