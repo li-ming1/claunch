@@ -59,6 +59,7 @@ public static class PX {
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -156,6 +157,13 @@ function Capture-Stable($w, $bw, $bh, [switch]$NoPark) {
         $prev = $cur
     }
     return $prev
+}
+
+# 窗还吃消息吗？WM_NULL 带 SMTO_ABORTIFHUNG：卡死或线程被阻塞时返回 0。
+# 画面「什么都不变」可能是真的没重绘，也可能是进程根本没在跑消息循环——两者必须先分开。
+function App-Alive($w) {
+    $r = [IntPtr]::Zero
+    return ([PX]::SendMessageTimeout($w, 0, [IntPtr]::Zero, [IntPtr]::Zero, 2, 400, [ref]$r) -ne [IntPtr]::Zero)
 }
 
 # 两帧在区域内的差异：通道差之和 > 24 记一个不同点（抗 JPEG 式的抖动与色彩量化）
@@ -281,30 +289,53 @@ try {
             Start-Sleep -Milliseconds 250
             $cap = Capture-Stable $w $bw $bh -NoPark
             $d = PixelDiff $before $cap $sx 0 $bw $ty
-            if ($d -le 0.2 -and (Mouse-Tag) -ne $mt) {
+            if ($d -le 0.02 -and (Mouse-Tag) -ne $mt) {
                 $moved++
                 Write-Host "  (第 $($k+1) 步 try=$try：鼠标被别人动了，悬停被重置，两帧都无悬停——这一帧不算数)"
                 continue
             }
-            Write-Host ("  [dbg k=$k try=$try] 标题 {0:N2}% 全窗 {1:N2}% fg={2} vis={3}" -f $d, (PixelDiff $before $cap 0 0 $bw $bh), ([PX]::GetForegroundWindow() -eq $w), [PX]::IsWindowVisible($w))
+            Write-Host ("  [dbg k=$k try=$try] 标题 {0:N2}% 格子 {4:N2}% 全窗 {1:N2}% fg={2} vis={3} alive={5}" -f $d, (PixelDiff $before $cap 0 0 $bw $bh), ([PX]::GetForegroundWindow() -eq $w), [PX]::IsWindowVisible($w), (PixelDiff $before $cap $sx $ty $bw $bh), (App-Alive $w))
             $clean = $true
-            if ($d -gt 0.2) { break }
+            if ($d -gt 0.02) { break }
             if (![PX]::IsWindowVisible($w)) {
                 # 差异 0 且面板已不在屏上：这一帧不算数，重来
                 $script:sawHidden = $true
                 Write-Host "  (第 $($k+1) 步：捕捉时面板已隐藏，重试)"
                 continue
             }
-            break                       # 面板在屏、差异却是 0：这才是真红
+            break                       # 面板在屏、差异却是 0：先记下，末了重跑这一步再定性
         }
         $dHover += $d
         $hoverClean += $clean
         $prev = $cap
     }
     Write-Host ("悬停换格后标题区差异 {0:N2}% / {1:N2}%" -f $dHover[0], $dHover[1])
-    # 两次都没污染、却真的没变 → 红；两次都被鼠标搅了 → 未测量（不是措，是没量到）
-    if ($hoverClean -eq 2 -and ($dHover[0] -le 0.2 -or $dHover[1] -le 0.2)) {
-        $fail += "方向键换格后标题区没变（{0:N2}% / {1:N2}%）：悬停起来了但标题没跟上" -f $dHover[0], $dHover[1]
+    # 标题区只换一个字（“记号0”→“记号1”），实测 2.03%；静止两帧实测 0.00%——阈值 0.02% 留了百倍余量。
+    # 某一步为 0 时不要立刻红：那也可能是那一次拍到了旧帧（实测 7 次里有 1 次）。
+    # 原样重跑那一步，仍为 0 才是「悬停起来了但标题没跟上」。
+    if ($hoverClean -eq 2 -and ($dHover[0] -le 0.02 -or $dHover[1] -le 0.02)) {
+        $k = if ($dHover[0] -le 0.02) { 0 } else { 1 }
+        for ($rt = 1; $rt -le 2 -and $dHover[$k] -le 0.02; $rt++) {
+            Show-Panel $w; Park-Cursor $w
+            $before = Capture-Stable $w $bw $bh
+            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_HOME, [IntPtr]0x01470001) | Out-Null
+            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
+            Start-Sleep -Milliseconds 120
+            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]0x014D0001) | Out-Null
+            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]0xC14D0001) | Out-Null
+            Start-Sleep -Milliseconds 250
+            $cap = Capture-Stable $w $bw $bh -NoPark
+            $dHover[$k] = PixelDiff $before $cap $sx 0 $bw $ty
+            $alive = App-Alive $w
+            Write-Host ("  第 $($k+1) 步重跑 $rt：标题 {0:N2}% 格子 {1:N2}% fg={2} alive={3}" -f $dHover[$k], (PixelDiff $before $cap $sx $ty $bw $bh), ([PX]::GetForegroundWindow() -eq $w), $alive)
+        }
+        if ($dHover[$k] -le 0.02 -and -not $alive) {
+            # 整窗一像素都没动、而且它不再回 WM_NULL：进程没在跑消息循环（或窗已死）。
+            # 这不是「标题没跟上」，是「没测到」——不要报绿，也不要报成产品缺陷。
+            $script:unmeasured += '方向键换格（窗不回 WM_NULL，屏上画面冻住）'
+        } elseif ($dHover[$k] -le 0.02) {
+            $fail += "方向键换格后标题区没变（{0:N2}% / {1:N2}%）：悬停起来了但标题没跟上" -f $dHover[0], $dHover[1]
+        }
     } elseif ($hoverClean -lt 2) {
         $script:unmeasured += "方向键换格（{0}/2 步被鼠标干扰）" -f (2 - $hoverClean)
     }
@@ -419,3 +450,4 @@ if ($script:unmeasured.Count -gt 0) {
     exit 2
 }
 Write-Host 'pixels green: 静止不动、悬停跟手、主题生效、清理后重绘、模态框回车/ Esc'
+
