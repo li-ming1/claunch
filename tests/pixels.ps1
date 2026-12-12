@@ -69,7 +69,8 @@ public static class PX {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, int f);
 }
 '@
-[PX]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null    # 物理像素：别拿被 125% 缩放糊过的位图
+[PX]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null
+. (Join-Path $PSScriptRoot 'uiquiet.ps1')    # 物理像素：别拿被 125% 缩放糊过的位图
 
 $WM_KEYDOWN = 0x100; $WM_KEYUP = 0x101; $WM_COMMAND = 0x111
 $VK_RIGHT = 0x27; $VK_HOME = 0x24; $VK_RETURN = 0x0D; $VK_ESCAPE = 0x1B
@@ -121,6 +122,7 @@ function Capture($w, $bw, $bh) {
 # 一次外部点击就会把面板收走（收走后 InvalidateRect 不产生 WM_PAINT，PrintWindow 抓到的是旧帧，
 # 所有差异都变 0%——和「画面真没变」分不开）。所以每步截图前先确认在屏、把光标钉回面板中央。
 function Show-Panel($w) {
+    Wait-UserIdle      # 人在干活就不动他的屏（见 tests/uiquiet.ps1）
     # IsWindowVisible 对“最小化了”的窗口照样回 true，而 PrintWindow 对最小化的窗口只回一张
     # 纯背景图——那一帧与“画面真没变”在差异比较里长得一模一样（都是 0.00%）：静止断言
     # 会假绿、变化断言会假红（R78 就因此假红过一次）。所以先把窗口恢复出来。
@@ -129,11 +131,9 @@ function Show-Panel($w) {
         Start-Sleep -Milliseconds 250
     }
     if ([PX]::IsWindowVisible($w) -and -not [PX]::IsIconic($w)) { return }
-    for ($t = 0; $t -lt 20; $t++) {
-        [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_TRAY_SHOW, [IntPtr]::Zero) | Out-Null
-        Start-Sleep -Milliseconds 150
-        if ([PX]::IsWindowVisible($w) -and -not [PX]::IsIconic($w)) { Start-Sleep -Milliseconds 300; return }
-    }
+    # 先试「显示但不激活」，不行才回落到命令（会抢一次前台）
+    [void](Show-PanelQuiet $w $IDM_TRAY_SHOW)
+    if ([PX]::IsWindowVisible($w) -and -not [PX]::IsIconic($w)) { Start-Sleep -Milliseconds 300; return }
     throw '面板中途被藏起来了，而且唤不回来'
 }
 

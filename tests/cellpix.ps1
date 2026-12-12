@@ -10,6 +10,10 @@
 # 自动消掉了，**不需要知道格子在哪、多大**：
 #   d(k) = PixelDiff(场景 k 条, 基线 0 条)   → 应当近似 k : 1 的直线
 # 只画第一格 → d(2)==d(1) 立刻红；12 格共用一个图标 → 相同路径与不同路径两张图一样 → 红。
+#
+# 不碰你的鼠标和焦点（规矩见 tests/uiquiet.ps1）：
+#   · 等到 1.5 秒没输入才动手；等不到就报「不碰屏幕」，不抢
+#   · 只显示不激活（SW_SHOWNOACTIVATE），拍完立刻隐藏，全程不调 SetCursorPos
 param([switch]$Keep)
 $ErrorActionPreference = 'Stop'
 
@@ -41,13 +45,13 @@ public static class CX {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, int f);
 }
 '@
 [CX]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null      # 物理像素，别拿被缩放过糊过的位图
+. (Join-Path $PSScriptRoot 'uiquiet.ps1')
 
-$WM_COMMAND = 0x111; $IDM_TRAY_SHOW = 1101; $IDM_EXIT = 1010
+$WM_COMMAND = 0x111; $IDM_EXIT = 1010
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('claunch-cellpix-' + $PID)
 if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
@@ -115,6 +119,7 @@ function Frame-Blank($c) {
 # 一趟完整旅程：写配置 → 启动 → 唤出 → 截图 → 菜单退出 → 等它退干净。
 # 只认「条目数」和「路径列表」，不碰任何内部状态。
 function Invoke-Scene([string[]]$paths) {
+    Wait-UserIdle                       # 人在干活就不动屏幕
     $rows = @('[Main]', 'Cell=96', 'Group=0', '[Groups]', 'G0=主组', '[Items]')
     for ($i = 0; $i -lt $paths.Count; $i++) { $rows += "I$i=格子$i|$($paths[$i])|0||" }
     [IO.File]::WriteAllText($iniPath, ($rows -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($true))
@@ -124,18 +129,16 @@ function Invoke-Scene([string[]]$paths) {
     for ($t = 0; $t -lt 60 -and $w -eq [IntPtr]::Zero; $t++) { Start-Sleep -Milliseconds 100; $w = Find-Main $p.Id }
     if ($w -eq [IntPtr]::Zero) { throw '主窗没出现（进程起了但没建窗？）' }
 
-    for ($t = 0; $t -lt 20; $t++) {
-        [CX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_TRAY_SHOW, [IntPtr]::Zero) | Out-Null
-        Start-Sleep -Milliseconds 150
-        if ([CX]::IsWindowVisible($w) -and -not [CX]::IsIconic($w)) { break }
-    }
-    if (-not [CX]::IsWindowVisible($w) -or [CX]::IsIconic($w)) { throw '面板唤不出来（IDM_TRAY_SHOW 发了 20 次仍不可见）' }
-    Start-Sleep -Milliseconds 500
+    # 只显示不激活：不抢前台也不改 Z 序。拍完就藏。
+    Show-Quiet $w
+    Start-Sleep -Milliseconds 600
+    if (-not [CX]::IsWindowVisible($w) -or [CX]::IsIconic($w)) { throw '面板叫不出来（SW_SHOWNOACTIVATE 之后仍不可见）' }
 
     $r = New-Object CX+RECT
     [CX]::GetWindowRect($w, [ref]$r) | Out-Null
     $bw = $r.R - $r.L; $bh = $r.B - $r.T
     $shot = Capture $w $bw $bh
+    Hide-Quiet $w
     if (Frame-Blank $shot) { throw '抓到一张空图：窗口不可见或没画出来' }
 
     [CX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_EXIT, [IntPtr]::Zero) | Out-Null
@@ -145,8 +148,7 @@ function Invoke-Scene([string[]]$paths) {
 }
 
 $old = New-Object CX+POINT
-[CX]::GetCursorPos([ref]$old) | Out-Null
-[CX]::SetCursorPos(0, 0) | Out-Null        # 把鼠标挪到窗外：不留悬停高亮，六张图才可比
+[CX]::GetCursorPos([ref]$old) | Out-Null        # 只为最后确认：本脚本一次都不 SetCursorPos
 try {
     $same = Join-Path $env:SystemRoot 'System32\notepad.exe'
     $diff3 = @('cmd.exe', 'notepad.exe', 'kernel32.dll' |
@@ -166,6 +168,8 @@ try {
     $scba = Invoke-Scene @($diff3[2], $diff3[1], $diff3[0])
     Write-Host '  同样的 3 条再来一次（量噪底）'
     $s3b = Invoke-Scene @($same, $same, $same)
+    Write-Host '  12 条（跨行、排满一屏）'
+    $s12 = Invoke-Scene (@($same) * 12)
 
     foreach ($s in @($s1, $s2, $s3, $sabc, $scba)) {
         if ($s.w -ne $s0.w -or $s.h -ne $s0.h) { $fail += "窗口尺寸不一致（$($s0.w)x$($s0.h) vs $($s.w)x$($s.h)）：占比不可比" }
@@ -200,9 +204,22 @@ try {
 
     # ③ 把三条顺序倒过来：内容总量不变，但画面必须变（位置承载了顺序）
     if ($dab -lt 0.05) { $fail += "倒序与正序画面差异只有 $([Math]::Round($dab,3))%（< 0.05%）：画的时候没看条目顺序" }
+
+    # ④ 排满 12 格：超出一屏的格子本来就不该画（要滚上去才看得见），所以不能要求线性。
+    #    能要求的是「多行都画了」：一行装 ~7 格，只画第一行的话隐含格数会在 7 附近。
+    $d12 = PixelDiff $s0.shot $s12.shot
+    $cells = $d12 / $d1
+    Write-Host ("12 条 {0:N3}%   隐含画了 {1:N2} 格（一行约 7 格；只画第一行的话会是 7 附近）" -f $d12, $cells)
+    if ($cells -lt 8.5) {
+        $fail += "12 条只隐含画出 $([Math]::Round($cells,2)) 格：跨行时没继续画（只画了第一行？）"
+    }
 }
 finally {
-    [CX]::SetCursorPos($old.X, $old.Y) | Out-Null
+    $now = New-Object CX+POINT
+    [CX]::GetCursorPos([ref]$now) | Out-Null
+    if ($now.X -ne $old.X -or $now.Y -ne $old.Y) {
+        Write-Host "  注意：鼠标从 $($old.X),$($old.Y) 变成了 $($now.X),$($now.Y)（本脚本没动它，是你的操作）" -ForegroundColor Yellow
+    }
     Get-Process claunch -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -and $_.Path.StartsWith($dir, 'OrdinalIgnoreCase') } |
         Stop-Process -Force -ErrorAction SilentlyContinue

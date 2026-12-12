@@ -111,6 +111,8 @@ $dst = Join-Path $dir 'claunch.exe'
 $ini = Join-Path $dir 'claunch.ini'
 Copy-Item $Exe $dst
 $fail = @()
+. (Join-Path $PSScriptRoot 'uiquiet.ps1')
+Wait-UserIdle      # 本脚本会唤出真窗口（且为量启动延迟不得不抢一次前台）：人正打字就先等着
 
 try {
     # ---- 场景 1：转义字段的磁盘往返（不变量 27）+ 干净退出 + 原子替换 ----

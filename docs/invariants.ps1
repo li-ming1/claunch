@@ -1093,6 +1093,17 @@ if ($isgBody -notmatch 'ViewDirty\(\);\s*\r?\n(?:\s*//.*\r?\n)*\s*ClampScroll\(\
     $fail += 'ItemSetGroup 不收钳滚动位（条目被挪走后整屏空白）'
 }
 
+# 55 门禁不许抢占用户的桌面。之前的画面门禁会 SetCursorPos 把鼠标拽走、用 IDM_TRAY_SHOW
+#    抢前台：测的东西是对的，代价是人还在打字就跳出一个大窗口、鼠标自己跑掉。
+#    规矩在 tests/uiquiet.ps1：真正调 SetCursorPos 的脚本必须同时等用户空闲。
+#    这里只看 P/Invoke 声明（`extern bool SetCursorPos`），不看注释里提到的名字。
+foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..\tests') -Filter *.ps1 -ErrorAction SilentlyContinue) {
+    $t = [IO.File]::ReadAllText($f.FullName)
+    if ($t -match 'extern\s+bool\s+SetCursorPos\s*\(' -and $t -notmatch 'Wait-UserIdle') {
+        $fail += "$($f.Name) 会移动物理鼠标却不等用户空闲（抢正在用电脑的人）"
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }
