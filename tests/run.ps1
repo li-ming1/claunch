@@ -48,7 +48,15 @@ if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) {
         if ($found) { break }
     }
     if (!$found) { throw "没有找到 vcvars64.bat / cl.exe：请在 VS 开发者命令行里跑，或把 VC 工具集装到 Program Files 下" }
-    $prefix = "call `"$found`" -arch=x64 -no_logo >nul 2>&1 && "
+    # 每次编译前 call 一遍 vsdevcmd 太贵：实测单次「vsdevcmd + cl」11.9 秒，而 cl 本身只占 1-2 秒。
+    # 19 个探针就是 19 次白付。改为跑一次把它的环境灌进本进程，之后直接调 cl。
+    $lines = cmd /c "call `"$found`" -arch=x64 -no_logo >nul 2>&1 && set" 2>$null
+    foreach ($line in $lines) {
+        $i = $line.IndexOf('=')
+        # `set` 里还有 =C: 这类以 = 开头的特殊变量，跳过
+        if ($i -gt 0) { Set-Item -Path "Env:$($line.Substring(0, $i))" -Value $line.Substring($i + 1) }
+    }
+    if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw "`"$found`" 跑完了但 PATH 上仍然没有 cl.exe" }
 }
 
 # 探针把临时文件写到 <仓库根>\tmp\（fmtfmt.c:125、libtest.c:44）。tmp/ 在 .gitignore 里，
@@ -62,16 +70,50 @@ $failed = @()
 # run.ps1 一次 parsefuzz 红），事后完全无法复盘。落到 tests/build/run.log（产物目录，不入库）
 $logPath = Join-Path $out 'run.log'
 [IO.File]::WriteAllText($logPath, "run.ps1 $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))`r`n")
+
+# 编译是这里唯一的开销：19 次 cl.exe × ~5 秒 ≈ 19 个探针的全部墙钟（跑探针本身各 ~0.3 秒，
+# 19 个加起来才 6 秒）。原来串行逐条编，实测 101 秒——和 canary 一样，钱花在脚手架不在检查。
+# 编译之间没有共享状态（各自一个 .obj、一个 .exe、一份编译日志），所以并发发出去；
+# 跑探针仍然串行：fmtfmt.c:125 和 libtest.c:44 会往同一个 tmp\ 里写文件，并发会互相踩。
+$ncpu = [Math]::Min(8, [Environment]::ProcessorCount)
+$cmds = @{}
+$clog = @{}
 foreach ($p in $probes) {
     $src = Join-Path $PSScriptRoot "$p.c"
     $exe = Join-Path $out "$p.exe"
     Remove-Item $exe -ErrorAction SilentlyContinue   # 先删旧 exe：编译失败但旧 exe 还在时，下面会把陈旧二进制当"通过"
-    $cmd = $prefix + "cl /nologo /std:c11 /W4 /O1 /MT /utf-8 `"$src`" /Fe:`"$exe`" /Fo:`"$out\\`" $libs"
-    $log = cmd /c $cmd 2>&1 | Out-String
+    $libs2 = $libs; $cmd = $prefix + "cl /nologo /std:c11 /W4 /O1 /MT /utf-8 `"$src`" /Fe:`"$exe`" /Fo:`"$out\\`" $libs2"
+    $cmds[$p] = $cmd
+    $clog[$p] = Join-Path $out "$p.compile.log"
+}
+$queue = [Collections.Generic.Queue[string]]::new()
+foreach ($p in $probes) { $queue.Enqueue($p) }
+$running = @()
+while ($queue.Count -or $running.Count) {
+    while ($queue.Count -and $running.Count -lt $ncpu) {
+        $p = $queue.Dequeue()
+        $running += Start-Process -FilePath cmd -ArgumentList ("/c " + $cmds[$p]) -NoNewWindow -PassThru `
+            -RedirectStandardOutput $clog[$p] -RedirectStandardError ($clog[$p] + '.err')
+    }
+    Start-Sleep -Milliseconds 100
+    $running = @($running | Where-Object { !$_.HasExited })
+}
+
+foreach ($p in $probes) {
+    $exe = Join-Path $out "$p.exe"
+    $log = [IO.File]::ReadAllText($clog[$p]) + [IO.File]::ReadAllText($clog[$p] + '.err')
     [IO.File]::AppendAllText($logPath, "=== $p (compile) `r`n$log`r`n")
     # build.ps1 把 /W4 的告警当错，而这里以前只看“exe 出没出来”：源码能让真构建报告警时报针却全绿
     # （R78 就出过：隐式声明 RowPitch 让 build.ps1 红，19 个探针照样绿）。编译告警在这里也算红。
     $warn = ($log -split "`r?`n") | Where-Object { $_ -match 'warning C\d+' }
+    # 有 error C 时别只报“有告警”：那条标签会把人指向错的地方（R87 实测：语法错也被归到告警）
+    if ($log -match 'error C\d+') {
+        Write-Host "FAIL $p （编译失败）"
+        Write-Host (($log.Trim() -split "`n" | Where-Object { $_ -match 'C\d+' } | Select-Object -Last 10) -join "`n")
+        Write-Host "（完整日志 $logPath）"
+        $failed += $p
+        continue
+    }
     if ($warn) {
         Write-Host "FAIL $p （编译有告警，/W4 约定必须清零）"
         $warn | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.Trim())" }
