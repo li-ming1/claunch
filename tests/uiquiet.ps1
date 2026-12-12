@@ -31,14 +31,19 @@ public static class UIQ {
 
 $script:UIQ_IDLE_MS = 1500
 
-# 等到用户空闲再动屏幕。等不到就抛——宁可这轮不测，也不抢正在干活的人的鼠标。
+# 等到用户空闲再动屏幕。等不到就 **exit 2**（不是 throw）：
+# 门禁的结局有三种——绿、红、没量到。用异常抛出来的话，调用方（e2e/pixels/cellpix）
+# 会以 rc=1 结束，和“真缺陷”长得一模一样：gate.ps1 会当成失败停在那里，
+# 而实际上一个字节都没测错。exit 2 是约定俗成的“未测量”（pixels.ps1 的未测量也是 2）。
+# exit 会把调用方的 finally 跑完（已实测），临时目录不会漏。
 function Wait-UserIdle([int]$IdleMs = $script:UIQ_IDLE_MS, [int]$TimeoutSec = 30) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ([UIQ]::IdleMs() -ge $IdleMs) { return }
         Start-Sleep -Milliseconds 200
     }
-    throw "你正在用电脑（$TimeoutSec 秒内没有 $($IdleMs)ms 空闲）：这一轮不碰屏幕，稍后重跑，或先歇一下"
+    Write-Host "未测量：你正在用电脑（$TimeoutSec 秒内没有 $($IdleMs)ms 空闲）——这轮不碰屏幕，稍后重跑" -ForegroundColor Yellow
+    exit 2
 }
 
 # 只显示、不激活、不动 Z 序。SW_SHOWNOACTIVATE=4，SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE

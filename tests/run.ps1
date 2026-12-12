@@ -16,6 +16,10 @@
 # 所以这里只做查找，找不到就明确报错。
 param([string[]]$Only)
 if ($args) { $Only = @($Only) + $args }   # -File 只绑第一个位置参数，其余在 $args（不合并就静默少跑）
+# `-Only a,b` 经 -File 传进来是**一个字符串** "a,b"，[string[]] 不会按逗号切；
+# 不切的话 $Only -contains 一条也匹配不上，于是“一个探针也没匹配上”。
+# canary.ps1 踩过同一个坑（那里当时被误判成“多编号不可用”而绕开了）。
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path $out)) { New-Item -ItemType Directory $out | Out-Null }
@@ -46,6 +50,12 @@ if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) {
     if (!$found) { throw "没有找到 vcvars64.bat / cl.exe：请在 VS 开发者命令行里跑，或把 VC 工具集装到 Program Files 下" }
     $prefix = "call `"$found`" -arch=x64 -no_logo >nul 2>&1 && "
 }
+
+# 探针把临时文件写到 <仓库根>\tmp\（fmtfmt.c:125、libtest.c:44）。tmp/ 在 .gitignore 里，
+# 干净 clone 上根本没有这个目录，两个探针就报「请从仓库根目录运行」——而且从别的目录
+# 调 run.ps1 也一样（探针的 cwd 是调用者的 cwd）。所以这里自己定 cwd、自己建目录。
+Set-Location (Split-Path $PSScriptRoot -Parent)
+New-Item -ItemType Directory -Force -Path (Join-Path (Get-Location) 'tmp') | Out-Null
 
 $failed = @()
 # 全量输出落盘：历史上有两次只看了末行就丢了证据（canary 一次「24 条全红」、

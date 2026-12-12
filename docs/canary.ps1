@@ -38,10 +38,13 @@ if ($Shards -gt 1 -and $Shard -lt 0) {
     $kids = @()
     for ($k = 0; $k -lt $Shards; $k++) {
         $f = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID-$k.txt"
-        $child = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'canary.ps1'), '-Shard', "$k", '-Shards', "$Shards")
-        # 逗号值在 -File 下会粘成一个字符串传给 [string[]]，子进程自己再拆
-        if ($Only.Count) { $child += @('-Only', ($Only -join ',')) }
-        $kids += [pscustomobject]@{ k = $k; f = $f; p = (Start-Process pwsh -ArgumentList $child -RedirectStandardOutput $f -RedirectStandardError "$f.err" -PassThru -WindowStyle Hidden) }
+        # `-WindowStyle Hidden` 起的子进程没有控制台，它会把 Write-Host 写进文件的字节按
+        # **ANSI 代码页（这里 936/GBK）**编码，父进程再按 UTF-8 读 → 中文全变乱码。
+        # 判定逻辑只看 ASCII，所以乱码不报红，只是人看 FAIL 理由时全是问号。
+        # 用 -Command 包一层把子进程的输出编码定成 UTF-8。
+        $onlyArg = if ($Only.Count) { " -Only '$($Only -join ',')'" } else { '' }
+        $cmd = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); & '$(Join-Path $PSScriptRoot 'canary.ps1')' -Shard $k -Shards $Shards$onlyArg"
+        $kids += [pscustomobject]@{ k = $k; f = $f; p = (Start-Process pwsh -ArgumentList @('-NoProfile', '-Command', $cmd) -RedirectStandardOutput $f -RedirectStandardError "$f.err" -PassThru -WindowStyle Hidden) }
     }
     $done = 0; $total = -1; $badShard = 0
     foreach ($kid in $kids) {
@@ -67,15 +70,24 @@ if ($Shards -gt 1 -and $Shard -lt 0) {
     exit 0
 }
 
-# 副本：所有源码与文档（不要 .git、不要产物）。仓库不到 1MB，拷一份比写备份/回滚逻辑便宜得多
+# 副本：所有源码与文档（不要 .git、不要产物，也不要 .gitignore 里那几类）。
+# 这里曾写着「仓库不到 1MB，拷一份比写备份/回滚逻辑便宜得多」——然后 tmp/ 里攒了 115MB
+# 探针垃圾（verify/sf1/sf2/size），89 颗雷每颗都在拷它：canary 从 ~2 分钟涨到 8 分钟，
+# 而耗时涨了不会报红，只会让人开始挑着跑。所以下面还带一条体积自检。
 $work = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID"
-$skip = '\\.git\\|\\obj\\|\\bin\\'
+$skip = '\\.git\\|\\obj\\|\\bin\\|\\tmp\\|\\.vs\\|\\.vscode\\|\.exe$|\.obj$|\.pdb$|\.ilk$|\.exp$|\.lib$|\.bmp$'
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-foreach ($f in @(Get-ChildItem -Path $root -Recurse -File | Where-Object {
-            $_.FullName -notmatch $skip -and $_.Extension -ne '.exe' })) {
+foreach ($f in @(Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.FullName -notmatch $skip })) {
     $dst = Join-Path $work $f.FullName.Substring($root.Length + 1)
     New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
     Copy-Item $f.FullName $dst
+}
+$copied = @(Get-ChildItem -Path $work -Recurse -File)
+$copiedMB = [math]::Round((($copied | Measure-Object Length -Sum).Sum / 1MB), 1)
+# 副本应当是「源码 + 文档」量级（~1MB）。爆了就是 skip 规则漏了新的产物目录，
+# 而那不会报红、只会拖慢每一颗雷——耗时没人盯着，人就开始挑着跑。
+if ($copiedMB -gt 8 -or $copied.Count -gt 400) {
+    Write-Host "注意：副本有 $copiedMB MB / $($copied.Count) 个文件，skip 规则可能漏了产物目录（不影响结论，只是每一颗雷都在多拷）" -ForegroundColor Yellow
 }
 $inv = Join-Path $work 'docs/invariants.ps1'
 Set-Location $work

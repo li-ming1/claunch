@@ -15,12 +15,18 @@
 验证三件套（每轮结束前必须全绿）：
 
 ```bat
-build.ps1                                   :: 唯一构建入口；体积红线 ≤ 100000（当前值看构建输出）
-pwsh -File docs\invariants.ps1              :: 架构不变量（编号清单以 ARCHITECTURE.md 第 4 节为准）
-pwsh -File docs\canary.ps1                  :: 门禁自检：每颗雷必须让对应不变量变红（默认分 4 片并行）
+pwsh -File tests\gate.ps1                  :: 一轮完整门禁：九道门串起来跑，逐项计时 + 总账（推荐）
+pwsh -File tests\gate.ps1 -NoReal          :: 只跑到 19 个探针（不需要桌面会话，CI 能跑）
+pwsh -File build.ps1                       :: 单跑：唯一构建入口；体积红线 ≤ 100000（当前值看构建输出）
+pwsh -File docs\invariants.ps1             :: 单跑：架构不变量（编号清单以 ARCHITECTURE.md 第 4 节为准）
+pwsh -File docs\canary.ps1                 :: 单跑：门禁自检，每颗雷必须让对应不变量变红（默认分 4 片）
 pwsh -File docs\canary.ps1 -Shards 1 -Only 8,22  :: 只跑几条、不分片，调试用
-pwsh -File tests\run.ps1                    :: 行为门禁（tests/ 全部纯函数探针，CI 同命令）
+pwsh -File tests\run.ps1                   :: 单跑：19 个纯函数探针（CI 同命令）
 ```
+
+三种结局（exit code 约定，全仓遵守）：**0 = 绿**、**1 = 红（有问题）**、**2 = 没量到**
+（人在用电脑 / 断言无法测量）。`gate.ps1` 对 2 既不报绿也不报红——报绿就是假绿，
+报红就教人以后忽视红。
 
 > 计数不写死在文档里：这里曾写着「不变量 1–28」「当前 96256」，两处都漂过好几轮。
 > 想知道现在有几条、多大，看 `invariants.ps1` 的第一行输出与 `ARCHITECTURE.md` 第 4 节。
@@ -95,6 +101,49 @@ pwsh -File docs\callmap.ps1                  :: 看跨段调用图 / 反向依�
   `FAIL: 分片漏了或重了——各片共跑了 2 颗，应有 1 颗`。
 - **没验证到的**：构造“漏片 + `-Only`”这个组合时没能干净复现（多次尝试的失败形态都
   靠别的原因先红了），所以这条守卫对“漏”的牙只由上面那次意外事故支撑。
+
+## R85 一轮门禁一个命令（`tests/gate.ps1`）+ 三种结局 + 四项测试设施缺陷
+
+- **起因**：R84 把 canary 分片了，但“一轮门禁多久”仍然没人知道——它是六七个各自独立的
+  脚本，只能跑一次再肉眼加时间。R83 我自己就因为“太贵”四次只跑单颗雷。
+- **做法**：`tests/gate.ps1` 把九道门串起来，逐项计时、末尾给总账；红了就停（同一个缺陷上
+  多跑三分钟只会增加噪音）；`exit 2` 的项记作“未测量”，既不报绿也不报红。
+
+实测（本机 4 核，全程 9 项）：
+
+```
+  build            7.3s  PASS
+  invariants       1.9s  PASS
+  canary         173.6s  PASS     <- R84 前 485s（未分片时 ~780s）
+  probes         119.7s  PASS     <- 19 个探针，一探针一次 cl
+  e2e             22.4s  PASS
+  journey          7.8s  PASS
+  smoke            3.9s  PASS
+  pixels          20.9s  PASS
+  cellpix         12.0s  PASS
+  合计 9 项，369.7 秒（6.2 分钟）
+```
+
+- **改法产出的四项缺陷（全是“沿用旧假设”）**：
+  1. `Wait-UserIdle` 人正用电脑时 `throw` → 调用方以 **rc=1** 结束，和“真缺陷”长得
+     一模一样：gate.ps1 会报红、会停。改 `exit 2`（约定：0 绿 / 1 红 / 2 没量到），
+     并实测 `exit` 会把调用方的 `finally` 跑完（临时目录不漏）。
+  2. canary 的副本过滤只挡 `.git|obj|bin`，而注释还写着“仓库不到 1MB”。实际 `tmp/`
+     里攒了 **115MB** 探针垃圾，89 颗雷每颗都在拷：**485s**。按 .gitignore 补齐过滤
+     后 **174s**，另加副本体积自检（>8MB 或 >400 文件就提醒），牙：造 12MB 垃圾并撤掉
+     `\tmp\` 规则 → `注意：副本有 13.2 MB / 58 个文件`。
+  3. **干净 clone 上 fmtfmt 与 libtest 会红**：它们写 `tmp\*.txt`，而 `tmp/` 在 .gitignore
+     里，fresh clone 没这个目录；探针只报“请从仓库根目录运行”，两件事叠在一起。
+     `run.ps1` 改为自己 `Set-Location` 到仓库根并建 `tmp/`。实测：删掉 tmp + 从 `D:\`
+     调用 → `PASS fmtfmt / PASS libtest`。
+  4. `run.ps1 -Only a,b` 与 canary 同一个坑：`-File` 传进来是一个字符串，不拆逗号就
+     “一个探针也没匹配上”。两个脚本都改成先 `-split ','`。
+  5. 顺手：canary 分片子进程带 `-WindowStyle Hidden` 时没有控制台，Write-Host 写进重定向
+     文件的字节是 **ANSI（936/GBK）**，父进程按 UTF-8 读 → 中文全乱码。判定只看 ASCII，
+     所以乱码不报红，只是人看 FAIL 理由时全是问号。修法：子进程用 `-Command` 包一层
+     `[Console]::OutputEncoding = UTF8`。
+- **没验证到的**：4 核以上能不能再把 canary 压到 1 分钟（8 片未测）；CI 的 2 核机器上
+  分片会不会反而更慢。
 
 ## 待办（按价值排序，均已核实存在）
 
