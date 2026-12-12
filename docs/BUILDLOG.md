@@ -1,3 +1,13 @@
+## R90 — 敌意配置探针（seqtest FuzzIni）；不变量 58 当天抓到清单谎名
+
+- `tests/seqtest.c` 新增 `FuzzIni()`：40 轮 × 5 种破坏（截断/头部清零/翻位/撑爆/纯垃圾），
+  每轮 `LoadConfig()` 后跑 `CheckAll()` + 兜底组/当前组/`.bak` 逐字节契约。
+  牙：把 `CopyFileW(g_ini, bak, FALSE)` 短路成 `if (0 && …)`，两颗雷当场炸。
+- 不变量 58 报 `PillOn`（清单第 37 条）在代码里不存在 → 真实实现是
+  `DrawSettingsItem` 里 `on = g_dock - IDS_DOCK_OFF` 现算，已改。
+- 58 号雷原来种的是 `FindDumpbin2`，与 BUILDLOG 里的反例撞成两次 → 「种雷还是绿」，
+  换成一个仓库里不存在的名字才炸（连注释里都不能写它）。规则洞（语料含散文）记在 BACKLOG。
+- 门禁：9/9 绿，build 99328 B 零告警。
 ## R89 — 不变量 58（清单与代码同步）；另修两处门禁自身缺陷
 
 - 逐行取 `docs/ARCHITECTURE.md` 的反引号标识符（399 个；整文件正则会取到 428 个，

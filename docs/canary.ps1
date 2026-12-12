@@ -195,7 +195,7 @@ $canaries = @(
 @{ N = '56 函数改名后摘取式空转'; M = 'replace'; F = 'claunch.c'; Find = 'static void UpdateCell(void)'; Rep = 'static void UpdateCellX(void)'; E = '摘取式没命中' }
 # 57 的雷：AlignScrolls 不再对切组备忘递归对齐——R78 只修了当前滚位，拉宽后切组首行依旧被切
 @{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
-@{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `FindDumpbin2` 与 `claunch.c:99999` 均查不到。'; E = 'ARCHITECTURE 里的' }
+@{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `QqGhost9x` 查不到。'; E = 'ARCHITECTURE 里的' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

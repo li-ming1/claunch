@@ -319,6 +319,84 @@ static void SelfTest(void)
     if (!teeth) { printf("FAIL  自检：视图缓存的陈旧值没被抓住（属性没牙齿）\n"); g_fail++; }
 }
 
+// 敌意配置：把一份好配置弄坏再 LoadConfig。查的是 hostile input → 派生状态 这层：
+// 前面的随机序列只喂它自己产生的正常输入，坏文件只有 e2e 里三板（gap/blank/lsb）。
+// 契约（LoadConfig 末尾）：至少一组、当前组在界内、视图/滚位自洽；而「一条都没读
+// 出来」不等于「删干净」——原文必须原样落在 .bak 里。
+static BOOL RdAll(const WCHAR *p, BYTE **out, DWORD *n)
+{
+    HANDLE f = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 1 << 20) { CloseHandle(f); return FALSE; }
+    BYTE *b = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)sz.QuadPart + 1);
+    DWORD got = 0;
+    BOOL ok = b && ReadFile(f, b, (DWORD)sz.QuadPart, &got, NULL) && got == (DWORD)sz.QuadPart;
+    CloseHandle(f);
+    if (!ok) { if (b) HeapFree(GetProcessHeap(), 0, b); return FALSE; }
+    *out = b; *n = got;
+    return TRUE;
+}
+
+static BOOL WrAll(const WCHAR *p, const BYTE *b, DWORD n)
+{
+    HANDLE f = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    DWORD put = 0;
+    BOOL ok = WriteFile(f, b, n, &put, NULL) && put == n;
+    CloseHandle(f);
+    return ok;
+}
+
+static void FuzzIni(void)
+{
+    WCHAR bak[MAX_PATH];
+    if (!IniSibling(bak, ACNT(bak), BAKNAME)) { printf("FAIL  敌意配置：算不出 .bak 路径\n"); g_fail++; return; }
+    for (int r = 0; r < 40; r++) {
+        SaveConfig();                       // 每轮都从一份好配置出发
+        BYTE *b = NULL; DWORD n = 0;
+        if (!RdAll(g_ini, &b, &n) || n < 32) { printf("FAIL  敌意配置：读不回刚写的配置\n"); g_fail++; return; }
+        int kind = r % 5;
+        DWORD len = n;
+        switch (kind) {
+        case 0: len = n / 2; break;                         // 从中间截断
+        case 1: for (DWORD i = 0; i < 8; i++) b[i] = 0; break;   // 头部（BOM/首行）清零
+        case 2: b[Rnd() % n] ^= 0x5A; break;                // 随机翻一位（可能仍然合法）
+        case 3: {                                            // 撑爆：追加 400 行条目
+            static const char pad[] = "I200=|C:\\x.exe|0||\r\n";
+            DWORD extra = 400 * (DWORD)(sizeof pad - 1);
+            BYTE *big = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n + extra);
+            if (!big) { HeapFree(GetProcessHeap(), 0, b); printf("FAIL  敌意配置：分配不出追加缓冲\n"); g_fail++; return; }
+            memcpy(big, b, n);
+            for (int k = 0; k < 400; k++) memcpy(big + n + k * (sizeof pad - 1), pad, sizeof pad - 1);
+            HeapFree(GetProcessHeap(), 0, b);
+            b = big; len = n + extra;
+            break;
+        }
+        case 4: len = 200; if (len > n) len = n;
+                for (DWORD i = 0; i < len; i++) b[i] = 0xFF; break;   // 纯垃圾
+        }
+        if (!WrAll(g_ini, b, len)) { HeapFree(GetProcessHeap(), 0, b); printf("FAIL  敌意配置：写不进坏配置\n"); g_fail++; return; }
+        DeleteFileW(bak);                    // 每轮清一次，验证「坏文件会留底」不是上一轮残留
+        g_op = -1; g_step = -1;
+        LoadConfig();
+        CheckAll();
+        Chk(g_nGroups >= 1, "敌意配置后没有兜底分组", g_nGroups, 1);
+        Chk(g_curGroup >= 0 && g_curGroup < g_nGroups, "敌意配置后当前组越界", g_curGroup, g_nGroups);
+        if (kind == 3 || kind == 4) {       // 装不下 / 一条也读不懂 = 产品自己丢了东西
+            Chk(GetFileAttributesW(bak) != INVALID_FILE_ATTRIBUTES,
+                "配置读不懂/装不下，却没留 .bak", kind, 0);
+            BYTE *bb = NULL; DWORD bn = 0;
+            if (RdAll(bak, &bb, &bn)) {
+                Chk(bn == len && (bn == 0 || memcmp(bb, b, bn) == 0), "留底的不是原文", (int)bn, (int)len);
+                HeapFree(GetProcessHeap(), 0, bb);
+            }
+        }
+        HeapFree(GetProcessHeap(), 0, b);
+    }
+    Reset();                                 // 立刻回到干净状态
+}
+
 int main(int argc, char **argv)
 {
     static const unsigned seeds[] = { 1u, 0x1234567u, 0xC0FFEEu, 0xBADF00D0u };
@@ -365,6 +443,7 @@ int main(int argc, char **argv)
             if (step % 97 == 96) RoundTrip("落盘再读回，状态变了");
         }
     }
+    FuzzIni();
     printf("%s  seqtest checked %d 步, fail=%d\n", g_fail ? "FAIL" : "PASS", g_checked, g_fail);
     return g_fail ? 1 : 0;
 }
