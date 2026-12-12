@@ -186,13 +186,13 @@ int main(void)
         ViewRebuild();
         Chk(ViewCount() == 1, "前提：当前组视图只该有一条（否则本段没测到换组）",
             ViewCount(), 0, 0);
-        ItemSetGroup(b, 0);                      // 换成当前组：缓存必须作废
-        Chk(!g_viewValid, "ItemSetGroup 没作废视图缓存（视图停在旧成员表上）",
-            g_viewValid, 0, 0);
-        ViewRebuild();
-        Chk(ViewCount() == 2, "换组后视图没跟着长（条目归属变了、屏幕还是旧排布）",
+        ItemSetGroup(b, 0);                      // 换成当前组：缓存要么作废、要么已经是新的
+        // 不许“脏但还没人重建”之后又拿旧表：ClampScroll 会顺手把视图重建一遍，
+        // 所以这里允许它是 valid，但内容必须是新的（比只看“作废了没”更直接）
+        if (!g_viewValid) ViewRebuild();
+        Chk(ViewCount() == 2, "ItemSetGroup 后视图停在旧成员表上（屏幕与数据不一致）",
             ViewCount(), 0, 0);
-        g_checked += 3;
+        g_checked += 2;
     }
 
     // ⑩ 换屏降 DPI 后滚位必须收钳（R77）。行高 = S_(g_cellBase) 随 DPI 变，屏幕能

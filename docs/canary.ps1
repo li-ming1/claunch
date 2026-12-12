@@ -133,6 +133,8 @@ $canaries = @(
 # 所以除期望消息外还会带出别的红。这正好就是「有人手一栗删了收钳」的真实形态。
 @{ N = '53 换屏不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = "    ClampScroll();`r`n    ClampGrpScroll();"; Rep = ''; E = 'OnDpiChanged 不收钳滚动位' }
 @{ N = '53 换屏不重算栅格'; M = 'replace'; F = 'claunch.c'; Find = "    UpdateCell();`r`n    // 行高与侧栏行高"; Rep = '    // 行高与侧栏行高'; E = 'OnDpiChanged 不重算栅格' }
+@{ N = '54 换栅格不对齐滚位'; M = 'replace'; F = 'claunch.c'; Find = '    g_scroll = g_scroll / RowPitch() * RowPitch();'; Rep = ''; E = 'UpdateCell 不对齐滚动位' }
+@{ N = '54 换组不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = "只是派生的第二样是滚位`r`n    ClampScroll();"; Rep = '只是派生的第二样是滚位（雷）'; E = 'ItemSetGroup 不收钳滚动位' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。

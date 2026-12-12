@@ -58,6 +58,8 @@ public static class PX {
     [DllImport("user32.dll")] public static extern bool EnumWindows(Proc p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -119,13 +121,34 @@ function Capture($w, $bw, $bh) {
 # 一次外部点击就会把面板收走（收走后 InvalidateRect 不产生 WM_PAINT，PrintWindow 抓到的是旧帧，
 # 所有差异都变 0%——和「画面真没变」分不开）。所以每步截图前先确认在屏、把光标钉回面板中央。
 function Show-Panel($w) {
-    if ([PX]::IsWindowVisible($w)) { return }
+    # IsWindowVisible 对“最小化了”的窗口照样回 true，而 PrintWindow 对最小化的窗口只回一张
+    # 纯背景图——那一帧与“画面真没变”在差异比较里长得一模一样（都是 0.00%）：静止断言
+    # 会假绿、变化断言会假红（R78 就因此假红过一次）。所以先把窗口恢复出来。
+    if ([PX]::IsIconic($w)) {
+        [PX]::ShowWindow($w, 9) | Out-Null          # 9 = SW_RESTORE
+        Start-Sleep -Milliseconds 250
+    }
+    if ([PX]::IsWindowVisible($w) -and -not [PX]::IsIconic($w)) { return }
     for ($t = 0; $t -lt 20; $t++) {
         [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_TRAY_SHOW, [IntPtr]::Zero) | Out-Null
         Start-Sleep -Milliseconds 150
-        if ([PX]::IsWindowVisible($w)) { Start-Sleep -Milliseconds 300; return }
+        if ([PX]::IsWindowVisible($w) -and -not [PX]::IsIconic($w)) { Start-Sleep -Milliseconds 300; return }
     }
     throw '面板中途被藏起来了，而且唤不回来'
+}
+
+# 把悬停调到第 n 格：HOME 真的会把悬停拉回 0（claunch.c 的 `if (w == VK_HOME) nc = 0;`），
+# 所以必须 HOME + n 次 RIGHT 才会停在第 n 格。只发一次 RIGHT 的话每一步都回到第 1 格，
+# 从第 1 步起标题区永远不会变——那条断言以前是“靠拍到旧帧”意外绿的（见 R78）。
+function Move-Hover($w, $n) {
+    [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_HOME, [IntPtr]0x01470001) | Out-Null
+    [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
+    Start-Sleep -Milliseconds 120
+    for ($r = 0; $r -lt $n; $r++) {
+        [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]0x014D0001) | Out-Null
+        [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]0xC14D0001) | Out-Null
+        Start-Sleep -Milliseconds 80
+    }
 }
 
 function Park-Cursor($w) {
@@ -146,6 +169,22 @@ function Mouse-Tag {
 # -NoPark 只在「断言动作刚发生」那一拍用：Park-Cursor 会 SetCursorPos 造一次 WM_MOUSEMOVE，
 # 而鼠标一动 OnMouseMove 就按光标所在格重算悬停——键盘刚建立的悬停会被它清掉，抓回来的
 # 帧和动作前完全一样（0.00%），看起来像「画面没跟着键盘变」。R72 就是这么假红了三轮。
+# 空帧判别：均匀一整片 = 没拓到内容，不是“没变化”。采样而不是数完整个位图（850×650×4
+# 全数一遍要几百毫秒，这里只调当前断言）。
+function Frame-Blank($c) {
+    $same = 0; $n = 0
+    $bw = [int]($c.stride / 4)
+    $bh = [int]($c.bytes.Length / $c.stride)
+    for ($y = 0; $y -lt $bh; $y += 17) {
+        for ($x = 0; $x -lt $bw; $x += 13) {
+            $i = $y * $c.stride + $x * 4
+            $n++
+            if ($c.bytes[$i] -eq $c.bytes[0] -and $c.bytes[$i + 1] -eq $c.bytes[1]) { $same++ }
+        }
+    }
+    return ($n -gt 0 -and ($same / $n) -gt 0.98)
+}
+
 function Capture-Stable($w, $bw, $bh, [switch]$NoPark) {
     Show-Panel $w
     if (-not $NoPark) { Park-Cursor $w }
@@ -153,8 +192,12 @@ function Capture-Stable($w, $bw, $bh, [switch]$NoPark) {
     for ($i = 1; $i -lt 6; $i++) {
         Start-Sleep -Milliseconds 200
         $cur = Capture $w $bw $bh
+        if ((Frame-Blank $cur) -or (Frame-Blank $prev)) { $prev = $cur; continue }   # 空帧不能当“稳定”
         if ((PixelDiff $prev $cur 0 0 $bw $bh) -lt 0.05) { return $cur }
         $prev = $cur
+    }
+    if (Frame-Blank $prev) {
+        throw '抓图是空帧（窗口最小化或被完全遮挡）：这一帧什么也没量到，不能当中“没变化”'
     }
     return $prev
 }
@@ -281,11 +324,7 @@ try {
             Show-Panel $w; Park-Cursor $w
             $before = Capture-Stable $w $bw $bh
             $mt = Mouse-Tag
-            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_HOME, [IntPtr]0x01470001) | Out-Null
-            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
-            Start-Sleep -Milliseconds 120
-            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]0x014D0001) | Out-Null
-            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]0xC14D0001) | Out-Null
+            Move-Hover $w ($k + 1)
             Start-Sleep -Milliseconds 250
             $cap = Capture-Stable $w $bw $bh -NoPark
             $d = PixelDiff $before $cap $sx 0 $bw $ty
@@ -318,11 +357,7 @@ try {
         for ($rt = 1; $rt -le 2 -and $dHover[$k] -le 0.02; $rt++) {
             Show-Panel $w; Park-Cursor $w
             $before = Capture-Stable $w $bw $bh
-            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_HOME, [IntPtr]0x01470001) | Out-Null
-            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
-            Start-Sleep -Milliseconds 120
-            [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_RIGHT, [IntPtr]0x014D0001) | Out-Null
-            [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_RIGHT, [IntPtr]0xC14D0001) | Out-Null
+            Move-Hover $w ($k + 1)
             Start-Sleep -Milliseconds 250
             $cap = Capture-Stable $w $bw $bh -NoPark
             $dHover[$k] = PixelDiff $before $cap $sx 0 $bw $ty

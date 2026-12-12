@@ -474,6 +474,7 @@ static void HotkeyRetry(void);                    // 热键失效时补注册（
 static void SaveConfig(void);
 static void Notify(const WCHAR *text);              // 回执唯一通道：面板可见闪标题栏/隐藏走气球（UndoCmd 在它定义前用）
 static void NotifyFmt(const WCHAR *fmt, ...);        // 同上，要带数字时用（容量上限）
+static int RowPitch(void);                          // UpdateCell 要拿它对齐滚位，定义在后面
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
@@ -933,6 +934,12 @@ static void UpdateCell(void)
     g_gapR = (g_cw - g_sideW - (g_cols - 1) * g_gap) - g_cols * g_cell;
     if (g_gapR < 0) g_gapR = 0;   // g_cell 撞 8px 下限钳制时可能为负：放弃摊平
     g_slots = g_cols * Rows();   // 每帧命中/绘制/滚动钳制直接读缓存
+    // 行距变了（换屏/改窗口宽/Ctrl+滚轮缩放格子）：滚位必须重新对齐到新行边界。
+    // 不对齐的话 g_scroll 停在旧行距的整数倍上，那个差距会**永久**留在画面里——
+    // 首行被切开、末行露半截，而滚轮步长也是行距的整数倍，再怎么滚也只能平移不
+    // 能擦掉它（只有滚回 0 才消失）。一个像素的窗口宽度变化就能触发。
+    g_scroll = g_scroll / RowPitch() * RowPitch();
+    g_scrollTo = g_scroll;       // 正在缓动的目标也得落在行上
     UpdateBtnRects();            // 标题栏按钮随窗口宽度重定位
 }
 
@@ -1878,6 +1885,10 @@ static void ItemSetGroup(int ii, int group)
     if (ii < 0 || ii >= g_nItems) return;
     g_items[ii].group = group;
     ViewDirty();
+    // 换组会改变当前组的成员数，而滚动上限是成员数的函数：条目被拖走/删组重编号
+    // 后视图变短，旧滚位就悬在内容上方（整屏空白，得自己滚回去才看得见东西）。
+    // R64/R68 的规矩在这里同样是“换内容→重算派生”，只是派生的第二样是滚位
+    ClampScroll();
 }
 
 // 把格子 ii 改指向 path 的新程序：取名、换目标、清参数/提示、丢旧图标。

@@ -1077,6 +1077,22 @@ if ($dpiBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
     $fail += 'OnDpiChanged 不收钳滚动位（像素尺寸不变的 DPI 切换不走 OnSize，会滚过尾部）'
 }
 
+# 54 滚动位是“行高中子 + 内容长度”的派生量。两处写点漏了重算：
+#    a) UpdateCell() 换栅格（改单元格大小 / 改窗宽 / 换 DPI）时行高变了，滚位停在
+#       旧行高的中间：顶行被切一半，鼠标一路往下都是错位的一行，直到盲滚一格才对齐。
+#       seqtest 随机序列 12001 步里就挂着这个错位（它不看画面，但滚位与行高不同余是纯算术）。
+#    b) ItemSetGroup() 把条目挪出当前组（删组重编号 / 拖去别组）后视图变短，滚动上限
+#       跟着变小，而旧滚位没人收：整屏空白，要自己滚回去才看得见东西。
+#    这两条是同一个规矩的两次露头：换内容或换几何 → 重算派生。
+$ucBody = [regex]::Match($src, '(?s)static void UpdateCell\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($ucBody -notmatch 'g_scroll = g_scroll / RowPitch\(\) \* RowPitch\(\);') {
+    $fail += 'UpdateCell 不对齐滚动位（换行高后顶行被切一半，鼠标一路错位一行）'
+}
+$isgBody = [regex]::Match($src, '(?s)static void ItemSetGroup\(int ii, int group\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($isgBody -notmatch 'ViewDirty\(\);\s*\r?\n(?:\s*//.*\r?\n)*\s*ClampScroll\(\);') {
+    $fail += 'ItemSetGroup 不收钳滚动位（条目被挪走后整屏空白）'
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path $out)) { New-Item -ItemType Directory $out | Out-Null }
 
-$probes = @('cfgtest','cmdtest','droptest','fmtfmt','gridtest','hotkeytest','keytest','libtest','nametest','navtest','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','traytiptest','undotest')
+$probes = @('cfgtest','cmdtest','droptest','fmtfmt','gridtest','hotkeytest','keytest','libtest','nametest','navtest','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','seqtest','traytiptest','undotest')
 if ($Only) {
     $probes = @($probes | Where-Object { $Only -contains $_ })
     if (!$probes.Count) { throw "-Only 一个探针也没匹配上（名字拼错？）: $($Only -join ',')" }
@@ -59,6 +59,15 @@ foreach ($p in $probes) {
     $cmd = $prefix + "cl /nologo /std:c11 /W4 /O1 /MT /utf-8 `"$src`" /Fe:`"$exe`" /Fo:`"$out\\`" $libs"
     $log = cmd /c $cmd 2>&1 | Out-String
     [IO.File]::AppendAllText($logPath, "=== $p (compile) `r`n$log`r`n")
+    # build.ps1 把 /W4 的告警当错，而这里以前只看“exe 出没出来”：源码能让真构建报告警时报针却全绿
+    # （R78 就出过：隐式声明 RowPitch 让 build.ps1 红，19 个探针照样绿）。编译告警在这里也算红。
+    $warn = ($log -split "`r?`n") | Where-Object { $_ -match 'warning C\d+' }
+    if ($warn) {
+        Write-Host "FAIL $p （编译有告警，/W4 约定必须清零）"
+        $warn | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.Trim())" }
+        $failed += $p
+        continue
+    }
     if (!(Test-Path $exe)) {
         Write-Host "FAIL $p （编译失败）"
         Write-Host (($log.Trim() -split "`n" | Select-Object -Last 15) -join "`n")
