@@ -56,7 +56,6 @@ static int RndInt(int n) { return n <= 1 ? 0 : (int)(Rnd() % (unsigned)n); }
 static void CheckAll(void)
 {
     g_checked++;
-    g_quiet = TRUE;
 
     // D：编号有效
     Chk(g_curGroup >= 0 && g_curGroup < g_nGroups, "curGroup 越界", g_curGroup, g_nGroups);
@@ -73,6 +72,16 @@ static void CheckAll(void)
     Chk(g_scroll >= 0 && g_scroll <= maxS, "滚位越界", g_scroll, maxS);
     Chk(maxS % RowPitch() == 0, "滚动上限不是行距整数倍", maxS, RowPitch());
     Chk(g_scroll % RowPitch() == 0, "滚位不在行边界上", g_scroll, RowPitch());
+    // I：切组备忘里存的也是滚位，会被原样恢复成 g_scroll——它也得是行距整数倍。
+    // 只查当前及之前的组：新组的 0 天然合法
+    for (int i = 0; i < g_nGroups && i < MAX_GROUPS; i++)
+        if (g_scrollMemo[i] % RowPitch()) {
+            Chk(FALSE, "切组备忘里的滚位不在行边界上", i, g_scrollMemo[i]);
+            break;
+        }
+    if (g_scroll % RowPitch())
+        printf("      诊断 scroll=%d pitch=%d cell=%d gap=%d cellBase=%d dpi=%d\n",
+               g_scroll, RowPitch(), g_cell, g_gap, g_cellBase, g_dpi);
 
     // C：侧栏滚位
     int listH = SidebarContentH(), viewH = g_ch - g_titleH;
@@ -98,10 +107,112 @@ static void CheckAll(void)
 }
 
 // ---------------------------------------------------------------- 操作
-static const WCHAR *NAME_POOL[] = { L"cmd", L"记事本", L"term", L"a", L"zzz", L"Q" };
+static const WCHAR *NAME_POOL[] = { L"cmd", L"记事本", L"term", L"a", L"zzz", L"Q",
+                                    L"a|b", L" 空格 ", L"100%", L"%7C" };   // 后三个专治转义
 #define NNAME ((int)(sizeof NAME_POOL / sizeof NAME_POOL[0]))
 static const WCHAR *PATH_POOL[] = { L"C:\\Windows\\notepad.exe", L"C:\\x.exe", L"", L"D:\\工具\\b.exe" };
 #define NPATH ((int)(sizeof PATH_POOL / sizeof PATH_POOL[0]))
+static const WCHAR *ARGS_POOL[] = { NULL, L"--flag=1", L" \"带空格 的参数\" ", L"a|b" };
+#define NARGS ((int)(sizeof ARGS_POOL / sizeof ARGS_POOL[0]))
+
+// ---------------------------------------------------------------- H：落盘→读回不动点
+// 配置是用户唯一能丢的东西。这里把「随机走到的状态」写盘再读回来，逐字比：
+// 名字/路径/参数/提示/组号、组名、当前组、格子大小、钉住、主题、透明、网格线、
+// 窗口位置。少一样就是「改了配置、重启后变样」——数据损坏里最常见的一种，
+// 而 e2e 只拿 3 个固定条目来回跑，撞不到带 '|' 或首尾空格的名字。
+#define SQ_DIR L"sqt"
+typedef struct { WCHAR n[48], p[MAX_PATH], a[96], t[96]; int g; } RtSnap;
+static RtSnap sSnap[MAX_ITEMS];
+static WCHAR sGrp[MAX_GROUPS][48];
+static int sNi, sNg, sCur, sCell, sPinned, sDock, sDockPos, sHotM, sHotV;
+static int sOpac, sTheme, sLines, sRect[4];
+
+static void RtSnapTake(void)
+{
+    sNi = g_nItems; sNg = g_nGroups; sCur = g_curGroup; sCell = g_cellBase;
+    sPinned = g_pinned; sDock = g_dock; sDockPos = g_dockPos;
+    sHotM = (int)g_hotMods; sHotV = (int)g_hotVk;
+    sOpac = g_opacity; sTheme = (int)g_theme; sLines = g_gridLines;
+    // Rect 的真相是窗口：SaveConfig 写的就是 GetWindowRect，读回后落在 g_saved*
+    RECT wr = { 0, 0, 0, 0 };
+    GetWindowRect(g_hwnd, &wr);
+    sRect[0] = wr.left; sRect[1] = wr.top; sRect[2] = wr.right - wr.left; sRect[3] = wr.bottom - wr.top;
+    for (int i = 0; i < g_nItems; i++) {
+        wcpy(sSnap[i].n, ACNT(sSnap[i].n), g_items[i].name);
+        wcpy(sSnap[i].p, ACNT(sSnap[i].p), g_items[i].path);
+        wcpy(sSnap[i].a, ACNT(sSnap[i].a), g_items[i].args);
+        wcpy(sSnap[i].t, ACNT(sSnap[i].t), g_items[i].tip);
+        sSnap[i].g = g_items[i].group;
+    }
+    for (int g = 0; g < g_nGroups; g++) wcpy(sGrp[g], ACNT(sGrp[g]), g_groups[g].name);
+}
+
+static BOOL SameW(const WCHAR *a, const WCHAR *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+static void RtSnapDiff(const char *when)
+{
+    Chk(g_nItems == sNi, when, g_nItems, sNi);
+    Chk(g_nGroups == sNg, when, g_nGroups, sNg);
+    if (g_nItems == sNi && g_nGroups == sNg) {
+        Chk(g_curGroup == sCur, when, g_curGroup, sCur);
+        Chk(g_cellBase == sCell, when, g_cellBase, sCell);
+        Chk((int)g_pinned == sPinned, when, (int)g_pinned, sPinned);
+        Chk(g_dock == sDock && g_dockPos == sDockPos, when, g_dock, sDock);
+        Chk((int)g_hotMods == sHotM && (int)g_hotVk == sHotV, when, (int)g_hotVk, sHotV);
+        Chk(g_opacity == sOpac && (int)g_theme == sTheme && g_gridLines == sLines,
+            when, g_opacity, sOpac);
+        Chk(g_savedX == sRect[0] && g_savedY == sRect[1] &&
+            g_savedW == sRect[2] && g_savedH == sRect[3], when, g_savedW, sRect[2]);
+        for (int i = 0; i < g_nItems; i++) {
+            if (!SameW(g_items[i].name, sSnap[i].n) || !SameW(g_items[i].path, sSnap[i].p) ||
+                !SameW(g_items[i].args, sSnap[i].a) || !SameW(g_items[i].tip, sSnap[i].t) ||
+                g_items[i].group != sSnap[i].g) {
+                if (g_fail <= 12) {           // 哪个字段、读回来是什么：不然只能靠猜
+                    printf("FAIL  %s 条目%d name[%ls→%ls] path[%ls→%ls] args[%ls→%ls] tip[%ls→%ls] grp%d→%d\n",
+                           when, i, sSnap[i].n, g_items[i].name, sSnap[i].p, g_items[i].path,
+                           sSnap[i].a, g_items[i].args, sSnap[i].t, g_items[i].tip,
+                           sSnap[i].g, g_items[i].group);
+                    fflush(stdout);
+                }
+                Chk(FALSE, when, i, g_items[i].group);
+                break;
+            }
+        }
+        for (int g = 0; g < g_nGroups; g++)
+            if (!SameW(g_groups[g].name, sGrp[g])) {
+                if (g_fail <= 12) {
+                    printf("FAIL  %s 组%d 名[%ls→%ls]\n", when, g, sGrp[g], g_groups[g].name);
+                    fflush(stdout);
+                }
+                Chk(FALSE, when, g, 0);
+                break;
+            }
+    }
+}
+
+// 写盘 → 读回 → 逐字比。返回值是真落盘了（失败时别把“没写成”当成“读回来一样”）
+static BOOL RoundTrip(const char *when)
+{
+    static BOOL dirMade;
+    if (!dirMade) {
+        CreateDirectoryW(SQ_DIR, NULL);
+        wcpy(g_ini, MAX_PATH, SQ_DIR L"\\claunch.ini");
+        DeleteFileW(g_ini);
+        dirMade = TRUE;
+    }
+    RtSnapTake();
+    g_cfgDirty = FALSE;
+    SaveConfig();
+    if (g_cfgDirty) { Chk(FALSE, "落盘失败（本轮不动点没测到）", 0, 0); return FALSE; }
+    LoadConfig();
+    RtSnapDiff(when);
+    return TRUE;
+}
+
 
 static void DoOp(int op)
 {
@@ -114,7 +225,8 @@ static void DoOp(int op)
     switch (op) {
     case 0: case 1: case 2:                 // 加条目（多半都在当前组，让视图非空）
         AddItemRaw(NAME_POOL[RndInt(NNAME)], PATH_POOL[RndInt(NPATH)],
-                   RndInt(4) ? g_curGroup : RndInt(g_nGroups), NULL, NULL);
+                   RndInt(4) ? g_curGroup : RndInt(g_nGroups),
+                   ARGS_POOL[RndInt(NARGS)], ARGS_POOL[RndInt(NARGS)]);
         break;
     case 3:                                 // 改组号（R69 的写入口）
         if (g_nItems) ItemSetGroup(i, RndInt(g_nGroups));
@@ -195,7 +307,9 @@ static void SelfTest(void)
     AddItemRaw(L"B", L"C:\\b.exe", 0, NULL, NULL);
     ViewRebuild();
     g_items[0].group = 1;        // 挪出当前组，故意不作废视图
+    g_quiet = TRUE;              // 这条错是故意造的
     CheckAll();
+    g_quiet = FALSE;
     BOOL teeth = (g_fail > saved);
     if (!teeth) {
         printf("自检诊断: valid=%d viewN=%d viewIdx0=%d items=%d groups=%d\n",
@@ -209,7 +323,35 @@ int main(int argc, char **argv)
 {
     static const unsigned seeds[] = { 1u, 0x1234567u, 0xC0FFEEu, 0xBADF00D0u };
     int nseeds = (int)(sizeof seeds / sizeof seeds[0]);
+    // 落盘要一个窗口（SaveConfig 开头 if (!g_hwnd) return;，Rect 也取自 GetWindowRect）。
+    // 这里给一个 DefWindowProc 的素窗口：真实的矩形、零初始化、没有 OnCreate 的副作用
+    // （不去抢全局热键、不挂钩子、不进托盘）。无桌面会话就报“未测量”而不是报绿。
+    {
+        WNDCLASSW wc;
+        ZeroMemory(&wc, sizeof wc);
+        wc.lpfnWndProc = DefWindowProcW;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"seqprobe";
+        RegisterClassW(&wc);
+        g_hwnd = CreateWindowExW(0, L"seqprobe", L"p", WS_POPUP,
+                                 100, 100, 800, 600, NULL, NULL, wc.hInstance, NULL);
+    }
+    if (!g_hwnd) { printf("skip  seqtest：无窗口（无桌面会话），落盘不动点未测\n"); return 2; }
     SelfTest();
+    // 不动点比较器自己也得有牙：快照后改一个字符，SnapDiff 必须报
+    {
+        int saved = g_fail;
+        Reset();
+        AddItemRaw(L"A", L"C:\\a.exe", 0, L"--x", NULL);
+        RtSnapTake();
+        g_items[0].name[0] = L'Z';
+        g_quiet = TRUE;                     // 故意制造的不一致：只为量牙口
+        RtSnapDiff("不动点比较器看不见字串差异");
+        g_quiet = FALSE;
+        BOOL teeth = (g_fail > saved);
+        g_fail = saved;
+        if (!teeth) { printf("FAIL  自检：不动点比较器没牙齿（写盘对比全绿也是假的）\n"); g_fail++; }
+    }
     for (int s = 0; s < nseeds; s++) {
         unsigned seed = (argc > s + 1) ? (unsigned)strtoul(argv[s + 1], NULL, 0) : seeds[s];
         g_seed = seed ? seed : 1u;
@@ -218,8 +360,11 @@ int main(int argc, char **argv)
             if (g_nItems > 40 || g_nGroups > 6) Reset();   // 别让它无限长大
             g_op = RndInt(18); g_step = step;
             DoOp(g_op);
-            CheckAll();        }
+            CheckAll();
+            // 每 97 步（质数，和 18 个操作错开相位）把当前状态写盘再读回来
+            if (step % 97 == 96) RoundTrip("落盘再读回，状态变了");
+        }
     }
-    printf("%s  seqtest checked %d 步\n", g_fail ? "FAIL" : "PASS", g_checked);
+    printf("%s  seqtest checked %d 步, fail=%d\n", g_fail ? "FAIL" : "PASS", g_checked, g_fail);
     return g_fail ? 1 : 0;
 }

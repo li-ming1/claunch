@@ -475,6 +475,7 @@ static void SaveConfig(void);
 static void Notify(const WCHAR *text);              // 回执唯一通道：面板可见闪标题栏/隐藏走气球（UndoCmd 在它定义前用）
 static void NotifyFmt(const WCHAR *fmt, ...);        // 同上，要带数字时用（容量上限）
 static int RowPitch(void);                          // UpdateCell 要拿它对齐滚位，定义在后面
+static void AlignScrolls(void);                     // 同上：滚位（含切组备忘）一次性对齐到行边界
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
@@ -938,8 +939,10 @@ static void UpdateCell(void)
     // 不对齐的话 g_scroll 停在旧行距的整数倍上，那个差距会**永久**留在画面里——
     // 首行被切开、末行露半截，而滚轮步长也是行距的整数倍，再怎么滚也只能平移不
     // 能擦掉它（只有滚回 0 才消失）。一个像素的窗口宽度变化就能触发。
-    g_scroll = g_scroll / RowPitch() * RowPitch();
-    g_scrollTo = g_scroll;       // 正在缓动的目标也得落在行上
+    // 注意 g_cell 是**由窗口宽度反推**的，所以每拉一下窗宽行距就变：要对齐的不只是
+    // 当前滚位，还有切组备忘里那 MAX_GROUPS 个存着的滚位（R78 只修了前者，
+    // “拉宽→切组”就会把旧行距的值恢复回来，首行照样被切——R88 随机序列撞出来的）
+    AlignScrolls();
     UpdateBtnRects();            // 标题栏按钮随窗口宽度重定位
 }
 
@@ -952,6 +955,18 @@ static int RowPitch(void)
 static int RowTop(int row)
 {
     return g_titleH + row * RowPitch() - g_scroll;
+}
+
+// 所有“滚位”一次性对齐到行边界。滚位有三份：当前值、缓动目标、切组备忘——
+// 三份都是 RowPitch 的整数倍，而行距随窗口宽度变（g_cell 由列数反推），
+// 所以行距一变三份全得重算；只对当前值而不对备忘的后果是“拉宽→切组”又把
+// 旧行距的值恢复回来（R88）。撤销快照里的备忘同理：恢复后也是滚位
+static void AlignScrolls(void)
+{
+    int p = RowPitch();
+    g_scroll = g_scroll / p * p;
+    g_scrollTo = g_scroll;       // 正在缓动的目标也得落在行上
+    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;
 }
 
 static int Rows(void)
@@ -2105,6 +2120,9 @@ static void SnapLoad(const BYTE *r)
         g_scroll   = g_scrollMemo[g_curGroup];
         g_scrollTo = g_scroll;          // 瞬时定位：缓动不跨组内容
     }
+    // 快照是行距变之前拍的：备忘里的值可能还是旧行距的整数倍。恢复前先对齐，
+    // 否则撤销一次就把“半行滚位”重新栽回来（R88 与 UpdateCell 同一处根因）
+    AlignScrolls();
     ClampScroll();
     ClampGrpScroll();
     EnsureGroupVisible(g_curGroup);

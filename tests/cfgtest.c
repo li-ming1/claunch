@@ -266,15 +266,18 @@ int main(void)
     // 第 10 组：撤销快照必须带滚动位。删组会把 g_scrollMemo 整体顺移，快照漏存它就回不去，
     // 撤销后切到某组会停在前一个组的滚动位（看上去“撤销没生效”）。
     {
+        // 备忘里的滚位必须是行距的整数倍（快照恢复会按当前行距对齐），所以固定值
+        // 111/333 会被对齐掉——取行距的倍数，测的仍是“跨组恢复没串位”
+        int rp = RowPitch();
         for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = 0;
-        g_scrollMemo[1] = 111;
-        g_scrollMemo[3] = 333;
+        g_scrollMemo[1] = rp * 3;
+        g_scrollMemo[3] = rp * 5;
         UndoPush();
         g_scrollMemo[1] = 0;      // 模拟“删组把备忘录往前挪”
         g_scrollMemo[3] = 0;
         UndoCmd();                // 走真入口：快照 ← → 滚动位都应回来
-        Chk(g_scrollMemo[1] == 111, "撤销没恢复分组的滚动位");
-        Chk(g_scrollMemo[3] == 333, "撤销没恢复后面分组的滚动位");
+        Chk(g_scrollMemo[1] == rp * 3, "撤销没恢复分组的滚动位");
+        Chk(g_scrollMemo[3] == rp * 5, "撤销没恢复后面分组的滚动位");
         RedoCmd();
         Chk(g_scrollMemo[1] == 0 && g_scrollMemo[3] == 0, "重做没恢复分组的滚动位");
         g_scrollMemo[1] = 0;

@@ -1119,7 +1119,7 @@ if ($dpiBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
 #       跟着变小，而旧滚位没人收：整屏空白，要自己滚回去才看得见东西。
 #    这两条是同一个规矩的两次露头：换内容或换几何 → 重算派生。
 $ucBody = [regex]::Match($src, '(?s)static void UpdateCell\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
-if ($ucBody -notmatch 'g_scroll = g_scroll / RowPitch\(\) \* RowPitch\(\);') {
+if ($ucBody -notmatch 'g_scroll = g_scroll / RowPitch\(\) \* RowPitch\(\);|AlignScrolls\(\);') {
     $fail += 'UpdateCell 不对齐滚动位（换行高后顶行被切一半，鼠标一路错位一行）'
 }
 $isgBody = [regex]::Match($src, '(?s)static void ItemSetGroup\(int ii, int group\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
@@ -1136,6 +1136,27 @@ foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..\tests') -Filter *.ps1 
     if ($t -match 'extern\s+bool\s+SetCursorPos\s*\(' -and $t -notmatch 'Wait-UserIdle') {
         $fail += "$($f.Name) 会移动物理鼠标却不等用户空闲（抢正在用电脑的人）"
     }
+}
+
+# 57 滚位只有一套对齐口径。RowPitch()=g_cell+g_gap，而 g_cell 是由列数反推的——
+#    每拉一下窗宽行距就变，于是“行距的整数倍”这个口径会同时过期在三份副本上：
+#    当前值、缓动目标、切组备忘（撤销快照里存的也是备忘）。R78 只对齐了当前值，
+#    结果是“拉宽→切组”把旧行距的值恢复回来，首行被切一半且永久错位。
+#    所以口径只能有一个实现（AlignScrolls），两个入口都必须走它，它自己必须覆盖三份。
+$asBody = [regex]::Match($src, '(?s)static void AlignScrolls\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($asBody -notmatch 'g_scrollMemo\[') {
+    $fail += 'AlignScrolls 没对齐切组备忘（拉宽后切组/撤销会把旧行距的滚位恢复回来）'
+}
+if ($asBody -notmatch 'g_scrollTo') {
+    $fail += 'AlignScrolls 没对齐缓动目标（缓动结束会停在半行）'
+}
+$ucBody = [regex]::Match($src, '(?s)static void UpdateCell\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($ucBody -notmatch 'AlignScrolls\(\);') {
+    $fail += 'UpdateCell 没走 AlignScrolls（行距变了只对当前滚位不碰备忘）'
+}
+$urBody = [regex]::Match($src, '(?s)static void SnapLoad\(const BYTE \*r\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+if ($urBody -notmatch 'AlignScrolls\(\);\s*\r?\n\s*ClampScroll\(\);') {
+    $fail += 'SnapLoad 没在恢复备忘前对齐行距（撤销一次就栽回半行滚位）'
 }
 
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
