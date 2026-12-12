@@ -25,17 +25,26 @@ $muts = @(
     # 单实例有两道防线：命名互斥体（权威）+ 兜底找已有窗口（给无互斥体的旧版本进程留的）。
     # 只抽掉互斥体时 e2e 依旧绿——不是断言的锅，是兜底接住了：行为真没变。所以这条变异必须
     # 把两道一起抽掉，才是「产品真会开两个面板」的那个世界。
-    @{ N = 'M2 单实例（互斥体+兜底窗口都抽）'; T = 'e2e'; Find = 'if (g_once && GetLastError() == ERROR_ALREADY_EXISTS) {'; Rep = 'if (0) {'
+    @{ N = 'M2 单实例（互斥体+兜底窗口都抽）'; T = 'e2e'; E = '单实例：第二个进程'; Find = 'if (g_once && GetLastError() == ERROR_ALREADY_EXISTS) {'; Rep = 'if (0) {'
        Find2 = 'if (WakeExistingInstance()) return 0;'; Rep2 = ';' }
     # 原子替换退化成「替换永不成功」→ 所有保存都失败
-    @{ N = 'M3 原子替换'; T = 'e2e'; Find = 'MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH'; Rep = '0' }
-    # 标题栏悬停文字不画：pixels 的「方向键换格后标题区没变」应该报红
-    @{ N = 'P1 悬停标题不画'; T = 'pixels'
+    @{ N = 'M3 原子替换'; T = 'e2e'; E = '退出时没落盘'; Find = 'MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH'; Rep = '0' }
+    # 读不懂配置时不先备份：场景 2 的两条断言（没有 .bak / .bak 内容不一致）都该报红
+    @{ N = 'G1 坏配置不备份'; T = 'e2e'; E = 'claunch.bak'
+       Find = 'CopyFileW(g_ini, bak, FALSE)'; Rep = 'CopyFileW(L"", bak, FALSE)' }
+    # 落盘失败不置脏 → 权限恢复后没人重试，用户的改动就这么丢了（场景 10 的最后一条）
+    @{ N = 'G2 失败不置脏'; T = 'e2e'; E = '置脏重试是断的'
+       Find = "static void CfgSaveFailed(void)`n{`n    g_cfgDirty = TRUE;"; Rep = "static void CfgSaveFailed(void)`n{`n    ;" }
+    # 换主题时只重建不删旧刷：每换一次漏 10 个 HBRUSH → 场景 4 的 GDI 增长断言
+    @{ N = 'G3 笔刷泄漏'; T = 'e2e'; E = 'GDI 对象多出'
+       Find = 'for (int i = 0; i < 10; i++) DeleteObject(olds[i]);'; Rep = 'for (int i = 0; i < 0; i++) DeleteObject(olds[i]);' }
+    # 标题栏悬停文字不画：pixels 的「标题区没变」应该报红
+    @{ N = 'P1 悬停标题不画'; T = 'pixels'; E = '标题区没变'
        Find = "        DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,`n                  DT_CENTER | DT_END_ELLIPSIS);"
        Rep = '        ;' }
     # 拖同一份文件两次只留一条（产品是刻意不去重的，同名不同路径可能是两个快捷方式）：
     # journey 的「同一文件拖两次 → 4 条」应该报红
-    @{ N = 'J1 拖入去重'; T = 'journey'
+    @{ N = 'J1 拖入去重'; T = 'journey'; E = '同一文件拖两次'
        Find = "static int AddItemByPath(const WCHAR *path, int group)`n{`n    WCHAR name[48];"
        Rep = "static int AddItemByPath(const WCHAR *path, int group)`n{`n    for (int i = 0; i < g_nItems; i++) if (!wcmp_(g_items[i].path, path)) return i;`n    WCHAR name[48];" }
 )
@@ -78,7 +87,13 @@ foreach ($m in $muts) {
                 Write-Host "FAIL $($m.N)：产品被改坏了，$($m.T) 还是绿的——这条行为没有断言"
             }
         } else {
-            Write-Host "ok   $($m.N)：$($m.T) 红了（$(($hits | Select-Object -First 3) -join ' / ')）"
+# 断言之间有重叠：改了 A，红的是 B，那 A 仍然是没牙的。只要求「有红」等于给重叠放行。
+            if ($m.ContainsKey('E') -and -not ($hits | Where-Object { $_ -match [regex]::Escape($m.E) })) {
+                $bad++
+                Write-Host "FAIL $($m.N)：红了，但不是该红的那条（要含「$($m.E)」，实得 $(($hits | Select-Object -First 2) -join ' / ')）"
+            } else {
+                Write-Host "ok   $($m.N)：$($m.T) 红了（$(($hits | Select-Object -First 2) -join ' / ')）"
+            }
         }
     } finally {
         [IO.File]::WriteAllText((Join-Path $root $c), $src, $utf8)

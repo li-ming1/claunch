@@ -126,11 +126,17 @@ try {
         'I1=带百分号|C:\Windows\System32\cmd.exe|0| /c echo 100%25|'
     ) -join "`r`n"
     [IO.File]::WriteAllText($ini, $fixture + "`r`n", [Text.UTF8Encoding]::new($true))
+    # 场景 1 的夹具写的已就是产品会写出的规范形态（转义、编号都对），所以“根本没落盘”
+    # 也能把三条往返断言全骗绿——必须另有一条断言直接问“退出时到底写了没”。
+    $tWrite = [IO.File]::GetLastWriteTimeUtc($ini)
 
     $ms = Invoke-Exit $dst '往返'
     if ($ms -and $ms -gt 1500) { $fail += "退出耗时 $ms ms：接近/超过钩子线程 1s 超时" }
 
     $back = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+    if (-not ([IO.File]::GetLastWriteTimeUtc($ini) -gt $tWrite)) {
+        $fail += '退出时没落盘：ini 的修改时间没动（保存路径断了，或者写了等于没写）'
+    }
     if ($back -notmatch [regex]::Escape(' /c echo a%7Cb |')) {
         $fail += '竖线参数没往返：写回的不是 %7C（转义丢了或参数被改写）'
     }

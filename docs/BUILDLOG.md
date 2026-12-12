@@ -1,3 +1,10 @@
+## R94 — 变异测试要求「红在该红的那条」
+
+- `tests/mutate.ps1`：新增 `E` 字段（期望命中的 FAIL 文本），红错断言算失败；新增 G1/G2/G3。
+- `tests/e2e.ps1` 场景 1：夹具本身就是规范形态，所以“没落盘”也能骗绿 → 补 `LastWriteTimeUtc`
+  必须变新的断言。
+- 已知缺口（留 BACKLOG）：DPI 变化的字体重建路径（`MakeFonts`/`DelFonts`）无任何门禁覆盖。
+- 8 颗变异全部被抓住；门禁 9/9 绿，328.2s。
 ## R93 — 变异测试扩到 pixels/journey；修掉工具自己的假红
 
 - `tests/mutate.ps1`：新增 `-Test` 选择、按文件行尾统一锚点、`Matches(...).Count`、
