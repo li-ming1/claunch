@@ -1,0 +1,218 @@
+# tests/cellpix.ps1 — 格子画面与条目的对应关系（"画出来的" == "内存里的"）
+#
+#   pwsh -File tests/cellpix.ps1 [-Keep]
+#
+# 为什么另起一个：pixels.ps1 的五条断言都是「某块区域变了/没变」，没有一条问过
+# 「第 k 格画的是不是第 k 个条目」。`journey.ps1` 证明磁盘上的数据对，但它闭着眼睛——
+# 一个字都没画错也能全绿。
+#
+# 手法：一律拿「零条目」当基线做差，于是标题、侧栏、网格线这些不随条目变的东西
+# 自动消掉了，**不需要知道格子在哪、多大**：
+#   d(k) = PixelDiff(场景 k 条, 基线 0 条)   → 应当近似 k : 1 的直线
+# 只画第一格 → d(2)==d(1) 立刻红；12 格共用一个图标 → 相同路径与不同路径两张图一样 → 红。
+param([switch]$Keep)
+$ErrorActionPreference = 'Stop'
+
+$fail = @()
+$root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root 'claunch.exe'
+if (-not (Test-Path $exe)) { throw "找不到 $exe：先跑 pwsh -File build.ps1" }
+
+# 同一互斥体只能有一个实例，残留会让新进程把消息转交出去就退出（全绿但什么也没做）
+$created = $false
+$probe = [System.Threading.Mutex]::new($false, 'claunch_single_instance', [ref]$created)
+$probe.Dispose()
+if (-not $created) { throw '同会话已有 claunch 在跑，先退出它再测' }
+
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class CX {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    public delegate bool Proc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(Proc p, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, int f);
+}
+'@
+[CX]::SetThreadDpiAwarenessContext([IntPtr](-4)) | Out-Null      # 物理像素，别拿被缩放过糊过的位图
+
+$WM_COMMAND = 0x111; $IDM_TRAY_SHOW = 1101; $IDM_EXIT = 1010
+
+$dir = Join-Path ([IO.Path]::GetTempPath()) ('claunch-cellpix-' + $PID)
+if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+Copy-Item $exe (Join-Path $dir 'claunch.exe') -Force
+$iniPath = Join-Path $dir 'claunch.ini'
+
+function Find-Main([int]$procId) {
+    $script:found = [IntPtr]::Zero
+    $null = [CX]::EnumWindows({
+            param($h, $l)
+            $sb = New-Object System.Text.StringBuilder 64
+            if ([CX]::GetClassNameW($h, $sb, 64) -eq 0) { return $true }
+            if ($sb.ToString() -ne 'ClaunchLauncherWnd') { return $true }
+            $p = 0; [CX]::GetWindowThreadProcessId($h, [ref]$p) | Out-Null
+            if ($p -eq $procId) { $script:found = $h; return $false }
+            return $true
+        }, [IntPtr]::Zero)
+    return $script:found
+}
+
+function Capture($w, $bw, $bh) {
+    $bmp = New-Object System.Drawing.Bitmap $bw, $bh
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    [CX]::PrintWindow($w, $hdc, 2) | Out-Null         # PW_RENDERFULLCONTENT
+    $g.ReleaseHdc($hdc); $g.Dispose()
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $bw, $bh
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly,
+                          [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $c = @{ stride = $data.Stride; bytes = (New-Object byte[] ($data.Stride * $bh)) }
+    [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $c.bytes, 0, $c.bytes.Length)
+    $bmp.UnlockBits($data); $bmp.Dispose()
+    return $c
+}
+
+# 差异像素占比（%）。单通道差 >8 才算不同，压掉抗锯齿噪声。
+function PixelDiff($a, $b) {
+    $n = 0; $tot = 0
+    $h = $a.bytes.Length / $a.stride
+    for ($y = 0; $y -lt $h; $y += 2) {
+        $o = $y * $a.stride
+        for ($x = 0; $x -lt $a.stride; $x += 8) {
+            $tot++
+            if ([Math]::Abs([int]$a.bytes[$o + $x] - [int]$b.bytes[$o + $x]) -gt 8 -or
+                [Math]::Abs([int]$a.bytes[$o + $x + 1] - [int]$b.bytes[$o + $x + 1]) -gt 8) { $n++ }
+        }
+    }
+    if ($tot -eq 0) { return 0 }
+    return 100.0 * $n / $tot
+}
+
+# 一张只有底色的图（离屏 / 没画出来时的样子）。少于 8 种色值 = 没量到，别当成「画面没变」。
+function Frame-Blank($c) {
+    $set = New-Object 'System.Collections.Generic.HashSet[int]'
+    for ($y = 0; $y -lt $c.bytes.Length / $c.stride; $y += 13) {
+        $o = $y * $c.stride
+        for ($x = 0; $x -lt $c.stride; $x += 52) {
+            [void]$set.Add([int]$c.bytes[$o + $x] + 256 * [int]$c.bytes[$o + $x + 1] + 65536 * [int]$c.bytes[$o + $x + 2])
+        }
+    }
+    return ($set.Count -lt 8)
+}
+
+# 一趟完整旅程：写配置 → 启动 → 唤出 → 截图 → 菜单退出 → 等它退干净。
+# 只认「条目数」和「路径列表」，不碰任何内部状态。
+function Invoke-Scene([string[]]$paths) {
+    $rows = @('[Main]', 'Cell=96', 'Group=0', '[Groups]', 'G0=主组', '[Items]')
+    for ($i = 0; $i -lt $paths.Count; $i++) { $rows += "I$i=格子$i|$($paths[$i])|0||" }
+    [IO.File]::WriteAllText($iniPath, ($rows -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($true))
+
+    $p = Start-Process -FilePath (Join-Path $dir 'claunch.exe') -PassThru
+    $w = [IntPtr]::Zero
+    for ($t = 0; $t -lt 60 -and $w -eq [IntPtr]::Zero; $t++) { Start-Sleep -Milliseconds 100; $w = Find-Main $p.Id }
+    if ($w -eq [IntPtr]::Zero) { throw '主窗没出现（进程起了但没建窗？）' }
+
+    for ($t = 0; $t -lt 20; $t++) {
+        [CX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_TRAY_SHOW, [IntPtr]::Zero) | Out-Null
+        Start-Sleep -Milliseconds 150
+        if ([CX]::IsWindowVisible($w) -and -not [CX]::IsIconic($w)) { break }
+    }
+    if (-not [CX]::IsWindowVisible($w) -or [CX]::IsIconic($w)) { throw '面板唤不出来（IDM_TRAY_SHOW 发了 20 次仍不可见）' }
+    Start-Sleep -Milliseconds 500
+
+    $r = New-Object CX+RECT
+    [CX]::GetWindowRect($w, [ref]$r) | Out-Null
+    $bw = $r.R - $r.L; $bh = $r.B - $r.T
+    $shot = Capture $w $bw $bh
+    if (Frame-Blank $shot) { throw '抓到一张空图：窗口不可见或没画出来' }
+
+    [CX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_EXIT, [IntPtr]::Zero) | Out-Null
+    if (-not $p.WaitForExit(15000)) { $p.Kill(); throw '菜单退出超时' }
+    Start-Sleep -Milliseconds 200
+    return @{ w = $bw; h = $bh; shot = $shot }
+}
+
+$old = New-Object CX+POINT
+[CX]::GetCursorPos([ref]$old) | Out-Null
+[CX]::SetCursorPos(0, 0) | Out-Null        # 把鼠标挪到窗外：不留悬停高亮，六张图才可比
+try {
+    $same = Join-Path $env:SystemRoot 'System32\notepad.exe'
+    $diff3 = @('cmd.exe', 'notepad.exe', 'kernel32.dll' |
+        ForEach-Object { Join-Path $env:SystemRoot "System32\$_" } | Where-Object { Test-Path $_ })
+    if (-not (Test-Path $same)) { throw "缺素材 $same" }
+    if ($diff3.Count -lt 3) { throw "找不够三个不同图标当素材（实得 $($diff3.Count)）" }
+    $diff3 = @($diff3 | Select-Object -First 3)
+
+    Write-Host '基线：0 条'
+    $s0 = Invoke-Scene @()
+    Write-Host '  1 条 / 2 条 / 3 条（同一个文件）'
+    $s1 = Invoke-Scene @($same)
+    $s2 = Invoke-Scene @($same, $same)
+    $s3 = Invoke-Scene @($same, $same, $same)
+    Write-Host '  3 条不同图标：正序 / 倒序'
+    $sabc = Invoke-Scene $diff3
+    $scba = Invoke-Scene @($diff3[2], $diff3[1], $diff3[0])
+    Write-Host '  同样的 3 条再来一次（量噪底）'
+    $s3b = Invoke-Scene @($same, $same, $same)
+
+    foreach ($s in @($s1, $s2, $s3, $sabc, $scba)) {
+        if ($s.w -ne $s0.w -or $s.h -ne $s0.h) { $fail += "窗口尺寸不一致（$($s0.w)x$($s0.h) vs $($s.w)x$($s.h)）：占比不可比" }
+    }
+
+    $d1 = PixelDiff $s0.shot $s1.shot
+    $d2 = PixelDiff $s0.shot $s2.shot
+    $d3 = PixelDiff $s0.shot $s3.shot
+    $noise = PixelDiff $s3.shot $s3b.shot
+    Write-Host ("与空画面的差异：1 条 {0:N3}%  2 条 {1:N3}%  3 条 {2:N3}%   同配置重跑噪底 {3:N3}%" -f $d1, $d2, $d3, $noise)
+
+    # 噪底：同一份配置跑两次必须几乎一模一样。做不到就说明抓图不可复现，
+    # 上面那几个百分比全是噪声，后面的阈值一条都不值钱。
+    if ($noise -gt 0.05) {
+        $fail += "同配置两跑差 $([Math]::Round($noise,3))%（> 0.05%）：抓图不可复现，本脚本的阈值无意义"
+    }
+
+    # ① 每多一条，画面多出的内容量应当一样多（同一文件的同一个图标）
+    if ($d1 -lt 0.05) { $fail += "1 条与空画面只差 $([Math]::Round($d1,3))%：条目根本没画出来" }
+    if ([Math]::Abs($d2 - 2 * $d1) -gt 0.12 * (2 * $d1)) {
+        $fail += "2 条应当是 1 条的 2 倍（实得 $([Math]::Round($d2,3))% vs $([Math]::Round(2*$d1,3))%）：某一格没画或重复画"
+    }
+    if ([Math]::Abs($d3 - 3 * $d1) -gt 0.18 * (3 * $d1)) {
+        $fail += "3 条应当是 1 条的 3 倍（实得 $([Math]::Round($d3,3))% vs $([Math]::Round(3*$d1,3))%）"
+    }
+
+    # ② 三格同一图标 vs 三格不同图标：总量相近，画面必须不同（证明每格按各自条目的图标画）
+    $dab = PixelDiff $sabc.shot $scba.shot
+    $dSame = PixelDiff $s3.shot $sabc.shot
+    Write-Host ("正序 vs 倒序 {0:N3}%   同图标三格 vs 不同图标三格 {1:N3}%" -f $dab, $dSame)
+    if ($dSame -lt 0.05) { $fail += "三格全同一文件与三格全不同文件画面差异只有 $([Math]::Round($dSame,3))%（< 0.05%）：所有格子共用同一个图标" }
+
+    # ③ 把三条顺序倒过来：内容总量不变，但画面必须变（位置承载了顺序）
+    if ($dab -lt 0.05) { $fail += "倒序与正序画面差异只有 $([Math]::Round($dab,3))%（< 0.05%）：画的时候没看条目顺序" }
+}
+finally {
+    [CX]::SetCursorPos($old.X, $old.Y) | Out-Null
+    Get-Process claunch -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($dir, 'OrdinalIgnoreCase') } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    if ($Keep) { Write-Host "  保留现场：$dir" } else { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+if ($fail.Count) {
+    Write-Host ''
+    foreach ($f in $fail) { Write-Host "FAIL: $f" -ForegroundColor Red }
+    Write-Host '!!! cellpix FAILED' -ForegroundColor Red
+    exit 1
+}
+Write-Host 'PASS cellpix: 条目数→内容量线性 / 每格用自己的图标 / 顺序影响画面' -ForegroundColor Green
