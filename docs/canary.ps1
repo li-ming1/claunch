@@ -7,7 +7,7 @@
 # 本身也变成一条可执行的断言。
 #
 # 用法（本地与 CI 同一条命令）：
-#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行（89 颗雷 13 分钟 → 6.7 分钟）
+#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行（89 颗雷：~82 秒）
 #   pwsh -File docs/canary.ps1 -Shards 1        # 不分片，便于看完整顺序
 #   pwsh -File docs/canary.ps1 -Only 8,22       # 只跑指定几条
 #
@@ -28,7 +28,7 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)     # 仓库里所有源文件都是无 BOM UTF-8
 
-# 分片并行：一轮 89 颗雷 × (拷树 + 跑不变量) ≈ 13 分钟，太贵，于是我上一轮四次只跑单颗雷——
+# 分片并行：一轮 89 颗雷 × (拷树 + 跑不变量) 曾是 13 分钟，太贵，于是我曾在某轮只跑单颗雷——
 # 这就是门禁被绕开的标准开端。每片一个子进程、各自一份副本（副本名带 PID，天然隔离），
 # 输出按片分组打印；父进程只验一件事：各片跑到的雷数之和 == 总雷数，否则算漏片/重片。
 if ($Shards -le 0) { $Shards = 4 }   # 默认分片：不分片的 13 分钟会让人开始「挑着跑」
@@ -217,6 +217,15 @@ $why = @()
 $totalAll = @($canaries | Where-Object { -not $Only -or ($Only -contains (($_.N -split '\s+')[0])) }).Count
 Write-Host "#TOTAL $totalAll"
 $idx = -1
+# 每颗雷都要在*同一个进程*里重跑一遍不变量（起子进程收集输出实测 3.7s/颗，全部是固定开销）。
+# 块里自带 catch：不变量失败时是 `throw`，不带 catch 的话块自己的输出会跟着异常一起丢。
+$invoke = {
+    $e = $null
+    try { . $inv -SkipBinary 6>$null } catch { $e = "$($_.Exception.Message)" }
+    # 不要用 ``,@(...)`` 包一层：那会让调用方拿到“一个内含数组的元素”，
+    # $red[0].GetType() 变成 Object[]、$red -join "`n" 得到 "System.Object[]"，Contains 永远 False。
+    @($fail) + @($e) | Where-Object { $_ }
+}
 try {
 foreach ($c in $canaries) {
     $idx++
@@ -242,14 +251,23 @@ foreach ($c in $canaries) {
     }
     try {
         [IO.File]::WriteAllBytes($path, $utf8.GetBytes($mutated))
-        $out = (& pwsh -NoProfile -File $inv -SkipBinary 2>&1 | Out-String)
-        if ($out -notmatch 'FAIL:') {
+        # 同一进程里 dot-source 重跑不变量。以前每颗雷起一个 pwsh 子进程收集输出：
+        # 实测不变量本身只要 1.3-1.7s，而「& pwsh … | Out-String」是 3.1s，canary 里 5.4s——
+        # 89 颗雷 × 那 3.7s 的固定开销，就是半个门禁的时间花在进程启动上而不是检查上。
+        $fail = @()
+        # 6>$null：被 source 的脚本每颗雷都会 Write-Host 一行 "FAIL: …"，那是我们要读的回执，
+        # 但已经走 $fail 拿到了，不必再泼到终端。
+        # 在一层 script block 里 source：dot-source 是**同一个作用域**，不变量脚本里的
+        # $bad/$out/$f 会直接踩掉 canary 自己的同名变量（实测：下一句 $bad++ 报"operand is a String"）。
+        $red = @()
+        try { $red = @(& $invoke) } catch { $red = @("$($_.Exception.Message)") }
+        if (!$red.Count) {
             $bad++
             $why += "$($c.N): 种了雷却还是绿的"
             Write-Host "FAIL $($c.N): 种了雷却还是绿的——这条不变量已经失效（$($c.F)）"
-        } elseif ($out -notmatch [regex]::Escape($c.E)) {
+        } elseif (-not ($red -join "`n").Contains($c.E)) {
             $bad++
-            $got = ($out -split "`r?`n" | Where-Object { $_ -match 'FAIL:' } | Select-Object -First 2) -join ' / '
+            $got = ($red | Select-Object -First 2) -join ' / '
             $why += "$($c.N): 红错了「$got」"
             Write-Host "FAIL $($c.N): 红了，但不是因为期望的那条「$($c.E)」：$got"
         } else {
