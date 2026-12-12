@@ -7,8 +7,9 @@
 # 本身也变成一条可执行的断言。
 #
 # 用法（本地与 CI 同一条命令）：
-#   pwsh -File docs/canary.ps1
-#   pwsh -File docs/canary.ps1 -Only '8','22'    # 只跑指定几条
+#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行（89 颗雷 13 分钟 → 6.7 分钟）
+#   pwsh -File docs/canary.ps1 -Shards 1        # 不分片，便于看完整顺序
+#   pwsh -File docs/canary.ps1 -Only 8,22       # 只跑指定几条
 #
 # 雷种在**临时副本**里，永不碰工作区：早先直接在仓里改再还原，一次
 # `| Select-Object -First 1` 就能在种雷后把进程杀掉，工作区带着一句假话继续演化。
@@ -18,11 +19,53 @@
 # 源码再重建二进制才谈得上「种雷」，跑一轮要几秒×20，留给 CI 的整链路足够。
 # 它们本身是几十行的直读判定，看一眼就知道会不会失效——但「不做」必须**显式登记**
 # （`$noCanary`），因为未覆盖的不变量和已失效的门禁长得一模一样。
-param([string[]]$Only)
+param([string[]]$Only, [int]$Shard = -1, [int]$Shards = 0)
 
 $ErrorActionPreference = 'Stop'
+# `-Only 16,17` 经 -File 传进来是一个字符串 "16,17"，[string[]] 不会自己按逗号切。
+# 不切的话两个编号一条也match 不上，于是「一条都没选中」——历史上我把它当成「这两条不可用」绕过去了。
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)     # 仓库里所有源文件都是无 BOM UTF-8
+
+# 分片并行：一轮 89 颗雷 × (拷树 + 跑不变量) ≈ 13 分钟，太贵，于是我上一轮四次只跑单颗雷——
+# 这就是门禁被绕开的标准开端。每片一个子进程、各自一份副本（副本名带 PID，天然隔离），
+# 输出按片分组打印；父进程只验一件事：各片跑到的雷数之和 == 总雷数，否则算漏片/重片。
+if ($Shards -le 0) { $Shards = 4 }   # 默认分片：不分片的 13 分钟会让人开始「挑着跑」
+if ($Shards -gt 1 -and $Shard -lt 0) {
+    # 先把全部子进程拉起来再等：早先写成 ``& pwsh @child``——它同步，四个分片排队跑，
+    # 一点也没快，还白白把「并行」写进了日志。
+    $kids = @()
+    for ($k = 0; $k -lt $Shards; $k++) {
+        $f = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID-$k.txt"
+        $child = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'canary.ps1'), '-Shard', "$k", '-Shards', "$Shards")
+        # 逗号值在 -File 下会粘成一个字符串传给 [string[]]，子进程自己再拆
+        if ($Only.Count) { $child += @('-Only', ($Only -join ',')) }
+        $kids += [pscustomobject]@{ k = $k; f = $f; p = (Start-Process pwsh -ArgumentList $child -RedirectStandardOutput $f -RedirectStandardError "$f.err" -PassThru -WindowStyle Hidden) }
+    }
+    $done = 0; $total = -1; $badShard = 0
+    foreach ($kid in $kids) {
+        $kid.p.WaitForExit()
+        if ($kid.p.ExitCode -ne 0) { $badShard++ }
+        $out = @(Get-Content $kid.f -ErrorAction SilentlyContinue)
+        Remove-Item $kid.f, "$($kid.f).err" -Force -ErrorAction SilentlyContinue
+        Write-Host "== 分片 $($kid.k + 1)/$Shards =="
+        $out | Where-Object { $_ -notmatch '^#' } | ForEach-Object { Write-Host $_ }
+        foreach ($l in $out) {
+            if ($l -match '^#DONE (\d+)') { $done += [int]$Matches[1] }
+            if ($l -match '^#TOTAL (\d+)') { $total = [int]$Matches[1] }
+        }
+        if ($kid.p.ExitCode -ne 0) { Write-Host "FAIL: 分片 $($kid.k + 1) 自己报错退出" }
+    }
+    if ($total -lt 0) { Write-Host 'FAIL: 分片没报总雷数（子进程都没跑起来？）'; exit 1 }
+    if ($done -ne $total) {
+        Write-Host "FAIL: 分片漏了或重了——各片共跑了 $done 颗，应有 $total 颗（雷被静默跳过等于门禁不存在）"
+        exit 1
+    }
+    if ($badShard) { Write-Host "canary FAILED: $badShard 个分片内有失败的雷"; exit 1 }
+    Write-Host "canary: $total 颗雷全部能炸（分 $Shards 片并行，门禁有效）"
+    exit 0
+}
 
 # 副本：所有源码与文档（不要 .git、不要产物）。仓库不到 1MB，拷一份比写备份/回滚逻辑便宜得多
 $work = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID"
@@ -158,9 +201,16 @@ foreach ($n in $implNums) {
 $bad = 0
 $ran = 0
 $why = @()
+# 总雷数（不受分片影响）：最终要靠它验「每颗雷都跑到了」
+$totalAll = @($canaries | Where-Object { -not $Only -or ($Only -contains (($_.N -split '\s+')[0])) }).Count
+Write-Host "#TOTAL $totalAll"
+$idx = -1
 try {
 foreach ($c in $canaries) {
+    $idx++
     if ($Only -and ($Only -notcontains ($c.N -split '\s+')[0])) { continue }
+    # 分片：按全局序号取模。父进程靠 #TOTAL/#DONE 验它没漏也没重
+    if ($Shards -gt 1 -and ($idx % $Shards) -ne $Shard) { continue }
     $ran++
     $path = Join-Path $work $c.F
     $orig = if (Test-Path $path) { [IO.File]::ReadAllBytes($path) } else { $null }
@@ -201,8 +251,10 @@ foreach ($c in $canaries) {
     Set-Location $root
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }
-# -Only 写错了一个都跑不了的话，上面的循环会安静地报绿——同一个假绿陷阱换了地方
-if (-not $ran) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
+Write-Host "#DONE $ran"
+# -Only 写错了一个都跑不了的话，上面的循环会安静地报绿——同一个假绿陷阱换了地方。
+# 分片时空片是正常的，只在「一条都没选中」时才报
+if (-not $ran -and $totalAll -eq 0) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
 
 # 失败清单先落盘再看：历史上有一次「24 条全红」是一次性的，而当时我把输出只用
 # Select-Object -Last 1 看了最后一行（还差点被 Select-Object -First 提前掐死进程），
