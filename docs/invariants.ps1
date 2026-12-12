@@ -561,6 +561,53 @@ if (-not (Test-Path $gloss)) {
     }
 }
 
+# 58 清单与代码同步：docs/ARCHITECTURE.md 反引号里的标识符必须在真实文件/代码里存在。
+#    GLOSSARY（22）与 MANUAL（28）早就有这条，唯独体量最大的清单没有——逐行取到 399 个
+#    标识符。口径：带已知扩展名的按 Test-Path 核（裸文件名允许落在 docs/ 下），写
+#    "file.c:NNN" 的还要求该文件确实有那么长；纯标识符要求出现 >=2 次（1 次多半是笔误）。
+#    局部变量全带 d58 前缀：本文件会被 canary dot-source，$f/$t/$c/$m 是和别处共用的。
+$d58Doc = 'docs/ARCHITECTURE.md'
+if (-not (Test-Path $d58Doc)) {
+    $fail += '缺少 docs/ARCHITECTURE.md：分段表与扩展手册的唯一来源'
+} else {
+    $d58Corpus = @($src)
+    foreach ($d58G in @('tests\*', '*.ps1', 'docs\*.md')) {
+        foreach ($d58F in @(Get-ChildItem $d58G -Include *.c, *.ps1, *.md -ErrorAction SilentlyContinue)) {
+            $d58Corpus += Get-Content $d58F.FullName -Raw
+        }
+    }
+    $d58Hay = $d58Corpus -join "`n"
+    # 逐行取：整文件正则会因散文里落单的反引号把整段正文吞成一个「标识符」
+    # （实测整文件 428、逐行 399，后者才是真的）。
+    $d58All = New-Object System.Collections.Generic.List[string]
+    # 用 Get-Content（PS 提供程序）而不是 [IO.File]：canary 的副本里 PS 的 $PWD 是副本，
+    # 而 .NET 的当前目录仍是进程启动目录，[IO.File]::ReadAllLines('docs/…') 会读到没种雷的原文件。
+    foreach ($d58Ln in @(Get-Content $d58Doc)) {
+        foreach ($d58M in [regex]::Matches($d58Ln, '`([^`]+)`')) { $d58All.Add($d58M.Groups[1].Value) }
+    }
+    $d58Toks = @($d58All | Sort-Object -Unique | Where-Object { $_ -notmatch '\s' -and $_ -notmatch '[*…]' -and $_ -notmatch 'xxx' })
+    if ($d58Toks.Count -lt 200) { $fail += "ARCHITECTURE 只解析出 $($d58Toks.Count) 个反引号标识符（格式变了？）" }
+    foreach ($d58Tok in $d58Toks) {
+        if ($d58Tok -match '^[\w][\w./-]*\.(c|asm|ps1|md):(\d+)$') {
+            $d58Path = ($d58Tok -split ":")[0]; $d58Need = [int]$Matches[2]; $d58Real = $d58Path
+            if (-not (Test-Path $d58Real)) { $d58Real = Join-Path 'docs' $d58Path }
+            if (-not (Test-Path $d58Real)) {
+                $fail += "ARCHITECTURE 里的文件不存在: $d58Path"
+            } elseif (@(Get-Content $d58Real).Count -lt $d58Need) {
+                $fail += "ARCHITECTURE 引用 $d58Path 的第 $d58Need 行，但该文件没这么长"
+            }
+        } elseif ($d58Tok -match '^[\w][\w./-]*\.(c|asm|ps1|md)$') {
+            if (-not (Test-Path $d58Tok) -and -not (Test-Path (Join-Path 'docs' $d58Tok))) {
+                $fail += "ARCHITECTURE 里的文件不存在: $d58Tok"
+            }
+        } elseif ($d58Tok -match '^[A-Za-z_]\w+$') {
+            if (([regex]::Matches($d58Hay, "\b$([regex]::Escape($d58Tok))\b")).Count -lt 2) {
+                $fail += "ARCHITECTURE 里的标识符只出现过一次（笔误？）: $d58Tok"
+            }
+        }
+    }
+}
+
 # 23 窗口几何单一来源：`FitRectToWorkArea(RECT wa, x, y, w, h)` 收「想放哪 + 多大」，
 #    返回唯一矩形。它曾是 in/out（收 `&wr`，调用方先自己摆 right/bottom），于是
 #    四条定位路径各自维护一份矩形字段：SettleDocked 要写「先摆右边」的注释，

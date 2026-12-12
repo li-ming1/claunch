@@ -195,6 +195,7 @@ $canaries = @(
 @{ N = '56 函数改名后摘取式空转'; M = 'replace'; F = 'claunch.c'; Find = 'static void UpdateCell(void)'; Rep = 'static void UpdateCellX(void)'; E = '摘取式没命中' }
 # 57 的雷：AlignScrolls 不再对切组备忘递归对齐——R78 只修了当前滚位，拉宽后切组首行依旧被切
 @{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
+@{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `FindDumpbin2` 与 `claunch.c:99999` 均查不到。'; E = 'ARCHITECTURE 里的' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。
@@ -222,11 +223,11 @@ $idx = -1
 # 每颗雷都要在*同一个进程*里重跑一遍不变量（起子进程收集输出实测 3.7s/颗，全部是固定开销）。
 # 块里自带 catch：不变量失败时是 `throw`，不带 catch 的话块自己的输出会跟着异常一起丢。
 $invoke = {
-    $e = $null
-    try { . $inv -SkipBinary 6>$null } catch { $e = "$($_.Exception.Message)" }
+    $canaryEx = $null   # 别叫 $e：不变量脚本里 $e 是个下标，dot-source 会把它踩成数字
+    try { . $inv -SkipBinary 6>$null } catch { $canaryEx = "$($_.Exception.Message)" }
     # 不要用 ``,@(...)`` 包一层：那会让调用方拿到“一个内含数组的元素”，
     # $red[0].GetType() 变成 Object[]、$red -join "`n" 得到 "System.Object[]"，Contains 永远 False。
-    @($fail) + @($e) | Where-Object { $_ }
+    @($fail) + @($canaryEx) | Where-Object { $_ }
 }
 try {
 foreach ($c in $canaries) {
@@ -263,7 +264,16 @@ foreach ($c in $canaries) {
         # $bad/$out/$f 会直接踩掉 canary 自己的同名变量（实测：下一句 $bad++ 报"operand is a String"）。
         $red = @()
         try { $red = @(& $invoke) } catch { $red = @("$($_.Exception.Message)") }
-        if (!$red.Count) {
+        # 回执必须是字符串。曾经 $e 被 dot-source 的不变量踩成下标数字，于是 $red 里有个 30535——
+    # 它让「种了雷却还是绿的」变成「红错了」，一颗瞎了的雷就这样看着像红的。
+    if (@($red | Where-Object { $_ -isnot [string] }).Count) {
+        $bad++
+        $why += "$($c.N): 回执里混进了非字符串（canary 的变量被踩了）"
+        Write-Host "FAIL $($c.N): 回执里混进了非字符串——门禁自己的变量被 dot-source 踩脏了"
+        Set-Content -Path $path -Value ([Text.Encoding]::UTF8.GetString($orig)) -NoNewline
+        continue
+    }
+    if (!$red.Count) {
             $bad++
             $why += "$($c.N): 种了雷却还是绿的"
             Write-Host "FAIL $($c.N): 种了雷却还是绿的——这条不变量已经失效（$($c.F)）"
