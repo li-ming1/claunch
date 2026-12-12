@@ -28,6 +28,40 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
 $src = Get-Content claunch.c -Raw
 
+# 56 摘取式自己得先命中。下面每一条检查都是「Match($src, '(?s)static …`{`(.*?)`}') 拿到函数体，
+#    再对函数体做 `-notmatch`」。而**函数改了名，Match 就失败 → 组是空字符串 → 空字符串
+#    不匹配任何东西 → 每一条 `-notmatch` 都通过**。于是不变量从「检查」变成「装饰」，
+#    而且全绿。这比任何产品缺陷都贵：它是其他所有结论的地基。
+#    所以这里拿本文件自己审一遍：所有 (?s) 摘取式必须能在当前源码里命中。
+#    注释里的反例（形如 `OnSize...*?ClampScroll()`）用 `...` 标出来，跳过。
+$selfAudited = 0
+$selfPat = "'(\(\?s\)(?!###)[^']*)'"        # 必须带捕获组：少了它就是拿空串去 Match，永远命中
+foreach ($lit in [regex]::Matches((Get-Content $MyInvocation.MyCommand.Path -Raw), $selfPat) |
+                  ForEach-Object { $_.Groups[1].Value }) {
+    # 捕获组为空 = 自审正则本身写错了（曾经就少写过括号，于是拿 "" 去 Match，永远绿）
+    if (-not $lit -or $lit -notmatch '^\(\?s\)') {
+        Write-Host "FAIL: 自审摘到的字面量不对（$($selfPat) 少了捕获组？）：「$lit」"
+        $fail += '自审正则写错'
+        continue
+    }
+    if ($lit -match '\.\.\.|…') { continue }   # 注释里举的反例（省略号是 ASCII 三点或中文…）
+    $selfAudited++
+    # 只查“命不命中”。曾想再加一条“花括号成对 = 拿到的是完整函数体”，实测造不出它的牙：
+    # 在函数体开头插一个顶格 } 会把主体截成 0/0（平得对），而其他断言（必须含 X）已经会红。
+    # 证明不了会炸的门禁不放进来。
+    $hit = $false
+    try { $hit = [regex]::Match($src, $lit).Success } catch { $hit = $false }
+    if (-not $hit) {
+        # 立刻说：后面若因空字符串继续跑，异常提前掀桌也不会把这句吞掉
+        Write-Host "FAIL: 摘取式在 claunch.c 里没命中（那条不变量在空转，改了名就同步这里）: $lit"
+        $fail += "摘取式没命中: $lit"
+    }
+}
+if ($selfAudited -lt 30) {
+    Write-Host "FAIL: 只自审出 $selfAudited 条摘取式（本文件被改坏，或自审正则本身失效）"
+    $fail += '自审正则失效'
+}
+
 function Find-Dumpbin {
     $c = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }
