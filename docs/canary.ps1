@@ -82,6 +82,11 @@ foreach ($f in @(Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.Fu
     New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
     Copy-Item $f.FullName $dst
 }
+# 不变量 1（导入表）与 5（体积预算）看的是编译产物。这里以前没有 exe，于是 canary 一律
+# `-SkipBinary`，那两条就永远没雷可种，noCanary 里写着「每颗雷几秒×两条，收益极小」。
+# 于是「小程序」这个卖点的唯一硬约束（99328 距 100000 只剩 672 B）从没被证明拦得住人。
+$workExe = Join-Path $work 'claunch.exe'
+if (Test-Path (Join-Path $root 'claunch.exe')) { Copy-Item (Join-Path $root 'claunch.exe') $workExe }
 $copied = @(Get-ChildItem -Path $work -Recurse -File)
 $copiedMB = [math]::Round((($copied | Measure-Object Length -Sum).Sum / 1MB), 1)
 # 副本应当是「源码 + 文档」量级（~1MB）。爆了就是 skip 规则漏了新的产物目录，
@@ -196,12 +201,19 @@ $canaries = @(
 # 57 的雷：AlignScrolls 不再对切组备忘递归对齐——R78 只修了当前滚位，拉宽后切组首行依旧被切
 @{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
 @{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `QqGhost9x` 查不到。'; E = 'ARCHITECTURE 里的' }
+# 仅有的两颗看编译产物的雷：改的是副本里的 exe 字节，不是源码（种源码跑不出体积/导入表）
+@{ N = '5 体积预算'; M = 'grow';   F = 'claunch.exe'; V = ''; E = 'size budget exceeded' }
+@{ N = '1 导入表与实现同步'; M = 'garble'; F = 'claunch.exe'; V = ''; E = 'import table' }
 )
 
 # 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。
-# 5（体积预算）与 1（导入表）在 canary 里跑不了：canary 用 -SkipBinary 跑不变量，
-# 这两条看的是编译产物，种雷得先改源码再重建二进制（每颗雷几秒×两条，收益极小）。
-$noCanary = @('5', '1')
+# 以前这里躺着 @('5','1')，理由是「种雷得先改源码再重建二进制，每颗雷几秒，收益极小」——
+# 这正是门禁死掉的标准开端：一条有正当理由的豁免，然后没人回头看。现在改成改副本里的 exe 字节。
+$noCanary = @()
+# 豁免一旦存在就再没人回头看（上面那两条就躺在里面活了好几轮）。所以只要它非空就每轮哔一声。
+if ($noCanary.Count) {
+    Write-Host "注意：$($noCanary.Count) 条不变量没有雷（$($noCanary -join ',')）——豁免就是门禁死掉的开端" -ForegroundColor Yellow
+}
 $implNums = @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#\s*(\d{1,2}[a-z]?)\s') |
               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
 $mineNums = @($canaries | ForEach-Object { ($_.N -split '\s+')[0] } | Sort-Object -Unique)
@@ -223,8 +235,12 @@ $idx = -1
 # 每颗雷都要在*同一个进程*里重跑一遍不变量（起子进程收集输出实测 3.7s/颗，全部是固定开销）。
 # 块里自带 catch：不变量失败时是 `throw`，不带 catch 的话块自己的输出会跟着异常一起丢。
 $invoke = {
+    param($binExe)
     $canaryEx = $null   # 别叫 $e：不变量脚本里 $e 是个下标，dot-source 会把它踩成数字
-    try { . $inv -SkipBinary 6>$null } catch { $canaryEx = "$($_.Exception.Message)" }
+    try {
+        # 看产物的两条得显式指到副本里的 exe：-Exe 默认是相对路径，不指就会摸到真仓库那份
+        if ($binExe) { . $inv -Exe $binExe 6>$null } else { . $inv -SkipBinary 6>$null }
+    } catch { $canaryEx = "$($_.Exception.Message)" }
     # 不要用 ``,@(...)`` 包一层：那会让调用方拿到“一个内含数组的元素”，
     # $red[0].GetType() 变成 Object[]、$red -join "`n" 得到 "System.Object[]"，Contains 永远 False。
     @($fail) + @($canaryEx) | Where-Object { $_ }
@@ -239,12 +255,17 @@ foreach ($c in $canaries) {
     $path = Join-Path $work $c.F
     $orig = if (Test-Path $path) { [IO.File]::ReadAllBytes($path) } else { $null }
     $text = if ($orig) { $utf8.GetString($orig) } else { '' }
+    $bin = $null
     $mutated = switch ($c.M) {
         'prepend'     { $c.V + "`n" + $text }
         'append'      { $text + "`n" + $c.V + "`n" }
         'create-line' { "`n" + $c.V + "`n" + $text }
         'create'      { $c.V + "`n" }
         'replace'     { if (-not $text.Contains($c.Find)) { $null } else { $text.Replace($c.Find, $c.Rep) } }
+        # 改产物字节：grow 在后面接 4KB 零字节（体积超预算），garble 把头部 1KB 写成 0xCC（导入表读不出）
+        'grow'        { $bin = [byte[]]($orig + [byte[]]::new(4096)); '' }
+        'garble'      { $bin = [byte[]]$orig.Clone()
+                        for ($i = 0; $i -lt [Math]::Min(1024, $bin.Length); $i++) { $bin[$i] = 0xCC }; '' }
     }
     if ($null -eq $mutated) {
         $bad++
@@ -253,7 +274,7 @@ foreach ($c in $canaries) {
         continue
     }
     try {
-        [IO.File]::WriteAllBytes($path, $utf8.GetBytes($mutated))
+        if ($bin) { [IO.File]::WriteAllBytes($path, $bin) } else { [IO.File]::WriteAllBytes($path, $utf8.GetBytes($mutated)) }
         # 同一进程里 dot-source 重跑不变量。以前每颗雷起一个 pwsh 子进程收集输出：
         # 实测不变量本身只要 1.3-1.7s，而「& pwsh … | Out-String」是 3.1s，canary 里 5.4s——
         # 89 颗雷 × 那 3.7s 的固定开销，就是半个门禁的时间花在进程启动上而不是检查上。
@@ -263,7 +284,9 @@ foreach ($c in $canaries) {
         # 在一层 script block 里 source：dot-source 是**同一个作用域**，不变量脚本里的
         # $bad/$out/$f 会直接踩掉 canary 自己的同名变量（实测：下一句 $bad++ 报"operand is a String"）。
         $red = @()
-        try { $red = @(& $invoke) } catch { $red = @("$($_.Exception.Message)") }
+        # 只有改产物的雷才带 exe 路径：带上就是全量不变量（含 dumpbin、~2.5s），其余雷仍是 -SkipBinary
+        $binArg = if ($bin) { $workExe } else { $null }
+        try { $red = @(& $invoke $binArg) } catch { $red = @("$($_.Exception.Message)") }
         # 回执必须是字符串。曾经 $e 被 dot-source 的不变量踩成下标数字，于是 $red 里有个 30535——
     # 它让「种了雷却还是绿的」变成「红错了」，一颗瞎了的雷就这样看着像红的。
     if (@($red | Where-Object { $_ -isnot [string] }).Count) {

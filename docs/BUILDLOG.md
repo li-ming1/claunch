@@ -1,3 +1,11 @@
+## R91 — 不变量 1/5 有了雷（改副本 exe 字节）；导入表检查的崩溃修成诊断
+
+- canary：副本带真 exe；新增 `M='grow'`（+4KB）与 `M='garble'`（头 1KB 写 0xCC），
+  只有这两颗带 `-Exe <副本>` 跑全量不变量；`$noCanary` 清空并对非空状态报警。
+- `docs/invariants.ps1`：导入表管道用 `@()` 包住——读不出时原来是 `Compare-Object` 抛
+  `DifferenceObject is null`，现在是 `import table drift: …`。
+- 门禁：build 99328 B 零告警 / 不变量 1–58 / canary 93 颗 0 FAIL / 探针 / e2e / journey /
+  smoke / cellpix 绿；pixels 本轮「未测量」（你在用机器，R82 的守卫按设计拦下它）。
 ## R90 — 敌意配置探针（seqtest FuzzIni）；不变量 58 当天抓到清单谎名
 
 - `tests/seqtest.c` 新增 `FuzzIni()`：40 轮 × 5 种破坏（截断/头部清零/翻位/撑爆/纯垃圾），

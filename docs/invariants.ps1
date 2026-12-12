@@ -87,9 +87,12 @@ if (-not $SkipBinary) {
     $dumpbin = Find-Dumpbin
     if (-not $dumpbin) { $fail += "import table: 找不到 dumpbin，无法检查（装 MSVC 或传 -SkipBinary）" }
     else {
-        $got = [regex]::Matches((& $dumpbin /nologo /dependents $Exe | Out-String),
-                                '(?im)^\s+(\w+\.dll)\s*$') |
-               ForEach-Object { $_.Groups[1].Value.ToLower() } | Sort-Object -Unique
+        # 必须 @() 包一层：读不出导入表时管道是空的，$got 成 $null，Compare-Object 直接
+        # 抛「DifferenceObject is null」——门禁变成一条读不懂的崩溃，而不是「导入表不对」。
+        # （canary 的 garble 雷就是这么把它揭出来的：把 exe 头部写成 0xCC）
+        $got = @([regex]::Matches((& $dumpbin /nologo /dependents $Exe | Out-String),
+                                  '(?im)^\s+(\w+\.dll)\s*$') |
+                 ForEach-Object { $_.Groups[1].Value.ToLower() } | Sort-Object -Unique)
         $diff = Compare-Object $want $got
         if ($diff) { $fail += "import table drift: $($diff | Out-String)" }
     }
