@@ -377,9 +377,48 @@ try {
         if (-not $rp.HasExited) { $rp.Kill(); [void]$rp.WaitForExit(3000) }
         (Get-Item $ini).IsReadOnly = $false
     }
+    # ---- 场景 11：第二个实例不该起来 ----
+    # 变异 M2（`CreateMutexW(...)` 换成 `NULL`）曾经让 e2e 全绿——说明「单实例」从没被断言
+    # 过。而两个实例真的会各自在托盘里堆图标、各自写同一份 ini。真行为是：第二个进程发现
+    # 互斥体已被占用 → 唤醒已有实例 → 立刻退出。所以断言不是「退出码 0」（两版都是 0），
+    # 而是「它一刻也没立过自己的窗口」。
+    Remove-Item $ini -Force -ErrorAction SilentlyContinue
+    $solo = @('[Main]'; 'Cell=48'; 'Group=0'; 'Pinned=1'; '[Groups]'; 'G0=主组'; '[Items]';
+              'I0=甲|C:\Windows\System32\cmd.exe|0||') -join "`r`n"
+    [IO.File]::WriteAllText($ini, $solo + "`r`n", [Text.UTF8Encoding]::new($true))
+    $pa = Start-Process $dst -PassThru
+    try {
+        $wa = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $wa -eq [IntPtr]::Zero -and -not $pa.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $wa = [W]::Find([uint32]$pa.Id, 'ClaunchLauncherWnd')
+        }
+        if ($wa -eq [IntPtr]::Zero) { $fail += '单实例：头一个实例都没建出窗口' }
+        else {
+            $pb = Start-Process $dst -PassThru
+            $dup = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and -not $pb.HasExited; $i++) {
+                Start-Sleep -Milliseconds 125
+                $dup = [W]::Find([uint32]$pb.Id, 'ClaunchLauncherWnd')
+                if ($dup -ne [IntPtr]::Zero) { break }
+            }
+            if ($dup -ne [IntPtr]::Zero) {
+                $fail += '单实例：第二个进程立了自己的面板（一个托盘两个图标、两份都往同一个 ini 写）'
+                if (-not $pb.HasExited) { $pb.Kill(); [void]$pb.WaitForExit(3000) }
+            } elseif (-not $pb.HasExited) {
+                $fail += '单实例：第二个进程既没退出也没建窗（卡在启动里）'
+                $pb.Kill(); [void]$pb.WaitForExit(3000)
+            }
+            if ($pa.HasExited) { $fail += '单实例：来了第二个进程，头一个反而没了' }
+        }
+        [void][W]::PostMessageW($wa, 0x0111, [IntPtr]1010, [IntPtr]::Zero)   # IDM_EXIT
+        if (-not $pa.WaitForExit(6000)) { $fail += '单实例：收尾退出卡住' }
+    } finally {
+        if (-not $pa.HasExited) { $pa.Kill(); [void]$pa.WaitForExit(3000) }
+    }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来'
