@@ -62,6 +62,26 @@ if ($selfAudited -lt 30) {
     $fail += '自审正则失效'
 }
 
+# ---- 不变量 59：每个注册的窗口类，测试里至少被提到一次 ----------------------------
+# 零引用不一定漏测（可能直接用类名），但零引用一定是这个窗口没人碰过：R97 就是靠人数
+# 发现 ClaunchCapWnd 是 0，而热键捕获框卡死会让整个消息泵停摆。有引用 ⇏ 测过，
+# 所以这条只能防“完全没人看过”，不代替行为断言。
+$reg = [regex]::Matches($src, 'RegClass\(\s*([A-Z_][A-Z0-9_]*)\s*,')
+if ($reg.Count -eq 0) { $fail += '找不到任何 RegClass 调用（抢取式失效？）' }
+$testText = ''
+foreach ($tf in 'e2e.ps1', 'journey.ps1', 'smoke.ps1', 'cellpix.ps1', 'pixels.ps1') {
+    $p = Join-Path 'tests' $tf
+    if (Test-Path $p) { $testText += [IO.File]::ReadAllText($p) }
+}
+foreach ($m in $reg) {
+    $cls = $m.Groups[1].Value
+    $lit = [regex]::Match($src, '#define\s+' + [regex]::Escape($cls) + '\s+L"([^"]+)"').Groups[1].Value
+    if (-not $lit) { $fail += "窗口类 $cls 找不到字符串定义（抢取式失效？）"; continue }
+    if ($testText -notmatch [regex]::Escape($lit)) {
+        $fail += "窗口类 $lit（$cls）在 tests/ 里一次都没出现（没人碰过这个窗口）"
+    }
+}
+
 function Find-Dumpbin {
     $c = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }

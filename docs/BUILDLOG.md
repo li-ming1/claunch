@@ -1,3 +1,10 @@
+## R98 — 不变量 59 + 像素探针的位图尺寸
+
+- `docs/invariants.ps1`：不变量 59（每个 RegClass 的类名在 tests/ 里至少出现一次）。
+- `tests/cellpix.ps1` / `tests/pixels.ps1`：位图改按真像素建（GetWindowRect 虚拟化 + PrintWindow 不缩放
+  = 以前右/下各 20% 被截掉）。cellpix 的“12 条隐含画了 9 格”→“10.94 格”。
+- `tests/mutate.ps1`：finally 里扫掉临时目录残留的 claunch（卡死变异留孤儿 + 握着单实例互斥体）。
+- 门禁 9/9 绿，249.0 秒；build 99328 B。
 ## R97 — 热键捕获框 + 坐标系陷阱
 
 - `tests/e2e.ps1`：场景 13（`ClaunchCapWnd` 能开、只能一页、尺寸对 DPI、ESC 必关、取消不写配置、

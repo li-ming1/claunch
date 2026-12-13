@@ -63,6 +63,8 @@ public static class PX {
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
@@ -284,6 +286,12 @@ try {
     $r = New-Object PX+RECT
     [PX]::GetWindowRect($w, [ref]$r) | Out-Null
     $bw = $r.R - $r.L; $bh = $r.B - $r.T
+    # 位图必须是真像素：GetWindowRect 是虚拟化的，PrintWindow 不缩放（同 cellpix 那段说明）。
+    $sd = [PX]::GetDpiForSystem(); if ($sd -le 0) { $sd = 96 }
+    $wd = [PX]::GetDpiForWindow($w)
+    if ($wd -gt 0 -and $wd -ne $sd) {
+        $bw = [int][Math]::Round($bw * $wd / $sd); $bh = [int][Math]::Round($bh * $wd / $sd)
+    }
     if ($bw -lt 200 -or $bh -lt 200) { throw "窗口尺寸异常：${bw}x${bh}" }
 
     # 区域按本面板的固定比例切：侧栏 10% 宽、标题 5.5% 高（850x650 时正好是 85/35）

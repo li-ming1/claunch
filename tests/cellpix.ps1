@@ -44,6 +44,8 @@ public static class CX {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, int f);
 }
@@ -136,7 +138,15 @@ function Invoke-Scene([string[]]$paths) {
 
     $r = New-Object CX+RECT
     [CX]::GetWindowRect($w, [ref]$r) | Out-Null
+    # GetWindowRect 对不自知 DPI 的进程是虚拟化的（125% 屏上 800 真宽只报 640），而
+    # PrintWindow 按真像素画、不缩放（实测内容包围盒 799x599）。位图按虚拟尺寸建就会把
+    # 右/下各 20% 静默截掉，而比例断言照样绿。换回真像素。
     $bw = $r.R - $r.L; $bh = $r.B - $r.T
+    $sd = [CX]::GetDpiForSystem(); if ($sd -le 0) { $sd = 96 }
+    $wd = [CX]::GetDpiForWindow($w)
+    if ($wd -gt 0 -and $wd -ne $sd) {
+        $bw = [int][Math]::Round($bw * $wd / $sd); $bh = [int][Math]::Round($bh * $wd / $sd)
+    }
     $shot = Capture $w $bw $bh
     Hide-Quiet $w
     if (Frame-Blank $shot) { throw '抓到一张空图：窗口不可见或没画出来' }

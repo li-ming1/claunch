@@ -131,6 +131,11 @@ foreach ($m in $muts) {
             }
         }
     } finally {
+        # H1 那种变异会把消息泵卡死：e2e 失败退出后，claunch 孙子进程还在跑，
+        # 而且它握着单实例互斥体——下一颗变异、下一次手跑都跟着奇怪。按路径前缀扫干净，
+        # 只杀临时目录里的那份，不碰用户的 claunch.exe。
+        Get-Process claunch -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$tmp\*" } |
+            ForEach-Object { try { $_.Kill() } catch { } }
         [IO.File]::WriteAllText((Join-Path $root $c), $src, $utf8)
         & pwsh -NoProfile -File (Join-Path $root 'build.ps1') *> $null
     }
