@@ -35,11 +35,14 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    // 挪自己的窗口不碰用户的鼠标：要测「光标占着面板时按热键」就把面板搬到光标底下。
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
-    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
+    // 这里刻意没有 SetCursorPos：真机门禁不许动用户的鼠标（tests/uiquiet.ps1 规矩 3）。
+    // 靠真实光标位置才能测的东西（pixels 的自动收起）只留在 pixels.ps1 一处。
     [StructLayout(LayoutKind.Sequential)] struct R { public int l, t, r, b; };
     public static int[] Rect(IntPtr h) {
         var r = new int[4]; GetWindowRect(h, r); return r;
@@ -134,6 +137,9 @@ $dst = Join-Path $dir 'claunch.exe'
 $ini = Join-Path $dir 'claunch.ini'
 Copy-Item $Exe $dst
 $fail = @()
+# 「没量到」：与「绿」「红」并列的第三种结局。光标恰好在面板里时自动移出收起不参与，
+# 那条断言才有区分力；不在这里就不装绿，也不为了它去动用户的鼠标。
+$undet = @()
 
 # 座标系陷阱（R97）：本进程 DPI 不自知，Windows 会把它看到的窗口矩形按
 # 系统 DPI/窗口 DPI 的比例缩回去发过来（实测 125% 屏上 675 真宽被报成 540）。
@@ -587,8 +593,6 @@ try {
     Remove-Item $ini -Force -ErrorAction SilentlyContinue
     [IO.File]::WriteAllText($ini, $solo + "`r`n", [Text.UTF8Encoding]::new($true))
     $ph = Start-Process $dst -PassThru
-    $oldPt = New-Object W+POINT
-    [void][W]::GetCursorPos([ref]$oldPt)
     try {
         $wh = [IntPtr]::Zero
         for ($i = 0; $i -lt 40 -and $wh -eq [IntPtr]::Zero -and -not $ph.HasExited; $i++) {
@@ -606,17 +610,30 @@ try {
             while ($t1.ElapsedMilliseconds -lt 2500 -and -not [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
             if (-not [W]::IsWindowVisible($wh)) { $fail += '全局热键：面板藏着时按一下没出来（用户装它就是为这个）' }
 
-            # ② 光标钉在面板里（让自动移出收起不参予）→ 再按一下必须收起
+            # ② 立刻再按一下必须收起。这里要的是「自动移出不会插手的条件下」——只有真光标在
+            #    面板里才能证。以前的做法是把物理光标钉到面板中央（防自动移出收起），代价是把
+            #    用户正在用的鼠标拽走；改成反过来把面板搬到光标底下：动的是我们自己的窗口。
+            #    光标万一仍在框外（多显示器/虚拟屏），记“没量到”，绝不装绿。
+            $pt = New-Object W+POINT
+            [void][W]::GetCursorPos([ref]$pt)
+            $r0 = [W]::Rect($wh)
+            $w0 = $r0[2] - $r0[0]; $h0 = $r0[3] - $r0[1]
+            $swp = 0x0001 -bor 0x0004 -bor 0x0010          # NOSIZE | NOZORDER | NOACTIVATE
+            [void][W]::SetWindowPos($wh, [IntPtr]::Zero, $pt.x - [int]($w0 / 2), $pt.y - [int]($h0 / 2), 0, 0, $swp)
+            Start-Sleep -Milliseconds 120
             $rr = [W]::Rect($wh)
-            [void][W]::SetCursorPos([int](($rr[0] + $rr[2]) / 2), [int](($rr[1] + $rr[3]) / 2))
-            Start-Sleep -Milliseconds 400
+            $inside = ($pt.x -ge $rr[0] -and $pt.x -le $rr[2] -and $pt.y -ge $rr[1] -and $pt.y -le $rr[3])
             if (-not [W]::IsWindowVisible($wh)) {
-                $fail += '热键：光标插在面板里 400ms 面板自己就收了（自动收起的判据不对，后面那条测不成）'
+                $fail += '热键：刚唤出就不可见了，收起那条测不成'
+            } elseif (-not $inside) {
+                $undet += '热键：面板可见时再按一下收起（光标不在面板里，自动移出会替它回答）'
             } else {
                 [void][W]::PostMessageW($wh, 0x0312, [IntPtr]1, [IntPtr]::Zero)
                 $t2 = [Diagnostics.Stopwatch]::StartNew()
-                while ($t2.ElapsedMilliseconds -lt 2500 -and [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
-                if ([W]::IsWindowVisible($wh)) { $fail += '全局热键：光标在面板里时再按一下没收起来' }
+                while ($t2.ElapsedMilliseconds -lt 1200 -and [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
+                if ([W]::IsWindowVisible($wh)) { $fail += '全局热键：面板可见时再按一下没收起来' }
+                # 搬回原位，后面的场景按原几何断言（窗口搬家只是本步的夹具）
+                [void][W]::SetWindowPos($wh, [IntPtr]::Zero, $r0[0], $r0[1], 0, 0, $swp)
             }
 
             # ③ 真模态在开（热键捕获框，走 RunModal）→ 必须吞掉。
@@ -652,7 +669,6 @@ try {
             if (-not $ph.WaitForExit(6000)) { $fail += '热键：收尾退出卡住' }
         }
     } finally {
-        [void][W]::SetCursorPos($oldPt.x, $oldPt.y)
         if (-not $ph.HasExited) { $ph.Kill(); [void]$ph.WaitForExit(3000) }
     }
 
@@ -718,4 +734,5 @@ try {
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
+if ($undet) { $undet | ForEach-Object { Write-Host "未测量：$_" -ForegroundColor Yellow } }
 Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏 / 热键捕获框能取消且泵不死 / 全局热键切换且被模态吞'

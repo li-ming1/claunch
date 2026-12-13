@@ -102,3 +102,20 @@
   不变量 57 + 一颗雷；R78 的 54 号雷锚点随之失效（canary 先报），`cfgtest` 夹具改用
   `RowPitch()` 的倍数。
 - 体积不变 99328 B；`pixels`/`cellpix` 因用户正在用电脑记“未测量”。
+
+## R102 — 不许移动物理鼠标从规矩变成不变量（61）；同时挖出 59/60 从未被文档核过
+
+- 全仓真调 `SetCursorPos` 还剩 3 处：`tests/cellpix.ps1` 1、`tests/e2e.ps1` 2、`tests/pixels.ps1`。
+- `tests/e2e.ps1` 场景 14：删掉两处搬光标（A 段 `SetCursorPos` + B 段 `Move-Hover` 的
+  `SetCursorPos`），B 段改成把**自己的窗口**挪到光标底下（`SetWindowPos` + NOSIZE|NOZORDER|
+  NOACTIVATE，测完挪回），于是"光标占着面板"这个前置条件变确定，不再靠用户鼠标恰好在里面。
+- **不变量 61**：`::SetCursorPos(` 只许出现在 `tests/pixels.ps1`。牙：给 `tests/e2e.ps1` 加一行
+  立刻红。`tests/pixels.ps1` 保持（自动移出收起必须真光标在框内）。
+- **59/60 的缺档**：文档同步（不变量 21）只认 `# <n> ` 写法，而 59/60 写的是
+  `# ---- 不变量 59：…`，于是从未被核过、`docs/ARCHITECTURE.md` §4 里也没有。解析器改成
+  两种写法都认 → 59/60/61 三条一起红 → 三条全部补进 §4。
+- 过程事故：用正则替换改 `docs/invariants.ps1` 把文件写坏（`[int]` 后接注释），`git checkout`
+  重做并改用逐块替换。改 `.ps1` 必须过 `[Parser]::ParseFile`，这是第二次同类事故。
+- 工具自身：`tests/mutate.ps1` 新增 H4（可见时热键不收）验证场景 14 断言有牙，实测红在
+  「面板可见时再按一下没收起来」那条。
+- 门禁：9/9 绿；build 99328 B 零告警。

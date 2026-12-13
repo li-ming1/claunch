@@ -66,6 +66,11 @@ $muts = @(
     @{ N = 'H3 热键唤不醒'; T = 'e2e'; E = '面板藏着时按一下没出来'
        Find = 'else ShowLauncher();'
        Rep  = 'else return 0;' }
+    # 面板可见时热键必须收起：把“可见→收起”那半支掐掉（只留 ShowLauncher），
+    # 场景 14 第②步这时才有区分力（光标在面板里时自动移出不会替它回答）
+    @{ N = 'H4 可见时热键不收'; T = 'e2e'; E = '面板可见时再按一下没收起来'
+       Find = "    if (IsWindowVisible(h) && g_fadeDir >= 0) BeginHide(TRUE);"
+       Rep  = "    if (0) BeginHide(TRUE);" }
     # 热键捕获框：ESC 不销窗 → 模态循环永远不返回（整个消息泵卡死，托盘还在但没人应答）
     @{ N = 'H1 捕获框 ESC 不销窗'; T = 'e2e'; E = '模态循环出不来'
        Find = "        if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }"

@@ -569,8 +569,15 @@ if (!$sp.Success) {
 #    就是这么漏的——一批绿字面下藏着一个没人知道的约束。
 $docNums = @([regex]::Matches((Get-Content 'docs/ARCHITECTURE.md' -Raw), '(?m)^(\d{1,2})\. ') |
              ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
-$implNums = @([regex]::Matches((Get-Content $PSCommandPath -Raw), '(?m)^\s*#\s*(\d{1,2})\s') |
-              ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+$implSrc = Get-Content $PSCommandPath -Raw
+# 两种写法都算：`# 61 移动物理鼠标…` 与 `# ---- 不变量 59：…`。只认前者时，59/60 用后者
+# 写就从来没被这条检查看过——实现了、文档里却没有，双向同步静默失效（R102 实测）。
+$implNums = @(
+    @([regex]::Matches($implSrc, '(?m)^\s*#\s*(\d{1,2})\s') |
+      ForEach-Object { [int]$_.Groups[1].Value }) +
+    @([regex]::Matches($implSrc, '(?m)^\s*#.*?不变量\s*(\d{1,2})\s*[：:]') |
+      ForEach-Object { [int]$_.Groups[1].Value })
+) | Sort-Object -Unique
 if ($docNums.Count -eq 0 -or $implNums.Count -eq 0) {
     $fail += "不变量清单解析为空（doc=$($docNums.Count) impl=$($implNums.Count)）"
 } else {
@@ -1221,6 +1228,18 @@ foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..\tests') -Filter *.ps1 
     $t = [IO.File]::ReadAllText($f.FullName)
     if ($t -match 'extern\s+bool\s+SetCursorPos\s*\(' -and $t -notmatch 'Wait-UserIdle') {
         $fail += "$($f.Name) 会移动物理鼠标却不等用户空闲（抢正在用电脑的人）"
+    }
+}
+
+# 61 移动物理鼠标这件事只许有一个落点。55 要求“调 SetCursorPos 就得等用户空闲”，
+#    但等空闲只是把打扰挪到人没在打字的时候——人看着屏幕时鼠标自己跑掉，一样是抢电脑。
+#    现在只剩一处真需要：pixels 的自动移出收起（HIDE_DELAY_MS=30+心跳 120ms）要判
+#    “面板真被人占着”，这只有真光标在框内才能证；其余脚本一律不许碰光标。
+#    写法：只看调用（`::SetCursorPos(`），注释里提到名字不算。
+foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..\tests') -Filter *.ps1 -ErrorAction SilentlyContinue) {
+    if ($f.Name -eq 'pixels.ps1') { continue }
+    if ([IO.File]::ReadAllText($f.FullName) -match '::SetCursorPos\s*\(') {
+        $fail += "$($f.Name) 在移动物理鼠标（只允许 pixels.ps1 一处，见 uiquiet 规矩 3）"
     }
 }
 

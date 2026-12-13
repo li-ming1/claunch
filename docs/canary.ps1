@@ -210,12 +210,25 @@ $canaries = @(
 # 以前这里躺着 @('5','1')，理由是「种雷得先改源码再重建二进制，每颗雷几秒，收益极小」——
 # 这正是门禁死掉的标准开端：一条有正当理由的豁免，然后没人回头看。现在改成改副本里的 exe 字节。
 $noCanary = @()
+# 61 / 60 / 59 的断言对象是 `tests/*.ps1` 自己（光标怎么用、区域边界怎么算、哪些窗口类被提到），
+# 雷得住测试文件上改，而 canary 的雷全在 `claunch.c` 里。三颗都手验过会红：
+#   59：从 `tests/` 删掉 `ClaunchCapWnd` 字面量 → “窗口类一次都没出现”；
+#   60：`tests/pixels.ps1` 的 84 改 85 → “侧栏宽度不是从 g_sideW=84 派生的”；
+#   61：给 `tests/e2e.ps1` 加一行 `::SetCursorPos(` → “在移动物理鼠标”。
+# 这是债务不是成就：等 canary 能改测试文件时，这三条得挪回去。
+$noCanary = @('59', '60', '61')
 # 豁免一旦存在就再没人回头看（上面那两条就躺在里面活了好几轮）。所以只要它非空就每轮哔一声。
 if ($noCanary.Count) {
     Write-Host "注意：$($noCanary.Count) 条不变量没有雷（$($noCanary -join ',')）——豁免就是门禁死掉的开端" -ForegroundColor Yellow
 }
-$implNums = @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#\s*(\d{1,2}[a-z]?)\s') |
-              ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+# 两种写法都算（与 docs/invariants.ps1 同一口径）：`# 61 …` 与 `# ---- 不变量 59：…`。
+# 只认前者时 59/60 连「有没有雷」都没人问——同一个洞，两份解析器一起踩。
+$implNums = @(
+    @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#\s*(\d{1,2}[a-z]?)\s') |
+      ForEach-Object { $_.Groups[1].Value }) +
+    @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#.*?不变量\s*(\d{1,2}[a-z]?)\s*[：:]') |
+      ForEach-Object { $_.Groups[1].Value })
+) | Sort-Object -Unique
 $mineNums = @($canaries | ForEach-Object { ($_.N -split '\s+')[0] } | Sort-Object -Unique)
 foreach ($n in $implNums) {
     if ($mineNums -notcontains $n -and $noCanary -notcontains $n) {
