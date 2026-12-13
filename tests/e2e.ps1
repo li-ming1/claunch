@@ -36,6 +36,9 @@ public static class W {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
     [StructLayout(LayoutKind.Sequential)] struct R { public int l, t, r, b; };
     public static int[] Rect(IntPtr h) {
         var r = new int[4]; GetWindowRect(h, r); return r;
@@ -575,9 +578,85 @@ try {
     } finally {
         if (-not $pg.HasExited) { $pg.Kill(); [void]$pg.WaitForExit(3000) }
     }
+
+    # ---- 场景 14：全局热键（用户装就是为了这个，之前零覆盖）----------------------
+    # WM_HOTKEY 就是一条消息，PostMessage 就能驱动真实处理器。它的分支不只看“可见与否”：
+    # 可见且没在消失 → 收起；否则 → 弹出。另外模态在开时必须被吞掉，否则面板会盖在
+    # 设置页之上。三个分支各自要一条初始状态完全不同的断言，否那么自动收起会把雷顶掉。
+    Remove-Item $ini -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($ini, $solo + "`r`n", [Text.UTF8Encoding]::new($true))
+    $ph = Start-Process $dst -PassThru
+    $oldPt = New-Object W+POINT
+    [void][W]::GetCursorPos([ref]$oldPt)
+    try {
+        $wh = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $wh -eq [IntPtr]::Zero -and -not $ph.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $wh = [W]::Find([uint32]$ph.Id, 'ClaunchLauncherWnd')
+        }
+        if ($wh -eq [IntPtr]::Zero) { $fail += '热键：主窗没出现' }
+        else {
+            Start-Sleep -Milliseconds 300
+            if ([W]::IsWindowVisible($wh)) { $fail += '热键：刚启动就把面板顶出来了' }
+
+            # ① 藏着 → 按一下必须出来
+            [void][W]::PostMessageW($wh, 0x0312, [IntPtr]1, [IntPtr]::Zero)      # WM_HOTKEY, HOTKEY_ID=1
+            $t1 = [Diagnostics.Stopwatch]::StartNew()
+            while ($t1.ElapsedMilliseconds -lt 2500 -and -not [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
+            if (-not [W]::IsWindowVisible($wh)) { $fail += '全局热键：面板藏着时按一下没出来（用户装它就是为这个）' }
+
+            # ② 光标钉在面板里（让自动移出收起不参予）→ 再按一下必须收起
+            $rr = [W]::Rect($wh)
+            [void][W]::SetCursorPos([int](($rr[0] + $rr[2]) / 2), [int](($rr[1] + $rr[3]) / 2))
+            Start-Sleep -Milliseconds 400
+            if (-not [W]::IsWindowVisible($wh)) {
+                $fail += '热键：光标插在面板里 400ms 面板自己就收了（自动收起的判据不对，后面那条测不成）'
+            } else {
+                [void][W]::PostMessageW($wh, 0x0312, [IntPtr]1, [IntPtr]::Zero)
+                $t2 = [Diagnostics.Stopwatch]::StartNew()
+                while ($t2.ElapsedMilliseconds -lt 2500 -and [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
+                if ([W]::IsWindowVisible($wh)) { $fail += '全局热键：光标在面板里时再按一下没收起来' }
+            }
+
+            # ③ 真模态在开（热键捕获框，走 RunModal）→ 必须吞掉。
+            #    注意：设置页是**非模态**的，它开着时热键照样唤出面板是对的，不要拿它当反例。
+            [void][W]::PostMessageW($wh, 0x0111, [IntPtr]1104, [IntPtr]::Zero)  # IDM_SETTINGS
+            $dh = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and $dh -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 100
+                $dh = [W]::Find([uint32]$ph.Id, 'ClaunchDialogWnd')
+            }
+            $ch = [IntPtr]::Zero
+            if ($dh -ne [IntPtr]::Zero) {
+                [void][W]::PostMessageW($dh, 0x0111, [IntPtr]3030, [IntPtr]::Zero)  # IDS_HOTKEY
+                for ($i = 0; $i -lt 40 -and $ch -eq [IntPtr]::Zero; $i++) {
+                    Start-Sleep -Milliseconds 100
+                    $ch = [W]::Find([uint32]$ph.Id, 'ClaunchCapWnd')
+                }
+            }
+            if ($ch -eq [IntPtr]::Zero) { $fail += '热键：捕获框没开起来，模态那条测不成' }
+            else {
+                [void][W]::PostMessageW($wh, 0x0312, [IntPtr]1, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 900
+                if ([W]::IsWindowVisible($wh)) { $fail += '模态在开时按全局热键：面板还是弹出来了（RunModal 期间该吞掉）' }
+                [void][W]::PostMessageW($ch, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero)   # ESC 关捕获框
+                for ($i = 0; $i -lt 30 -and [W]::Find([uint32]$ph.Id, 'ClaunchCapWnd') -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100 }
+                # ④ 模态关了之后热键必须恢复（闹鬼的“退出忘了复位 g_dlgOpen”）
+                [void][W]::PostMessageW($wh, 0x0312, [IntPtr]1, [IntPtr]::Zero)
+                $t3 = [Diagnostics.Stopwatch]::StartNew()
+                while ($t3.ElapsedMilliseconds -lt 2500 -and -not [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
+                if (-not [W]::IsWindowVisible($wh)) { $fail += '模态关掉后全局热键失灵（退出没复位 g_dlgOpen）' }
+            }
+            [void][W]::PostMessageW($wh, 0x0111, [IntPtr]1010, [IntPtr]::Zero)
+            if (-not $ph.WaitForExit(6000)) { $fail += '热键：收尾退出卡住' }
+        }
+    } finally {
+        [void][W]::SetCursorPos($oldPt.x, $oldPt.y)
+        if (-not $ph.HasExited) { $ph.Kill(); [void]$ph.WaitForExit(3000) }
+    }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏 / 热键捕获框能取消且泵不死'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏 / 热键捕获框能取消且泵不死 / 全局热键切换且被模态吞'

@@ -102,6 +102,8 @@ function Find-Main($procId, $cls = 'ClaunchLauncherWnd') {
 function Capture($w, $bw, $bh) {
     $bmp = New-Object System.Drawing.Bitmap $bw, $bh
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    # 洋红打底：PrintWindow 没画到的地方会留着它 → “位图与窗口不对齐”变成可数的像素（同 cellpix）。
+    $g.Clear([System.Drawing.Color]::FromArgb(255, 255, 0, 254))
     $hdc = $g.GetHdc()
     [PX]::PrintWindow($w, $hdc, 2) | Out-Null      # 2 = PW_RENDERFULLCONTENT
     $g.ReleaseHdc($hdc); $g.Dispose()
@@ -110,11 +112,22 @@ function Capture($w, $bw, $bh) {
                           [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $c = @{ stride = $data.Stride; bytes = (New-Object byte[] ($data.Stride * $bh)) }
     [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $c.bytes, 0, $c.bytes.Length)
+    $raw = 0; $tot = 0
+    for ($y = 0; $y -lt $bh; $y += 2) {
+        $o = $y * $c.stride
+        for ($x = 0; $x -lt $bw; $x += 2) {
+            $i = $o + $x * 4; $tot++
+            if ($c.bytes[$i] -gt 250 -and $c.bytes[$i + 1] -lt 5 -and $c.bytes[$i + 2] -gt 250) { $raw++ }
+        }
+    }
     $bmp.UnlockBits($data)
     if ($KeepPng) {
         $png = Join-Path ([IO.Path]::GetTempPath()) ("claunch-pixels-{0}.png" -f $script:shotNo++)
         $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
         Write-Host "图：$png"
+    }
+    if ($raw -gt ($tot * 0.02)) {
+        Write-Host ("图[未盖全 {0:N1}%]：{1}" -f (100.0 * $raw / $tot), $png)
     }
     $bmp.Dispose()
     return $c

@@ -50,6 +50,14 @@ $muts = @(
     @{ N = 'D3 换 DPI 不重钳滚位'; T = 'probes'; E = '滚位'
        Find = "    ClampScroll();`r`n    ClampGrpScroll();`r`n    // 图标尺寸 = S_(格基)×3/7"
        Rep  = "    // 图标尺寸 = S_(格基)×3/7" }
+    # 全局热键：模态在开时被吞掉的那一行（否则面板会盖在捕获框/对话框上）
+    @{ N = 'H2 模态不吞热键'; T = 'e2e'; E = '模态在开时按全局热键'
+       Find = 'if (g_dlgOpen) return 0;'
+       Rep  = 'if (0) return 0;' }
+    # 全局热键：藏着时那段分支弄成空转 → “按了唤不醒”
+    @{ N = 'H3 热键唤不醒'; T = 'e2e'; E = '面板藏着时按一下没出来'
+       Find = 'else ShowLauncher();'
+       Rep  = 'else return 0;' }
     # 热键捕获框：ESC 不销窗 → 模态循环永远不返回（整个消息泵卡死，托盘还在但没人应答）
     @{ N = 'H1 捕获框 ESC 不销窗'; T = 'e2e'; E = '模态循环出不来'
        Find = "        if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }"

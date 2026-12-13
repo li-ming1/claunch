@@ -78,6 +78,9 @@ function Find-Main([int]$procId) {
 function Capture($w, $bw, $bh) {
     $bmp = New-Object System.Drawing.Bitmap $bw, $bh
     $g = [System.Drawing.Graphics]::FromImage($bmp)
+    # 先用一个不可能出现的洋红打底：PrintWindow 不画的地方会留着它。
+    # 这样“位图比窗口大/小”“窗口被缩放”都会变成可数的像素，而不是静默的 0.00%。
+    $g.Clear([System.Drawing.Color]::FromArgb(255, 255, 0, 254))
     $hdc = $g.GetHdc()
     [CX]::PrintWindow($w, $hdc, 2) | Out-Null         # PW_RENDERFULLCONTENT
     $g.ReleaseHdc($hdc); $g.Dispose()
@@ -87,6 +90,17 @@ function Capture($w, $bw, $bh) {
     $c = @{ stride = $data.Stride; bytes = (New-Object byte[] ($data.Stride * $bh)) }
     [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $c.bytes, 0, $c.bytes.Length)
     $bmp.UnlockBits($data); $bmp.Dispose()
+    $raw = 0; $tot = 0
+    for ($y = 0; $y -lt $bh; $y += 2) {
+        $o = $y * $c.stride
+        for ($x = 0; $x -lt $bw; $x += 2) {
+            $i = $o + $x * 4; $tot++
+            if ($c.bytes[$i] -gt 250 -and $c.bytes[$i + 1] -lt 5 -and $c.bytes[$i + 2] -gt 250) { $raw++ }
+        }
+    }
+    if ($raw -gt ($tot * 0.02)) {
+        throw ("画面只覆盖 {0:N1}%：PrintWindow 没画满位图（位图比窗口大/小，或缩放变了）" -f (100.0 - 100.0 * $raw / $tot))
+    }
     return $c
 }
 

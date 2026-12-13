@@ -1,3 +1,10 @@
+## R99 — 全局热键场景 + 探针的覆盖自检
+
+- `tests/e2e.ps1`：场景 14（WM_HOTKEY 四个分支：唤出 / 收起 / 模态吞掉 / 模态后恢复）。
+- `tests/cellpix.ps1` / `tests/pixels.ps1`：`Capture()` 洋红打底，没盖满位图 >2% 就抛。
+- `tests/mutate.ps1`：H2/H3，共 17 颗。
+- 结论修正：设置页是非模态，热键在它开着时就该唤出面板（我第一版断言写反了）。
+- 门禁 9/9 绿，246.1 秒；build 99328 B。
 ## R98 — 不变量 59 + 像素探针的位图尺寸
 
 - `docs/invariants.ps1`：不变量 59（每个 RegClass 的类名在 tests/ 里至少出现一次）。
