@@ -307,6 +307,26 @@ int main(void)
             "分组重排重做不回来");
     }
 
+    // 第 12 组：关机/注销时的最后一次落盘。WndProc 里就一句 `case WM_ENDSESSION: SaveConfig();`，
+    // 谁把它删了都不会有任何现有断言变红——而后果是「关机前刚改的东西没了」。
+    // 心跳（StepHeartbeat）会定期冲盘，所以还要先证明「没收到 ENDSESSION 时文件里确实是旧值」，
+    // 否则这条断言只是被心跳白白满足。
+    {
+        g_dock = DOCK_LEFT;
+        SaveConfig();
+        g_dock = DOCK_RIGHT;
+        g_cfgDirty = TRUE;                       // 只改了内存：磁盘上要么旧值，要么靠别人冲
+        DWORD n0 = Slurp(g_ini, 1);
+        Chk(n0 > 0 && Has(g_buf[1], n0, expDock) && !Has(g_buf[1], n0, expNew),
+            "控制组不成立：没收到 ENDSESSION 时磁盘上已经是新值，本组断言会被白绿");
+        LRESULT q = WndProc(w, WM_QUERYENDSESSION, 0, 0);
+        Chk(q != 0, "WM_QUERYENDSESSION 回了 FALSE（会让系统放弃关机）");
+        WndProc(w, WM_ENDSESSION, TRUE, 0);
+        DWORD nEnd = Slurp(g_ini, 0);
+        Chk(nEnd > 0 && Has(g_buf[0], nEnd, expNew),
+            "WM_ENDSESSION 没把待落的改动写盘（关机/注销会丢掉最后一次修改）");
+    }
+
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
     DestroyWindow(w);

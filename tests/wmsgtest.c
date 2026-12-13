@@ -1,0 +1,92 @@
+// wmsgtest.c — 窗口过程作为一个状态机。
+// 动机：`WndProc` 认 47 种消息，而所有测试里一次都没提过的有 34 个。挑五个
+// 「改错了会静默」的直接喂进去，每喂一条就断言派生状态：悬停、拖动态、最小尺寸、
+// 尺寸变化后的滚位对齐、擦背景。都在隐形窗口里做，不碰桌面（规则 55/61）。
+#define UNICODE
+#define _UNICODE
+#define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#include "../claunch.c"
+#include <stdio.h>
+
+static int g_fail;
+static void Chk(BOOL c, const char *what)
+{
+    if (!c) { printf("FAIL %s\n", what); fflush(stdout); g_fail = 1; }
+}
+
+int main(void)
+{
+    HWND w = CreateWindowExW(0, L"STATIC", L"wmt", WS_OVERLAPPEDWINDOW,
+                             100, 100, 340, 240, NULL, NULL, NULL, NULL);
+    Chk(w != NULL, "建窗失败");
+    if (!w) { puts("== 有失败项 =="); return 1; }
+    g_hwnd = w;
+
+    // 配置与目录都落在探针自己的子目录：心跳会冲盘，别写用户的 ini
+    CreateDirectoryW(L"wmt", NULL);
+    wcpy(g_ini, MAX_PATH, L"wmt\\claunch.ini");
+    DeleteFileW(g_ini);
+    g_nGroups = 1;
+    wcpy(g_groups[0].name, 48, L"主组");
+    g_nItems = 30;                                   // 多到必然超一屏，滚动才有意义
+    for (int i = 0; i < g_nItems; i++) {
+        wcpy(g_items[i].name, 48, L"项");
+        wcpy(g_items[i].path, MAX_PATH, L"C:\\Windows\\notepad.exe");
+        g_items[i].group = 0;
+    }
+    g_curGroup = 0;
+    ViewDirty();
+
+    // 1) 鼠标离开：悬停态必须清干净，否则卡片与标题栏按钮停在最后一格
+    g_hoverCell = 2;
+    g_hoverBtn = 3;
+    WndProc(w, WM_MOUSELEAVE, 0, 0);
+    Chk(g_hoverCell < 0, "WM_MOUSELEAVE 后 g_hoverCell 还在（卡片停在最后悬停的那格）");
+    Chk(!g_hoverBtn, "WM_MOUSELEAVE 后标题栏按钮仍是悬停/按下态");
+
+    // 2) 捕获被夺（拖动中途 Alt+Tab / 弹出系统对话框）：不能把面板留在 armed 状态，
+    //    否则下一次抬起会落一次用户根本没做的互换
+    g_pressCell = 1;
+    g_dragging = TRUE;
+    SetDropCell(2, TRUE);
+    WndProc(w, WM_CAPTURECHANGED, 0, 0);
+    Chk(g_pressCell < 0, "WM_CAPTURECHANGED 后 g_pressCell 还在（往后任何一次抬起都会按它落一次）");
+    Chk(!g_dragging, "WM_CAPTURECHANGED 后仍在拖动态");
+    Chk(g_dropCell < 0, "WM_CAPTURECHANGED 后落点高亮没灭");
+
+    // 3) 最小尺寸：回 0 等于允许把面板压成一条缝（再点不到任何格子）
+    MINMAXINFO mm;
+    memset(&mm, 0, sizeof mm);
+    WndProc(w, WM_GETMINMAXINFO, 0, (LPARAM)&mm);
+    Chk(mm.ptMinTrackSize.x >= S_(200) && mm.ptMinTrackSize.y >= S_(100),
+        "WM_GETMINMAXINFO 没给出最小跟踪尺寸");
+    Chk(mm.ptMinTrackSize.x <= 4000 && mm.ptMinTrackSize.y <= 4000,
+        "WM_GETMINMAXINFO 的最小尺寸大到窗都打不开");
+
+    // 4) 尺寸变化后滚位必须重新对齐行高（R78 的缺陷：停在高半行上，顶行被切一半）
+    g_scroll = ScrollMax() / 2 / RowPitch() * RowPitch();
+    SetWindowPos(w, NULL, 0, 0, 380, 300, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT rc;
+    GetClientRect(w, &rc);
+    WndProc(w, WM_SIZE, SIZE_RESTORED, MAKELPARAM(rc.right, rc.bottom));
+    Chk(g_scroll >= 0 && g_scroll <= ScrollMax(), "WM_SIZE 后滚位出界");
+    Chk(RowPitch() <= 0 || g_scroll % RowPitch() == 0, "WM_SIZE 后滚位没对齐行高");
+
+    // 5) 心跳/动画：连发六拍，滚位与视图不能被定时器推到非法态
+    for (int i = 0; i < 6; i++) WndProc(w, WM_TIMER, 0, 0);
+    Chk(g_scroll >= 0 && g_scroll <= ScrollMax(), "WM_TIMER 后滚位出界");
+    Chk(g_viewN >= 0 && g_viewN <= g_nItems, "WM_TIMER 后视图条数非法");
+
+    // 6) 擦背景：回 0 会让窗口每帧先刷一遍系统底色（闪烁），回 1 才是"我擦过了"
+    HDC dc = GetDC(w);
+    LRESULT er = WndProc(w, WM_ERASEBKGND, (WPARAM)dc, 0);
+    ReleaseDC(w, dc);
+    Chk(er != 0, "WM_ERASEBKGND 没声称擦过背景（每帧闪一下系统底色）");
+
+    DeleteFileW(g_ini);
+    RemoveDirectoryW(L"wmt");
+    DestroyWindow(w);
+    if (g_fail) { puts("== 有失败项 =="); return 1; }
+    puts("wmsgtest: 全部通过");
+    return 0;
+}

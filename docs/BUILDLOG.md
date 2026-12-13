@@ -1,3 +1,9 @@
+R105 窗口过程的状态机：`WndProc` 认 47 种消息，34 种从没被任何测试提到。挑五种**静默**
+类的喂进去断言派生状态（悬停 / 拖动态 / 最小尺寸 / 尺寸变化后的滚位对齐 / 擦背景），
+新探针 `tests/wmsgtest.c`；同时 `cfgtest` 补 `WM_ENDSESSION` 落盘（带控制组排掉心跳的
+白绿）。抽掉两处分发 → wmsgtest 五条全红；抽掉 `SaveConfig();` → cfgtest 红。
+本轮发现的两处**测量**问题：控制组不成立时断言其实是白绿、以及"消息名在测试里出现过"
+根本不能当覆盖证据（`WM_LBUTTONDOWN` 就是这么漏的）。探针 19→20，门禁 264.5 秒全绿。
 ## R104 — 探针测的是副本（并因此漏掉一个真缺陷）
 - 量：19 个探针里 **4 个**自带产品实现——`libtest.c` 抄 `wcpy/wcat/S_`、`rdlinetest.c` 抄
   `RdRefill/RdLine`、`nametest.c` 抄 `wcpy/NameFromPath`、`fmtfmt.c` 抄 7 个格式化原语。

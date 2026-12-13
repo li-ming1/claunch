@@ -1,3 +1,26 @@
+## R105 — 窗口过程的状态机：47 条消息里 34 条没人碰过
+
+`WndProc` 认 47 种消息，所有测试文件里一次都没提到的有 **34 个**。大多数是绘制与 IME
+的管道（`WM_CTLCOLOR*`、`WM_DRAWITEM`、`WM_IME_SETCONTEXT`），改坏了屏幕上看得见；
+但其中五个是**静默**的——状态留在内存里，没有日志、也没有画面变化：
+
+| 消息 | 改坏以后的用户感知 |
+|---|---|
+| `WM_MOUSELEAVE` | 卡片与标题栏按钮停在最后悬停的那一格 |
+| `WM_CAPTURECHANGED` | 拖动中途 Alt+Tab，`g_pressCell` 不落，往后一次抬起就按它落一次 |
+| `WM_GETMINMAXINFO` | 面板能被压到 0 尺寸（再点不到任何格子） |
+| `WM_SIZE` | 滚位停在高半行上，顶行被切一半（R78 修过，当时无门禁） |
+| `WM_ERASEBKGND` | 每帧先刷系统底色（闪烁） |
+
+`tests/wmsgtest.c` 把这五条都喂进 `WndProc` 并断言派生状态，隐形窗口里做，不碰桌面。
+两处同时抽掉（`OnMouseLeave` / `OnCaptureLost` 改成 `(void)0`）→ **五条断言全红**。
+
+同轮 `tests/cfgtest.c` 补了 `WM_ENDSESSION`：关机/注销时必须把待落改动写盘，断言前
+先做控制组（没收到消息时磁盘上确实是旧值），否则心跳会白白满足它。抽掉 `SaveConfig();` → 红。
+
+`WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE` → `ClampToWorkArea` 仍无覆盖：它以
+`IsWindowVisible` 为门，探针建的是隐形窗口走不到；要测就得让窗口真可见，那违反规则 55/61。
+记在这里。
 ## R104 — 探针测的是副本，副本里没有真缺陷
 - 起因：查「哪个东西一次都没被验过」时顺手发现 `tests/libtest.c` 的注释写着「被测实现
   （与 claunch.c 逐字一致）」——它是**抄本**。扫描全 `tests/*.c`：4 个文件抄了产品实现
