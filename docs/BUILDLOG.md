@@ -1,3 +1,13 @@
+R107 CFSTR_SHELLIDLIST 落放：这条路的覆盖此前是**零**——proptest 的 P2 只是把
+`HandleShellIdList` 里那几行校验表达式**抄了一遍**在本地跑（R104 同款病），既没走
+`PidlJoin` 也没走 `PidlTermIn`。上游是任意第三方程序，PidlLen 一步能跳 64KB。
+新探针 `tests/oleprobe.c` 自造 `IDataObject`（真 vtbl、12 个槽位）与真 HGLOBAL
+CIDA，喂产品的 `HandleShellIdList`：父目录+末项拼回原路径 / 空父桌面级 / 回收站虚拟项
+（须落 ::{CLSID} 且显示名非空）/ 断链 / 偏移越界 / 4 字节 CIDA / cidl=0xFFFFFFFF /
+两条合法项依次落位。第一次跑就抓到真缺陷：**整批都收不下时仍把落点前的空格补齐**
+（`DropBegin` 拿的是 `cidl` 而不是“循环真会走的条数”），与 R106 那条 CF_HDROP
+的缺陷同源。改成先数一遍结构合法的条数（连续前缀，与循环自己的 break 条件一致），
+一条都没有就不 `UndoPush`/`DropBegin`/`DropFinish`。
 R106 拖放的落点语义：此前只有 journey 走过“拖到窗口左上角”的追加分支，落在**已占用的格**
 （覆盖）与落在**空格**（补占位）两条路零门禁。新探针 `tests/dropprobe.c` 自己造 DROPFILES
 块喂 `HandleDroppedFiles`（合成 HDROP 的 pt 过不了 `DragQueryPoint`，位置语义只能直喂

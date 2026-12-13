@@ -6567,10 +6567,19 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
         (SIZE_T)cid->aoffset[0] + 2 <= gsz &&
         gsz >= sizeof(CIDA) + 4 * (SIZE_T)cid->cidl &&
         PidlTermIn(base + cid->aoffset[0], end)) {
-        DropCtx c;
-        UndoPush();    // 整批一次：落到已占格是覆盖写，不压栈就再也找不回来
-        DropBegin(&c, p, (int)cid->cidl);
+        // 先数一遍“循环真会走的条数”：DropBegin 按条数把落点前的空格一次补齐，
+        // 一条都收不下就不能开路——补出来的是看不见的空占位条目，每条都吃一格
+        // MAX_ITEMS 预算（CF_HDROP 那条路同一个坑，R106 修过）
+        UINT cand = 0;
         for (UINT k = 1; k <= cid->cidl; k++) {
+            if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;
+            if (!PidlTermIn(base + cid->aoffset[k], end)) break;
+            cand++;
+        }
+        DropCtx c;
+        if (cand) UndoPush();    // 整批一次：落到已占格是覆盖写，不压栈就再也找不回来
+        if (cand) DropBegin(&c, p, (int)cand);
+        for (UINT k = 1; cand && k <= cand; k++) {
             if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;           // 越界防御
             if (!PidlTermIn(base + cid->aoffset[k], end)) break;    // 断链防御
             LPITEMIDLIST full = PidlJoin(
@@ -6596,7 +6605,7 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
             }
             CoTaskMemFree(full);
         }
-        DropFinish(h, &c);
+        if (cand) DropFinish(h, &c);
     }
     // 解锁只有这一处：ReleaseStgMedium 的 GlobalFree 对加锁块无效，漏解就是整块泄漏。
     // 从前它在「合法数据」与「防御分支」各写一遍，新增分支时少写一次就是泄漏

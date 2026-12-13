@@ -1,3 +1,29 @@
+## R107 — OLE 拖放（CFSTR_SHELLIDLIST）第一次被真数据喂
+
+`HandleShellIdList` 是唯一的“外来数据”入口：拖放源可以是任意程序，能用 CIDA 造出
+`cidl=0xFFFFFFFF`、互相指向的偏移、每步跳 64KB 的链。此前**零覆盖**——proptest 的 P2
+把校验表达式抄了一份在本地跑（不碰 `PidlJoin`/`PidlTermIn`），等于没测。
+
+`tests/oleprobe.c`：假 `IDataObject` + 真 HGLOBAL CIDA，八条断言。第一次跑抓到真缺陷：
+
+| 输入 | 现象 |
+|---|---|
+| 末项链断掉 | `applied=0`，可**条目数从 3 变成 5**（落点前补出了 2 个空占位） |
+| 子项偏移越界 | 同上 |
+| 整批都不合法 | 同上，且还白压了一次撤销快照 |
+
+根因与 R106 完全相同：`DropBegin` 按**总条数**补空格，而循环会因为断链/越界/解析失败
+提前不落位。改成先数一遍“循环真会走的条数”（连续前缀，break 条件与循环本体一致），
+`cand==0` 时连 `UndoPush` 都不做。
+
+**变异**：`if (cand) DropBegin(&c, p, (int)cand)` → 无条件 `DropBegin(&c, p, (int)cid->cidl)`，
+两条“不许补空格”的断言同时转红；去掉断链检查 `if (!PidlTermIn(...)) break;`，
+断链那条转红。
+
+**没牙的一处（记下来）**：把 `aoffset[k] + 2 > gsz` 的越界检查删掉，探针**抓不住**——
+越界读落在 HGLOBAL 的堆块内（申请 24 字节，堆给 32），读到的垃圾让 `SHGetPathFromIDListW`
+失败，`applied` 仍是 0。这条检查的牙齿在 `proptest` 的 P2（`GuardAlloc` 守卫页 +
+`PAGE_NOACCESS`），它仍是唯一能证明“越界读会崩”的地方。两条一起看才完整。
 ## R106 — 拖放的落点语义：覆盖、补空格、整批被拒
 
 `WM_DROPFILES` 只有 journey 用过，而且只落在窗口左上角（标题栏外 → 走 `c->slot < 0`
