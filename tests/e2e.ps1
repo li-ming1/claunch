@@ -1,4 +1,4 @@
-﻿# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
+# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
 #
 #   pwsh -File tests/e2e.ps1
 #
@@ -729,6 +729,131 @@ try {
             }
         }
     }
+    # ---- 场景 16：数值行的边界语义（「碰上下限不写盘」从来没被执行过）------------
+    # 场景 15 只按过主题胶囊。±行各自带着一条手写规矩：
+    #   if (v == g_opacity) break;            // 碰上下限：不写盘、不闪结果
+    # 边界写盘错了平常见不到——普通点一次也是对的，要到顶了才发现它每点一下都在重写 ini。
+    # 所以证物是 **mtime**，不是值：值不变不等于没写盘。
+    # 控件 id 不是猜的：先把设置页的子窗口连 id 列出来核对（3020..3024 = 不贴边/上/左/右/下，
+    # 3040/3042 = 不透明度 ∓，3043/3045 = 格子 ∓）。第一版按猜的 id 点，点到的是「贴下沿」。
+    Remove-Item $ini -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($ini, $solo + "`r`n", [Text.UTF8Encoding]::new($true))
+    $pf = Start-Process $dst -PassThru
+    try {
+        $wf = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $wf -eq [IntPtr]::Zero -and -not $pf.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $wf = [W]::Find([uint32]$pf.Id, 'ClaunchLauncherWnd')
+        }
+        if ($wf -eq [IntPtr]::Zero) { $fail += '数值行：主窗没出现' }
+        else {
+            # 点下去是 PostMessage，处理要等消息泵。固定 sleep 在门禁里就是「有时绿」——
+            # 本轮第一版用 140ms，在负载下一半的点击都还没被派发。所以一律轮询到「值到了」。
+            $Raw = {
+                param($k)
+                if (-not (Test-Path $ini)) { return $null }
+                $m = [regex]::Match([IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8), "(?m)^$k=(-?\d+)\r?$")
+                if ($m.Success) { [int]$m.Groups[1].Value } else { $null }
+            }
+            $Until = {
+                param($k, $want)
+                for ($i = 0; $i -lt 24; $i++) { if ((& $Raw $k) -eq $want) { return $true }; Start-Sleep -Milliseconds 50 }
+                return $false
+            }
+            $Click = {
+                param($dlg, $id)
+                $c = [W]::GetDlgItem($dlg, $id)
+                if ($c -eq [IntPtr]::Zero) { return $false }
+                [void][W]::PostMessageW($c, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK
+                return $true
+            }
+            [void][W]::PostMessageW($wf, 0x0111, [IntPtr]1104, [IntPtr]::Zero)   # IDM_SETTINGS
+            $df = [IntPtr]::Zero
+            for ($i = 0; $i -lt 40 -and $df -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 100
+                $df = [W]::Find([uint32]$pf.Id, 'ClaunchDialogWnd')
+            }
+            if ($df -eq [IntPtr]::Zero) { $fail += '数值行：设置页没开起来' }
+            else {
+                # ① 先减后加：默认就是上限 100，加号在边界上正确地不写盘，于是“点了没反应”
+                #    与“没接上命令”分不开。先减一次才有可观察的落点。
+                $a0 = & $Raw 'Alpha'
+                if (-not (& $Click $df 3040)) { $fail += '数值行：设置页上没有不透明度减号（3040）' }   # IDS_OPACITY_DEC
+                else {
+                    $a1 = & $Raw 'Alpha'
+                    for ($i = 0; $i -lt 24 -and (($null -eq $a1) -or ($null -ne $a0 -and $a1 -eq $a0)); $i++) {
+                        Start-Sleep -Milliseconds 50
+                        $a1 = & $Raw 'Alpha'
+                    }
+                    if ($null -eq $a1) { $fail += '不透明度：点了减号，配置里还是没有 Alpha（没落盘）' }
+                    elseif ($a1 -lt 30 -or $a1 -ge 100) { $fail += "不透明度：减一次后是 $a1，不在 [30,100)" }
+                    elseif (-not (& $Click $df 3042)) { $fail += '数值行：设置页上没有不透明度加号（3042）' }
+                    else {
+                        $want = [Math]::Min(100, $a1 + 5)
+                        # 必须等它**变成**新值：`$Get` 只在首次非空时返回，写盘还没落地时
+                        # 读到的就是旧值 95——本轮第一版就是这么假的：滚动现学。
+                        [void](& $Until 'Alpha' $want)
+                        $a2 = & $Raw 'Alpha'
+                        if ($a2 -ne $want) { $fail += "不透明度 ±：$a1 → $a2，加一次该是 $want" }
+                    }
+                }
+                # ② 顶到 100 之后：再点一下不得写盘（值不变不等于没写盘）
+                for ($i = 0; $i -lt 20 -and (& $Raw 'Alpha') -ne 100; $i++) { [void](& $Click $df 3042) }
+                if ((& $Raw 'Alpha') -ne 100) {
+                    $fail += "不透明度：点 20 次加号到不了 100（现 $(& $Raw 'Alpha')）"
+                } else {
+                    Start-Sleep -Milliseconds 300          # 让上一次写盘落地
+                    $t0 = (Get-Item $ini).LastWriteTimeUtc.Ticks
+                    [void](& $Click $df 3042)
+                    Start-Sleep -Milliseconds 400
+                    $t1 = (Get-Item $ini).LastWriteTimeUtc.Ticks
+                    if ($t1 -ne $t0) { $fail += '不透明度：已在 100 上限，再点加号仍然重写了配置（每一下都在刷盘）' }
+                }
+                # ③ 开关行：翻一次真的变（两个方向都点，只点一边的话「永远写 1」也能骗过）
+                $g0 = & $Raw 'GridLines'
+                if (-not (& $Click $df 3012)) { $fail += '数值行：设置页上没有格子线条开关（3012）' }   # IDS_GRIDLINES
+                elseif ($null -eq $g0) {
+                    if (-not (& $Until 'GridLines' 1)) { $fail += "格子线条：打开后配置里没有 GridLines=1（$(& $Raw 'GridLines')）" }
+                    [void](& $Click $df 3012)
+                    if (-not (& $Until 'GridLines' 0)) { $fail += '格子线条：再点一次没有翻回 0（开关只写不翻？）' }
+                } else {
+                    [void](& $Until 'GridLines' (1 - $g0))
+                    if ((& $Raw 'GridLines') -ne (1 - $g0)) { $fail += "格子线条：$g0 → $(& $Raw 'GridLines')，没有翻转" }
+                    [void](& $Click $df 3012)
+                    [void](& $Until 'GridLines' $g0)
+                }
+                # ④ 格子 ± 的步长必须互逆（ApplyCellBase 改几何，这里只看落盘）
+                $c0 = & $Raw 'Cell'
+                if (-not (& $Click $df 3045)) { $fail += '数值行：设置页上没有格子加号（3045）' }        # IDS_CELL_INC
+                else {
+                    $c1 = & $Raw 'Cell'
+                    # 同上：等它变，不是等它非空
+                    for ($i = 0; $i -lt 24 -and ($null -eq $c1 -or $c1 -eq $c0); $i++) {
+                        Start-Sleep -Milliseconds 50
+                        $c1 = & $Raw 'Cell'
+                    }
+                    if ($null -eq $c1) { $fail += '格子大小：点了加号配置里没有 Cell（ApplyCellBase 没落盘）' }
+                    elseif ($null -ne $c0 -and $c1 -eq $c0) { $fail += "格子大小：$c0 → $c1，点了没变" }
+                    elseif (-not (& $Click $df 3043)) { $fail += '数值行：设置页上没有格子减号（3043）' }
+                    elseif (-not (& $Until 'Cell' ($c1 - 4))) {
+                        $fail += "格子 ±：$c1 减一次后是 $(& $Raw 'Cell')，该是 $($c1 - 4)（步长不对称）"
+                    }
+                }
+                # ⑤ 贴边胶囊：3 = 贴右沿（不是 4——4 是贴下沿，第一版就点错了那颗）
+                if (-not (& $Click $df 3023)) { $fail += '数值行：设置页上没有贴右沿（3023）' }          # IDS_DOCK_RIGHT
+                elseif (-not (& $Until 'Dock' 3)) { $fail += "贴边：点贴右沿后 Dock=$(& $Raw 'Dock')，该是 3" }
+                elseif (-not (& $Click $df 3020)) { $fail += '数值行：设置页上没有不贴边（3020）' }      # IDS_DOCK_OFF
+                elseif (-not (& $Until 'Dock' 0)) { $fail += "贴边：点回不贴边后 Dock=$(& $Raw 'Dock')，该是 0" }
+                [void][W]::PostMessageW($df, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+                Start-Sleep -Milliseconds 300
+            }
+            [void][W]::PostMessageW($wf, 0x0111, [IntPtr]1010, [IntPtr]::Zero)        # IDM_EXIT
+            if (-not $pf.WaitForExit(6000)) { $fail += '数值行：退出卡住' }
+        }
+    } finally {
+        if (-not $pf.HasExited) { $pf.Kill(); [void]$pf.WaitForExit(3000) }
+    }
+
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
