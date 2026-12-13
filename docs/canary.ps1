@@ -201,6 +201,8 @@ $canaries = @(
 # 57 的雷：AlignScrolls 不再对切组备忘递归对齐——R78 只修了当前滚位，拉宽后切组首行依旧被切
 @{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
 @{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `QqGhost9x` 查不到。'; E = 'ARCHITECTURE 里的' }
+# 探针型：不带 P 的雷都由不变量脚本给回执；带 P 的真跑一次探针。编号故意不用纯数字——# 它不与任何不变量一一对应（latprobe 量的是运行时预算，不是源码形状），起了数字就会把# `59 没有雷` 那条警告顶掉。
+@{ N = 'P1 交互延迟预算（探针型）'; M = 'replace'; F = 'claunch.c'; Find = "    if (!g_viewValid) ViewRebuild();`r`n    return (vi >= 0"; Rep = "    ViewRebuild();`r`n    return (vi >= 0"; E = '超出预算'; P = 'latprobe' }
 # 67 的雷：把探针里的 include 换回自带副本（R104 之前 libtest/rdlinetest/nametest/fmtfmt 就长这样）
 @{ N = '67 探针自带产品副本'; M = 'replace'; F = 'tests/nametest.c'; Find = '#include "../claunch.c"                    // 产品自己的头文件顺序不能被我打乱'; Rep = 'static void NameFromPath(const WCHAR *p, WCHAR *o, int c) { (void)p; (void)o; (void)c; }'; E = '测的是副本' }
 @{ N = '68 ps1 带 BOM'; M = 'create'; F = 'tests/canary_bomless.ps1'; V = 'Write-Host "金丝雀的无 BOM 雷"'; E = '无 BOM 的 .ps1' }
@@ -303,7 +305,15 @@ foreach ($c in $canaries) {
         $red = @()
         # 只有改产物的雷才带 exe 路径：带上就是全量不变量（含 dumpbin、~2.5s），其余雷仍是 -SkipBinary
         $binArg = if ($bin) { $workExe } else { $null }
-        try { $red = @(& $invoke $binArg) } catch { $red = @("$($_.Exception.Message)") }
+        if ($c.P) {
+            # 探针型检查（运行时预算）：不变量脚本管不到它，得真跑一次探针。
+            # 只收 FAIL 行当回执——PASS 行里没有 E，混进去会把空转掩成绿。
+            # 代价是一次编译（~5s），所以只给「不跑就分不出好坏」的检查用
+            $outP = & pwsh -NoProfile -File (Join-Path $work 'tests/run.ps1') -Only $c.P 2>&1 | Out-String
+            $red = @(($outP -split "`r?`n") | Where-Object { $_ -match '^FAIL|超了' })
+            if ($outP -match 'error C\d+') { $red += '编译失败' }
+        }
+        try { if (-not $c.P) { $red = @(& $invoke $binArg) } } catch { $red = @("$($_.Exception.Message)") }
         # 回执必须是字符串。曾经 $e 被 dot-source 的不变量踩成下标数字，于是 $red 里有个 30535——
     # 它让「种了雷却还是绿的」变成「红错了」，一颗瞎了的雷就这样看着像红的。
     if (@($red | Where-Object { $_ -isnot [string] }).Count) {
