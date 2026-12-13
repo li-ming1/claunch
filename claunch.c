@@ -6473,9 +6473,16 @@ static int HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
     // 超上限不能截断完事：截掉的条目源会当已搬走，原件直接删（Shift 拖 = MOVE）
     BOOL over = nf > (UINT)MAX_ITEMS;
     if (over) nf = MAX_ITEMS;
+    // 先数一数这堆里真能收下几条：拿不到长度的（≥MAX_PATH）永远进不了 DropApply，
+    // 但 DropBegin 会按条数把落点前的空格补齐——一堆全不能收的文件也会把格子撑出来，
+    // 每补一格就吃一条 MAX_ITEMS 预算（而且补出来的是看不见的空占位）。
+    // 一条都不收就根本不用开路
+    UINT cand = 0;
+    for (UINT k = 0; k < nf; k++) if (DragQueryFileW(hd, k, NULL, 0) < MAX_PATH) cand++;
+    if (!cand) return 0;
     UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈
     DropCtx c;
-    DropBegin(&c, p, (int)nf);
+    DropBegin(&c, p, (int)cand);
     int applied = 0;
     for (UINT k = 0; k < nf; k++) {
         WCHAR path[MAX_PATH];

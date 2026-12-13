@@ -1,0 +1,202 @@
+// dropprobe.c — 拖放的**落点语义**。
+// 已有覆盖只有 journey.ps1 的“拖到窗口左上角”：落点落在标题栏外，走的是
+// `c->slot < 0` 那条追加分支。用户日常做的是「拖到某一格」——落在已占用的格上
+// （覆盖）与落在空格上（补空格占位）是两条完全不同的路，此前没有任何门禁。
+// 窗口自建、隐形，不碰桌面（规则 55/61）。
+#define UNICODE
+#define _UNICODE
+#define wWinMain claunch_app_wWinMain
+#include "../claunch.c"
+#include <stdio.h>
+
+static int g_fail;
+static void Chk(BOOL c, const char *what)
+{
+    if (!c) { printf("FAIL %s\n", what); fflush(stdout); g_fail = 1; }
+}
+
+// 造一个 HDROP：DROPFILES 头 + 宽字符双零结尾表，fWide=1（与拖放源同构）
+static HDROP MkDrop(const WCHAR **files, int n, POINT scr)
+{
+    size_t bytes = sizeof(DROPFILES) + sizeof(WCHAR);
+    for (int i = 0; i < n; i++) bytes += (wlen_(files[i]) + 1) * sizeof(WCHAR);
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (!hg) return NULL;
+    BYTE *base = (BYTE *)GlobalLock(hg);
+    DROPFILES *df = (DROPFILES *)base;
+    df->pFiles = (DWORD)sizeof(DROPFILES);
+    df->pt = scr;
+    df->fWide = TRUE;
+    WCHAR *q = (WCHAR *)(base + sizeof(DROPFILES));
+    for (int i = 0; i < n; i++) {
+        CopyMemory(q, files[i], wlen_(files[i]) * sizeof(WCHAR));
+        q += wlen_(files[i]);
+        *q++ = 0;
+    }
+    *q = 0;
+    GlobalUnlock(hg);
+    return (HDROP)hg;
+}
+
+// 往某格拖 n 个文件。位置语义直接喂落位核心：合成 HDROP 的 pt 过不了
+// DragQueryPoint（它认真拖放会话），OnDropFiles 会退回“真实光标位置”。
+static void DropAt(HWND w, int slot, const WCHAR **files, int n)
+{
+    RECT r = CellRect(slot);
+    POINT p = { (r.left + r.right) / 2, (r.top + r.bottom) / 2 };
+    HDROP hd = MkDrop(files, n, p);
+    if (!hd) { Chk(FALSE, "造 DROPFILES 失败"); return; }
+    HandleDroppedFiles(w, hd, p, (UINT)n);
+    GlobalFree((HGLOBAL)hd);            // 真 WM_DROPFILES 路径由 DragFinish 收尾
+}
+
+// 拼 "C:\Windows\<pre>N.exe"（无 CRT：自己填十进制）
+static void MkPath(WCHAR *dst, const WCHAR *pre, int n)
+{
+    WCHAR num[8];
+    int k = 0;
+    if (n == 0) num[k++] = L'0';
+    while (n > 0) { num[k++] = (WCHAR)(L'0' + n % 10); n /= 10; }
+    wcpy(dst, MAX_PATH, pre);
+    int len = (int)wlen_(dst);
+    while (k > 0) dst[len++] = num[--k];
+    wcpy(dst + len, MAX_PATH - len, L".exe");
+}
+
+// 空路径占位条目数（EnsureSlot 为落点补出来的空格）
+static int CountBlank(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_nItems; i++) if (!g_items[i].path[0]) n++;
+    return n;
+}
+
+static void SeedItems(int n)
+{
+    g_nItems = 0;
+    for (int i = 0; i < n; i++) {
+        wcpy(g_items[i].name, ACNT(g_items[i].name), L"项");
+        MkPath(g_items[i].path, L"C:\\Windows\\old", i);
+        g_items[i].group = 0;
+    }
+    g_nItems = n;
+    g_nGroups = 1;
+    wcpy(g_groups[0].name, 48, L"主组");
+    g_curGroup = 0;
+    ViewDirty();
+    ClampScroll();
+}
+
+int main(void)
+{
+    HWND w = CreateWindowExW(0, L"STATIC", L"drp", WS_OVERLAPPEDWINDOW,
+                             80, 80, 420, 320, NULL, NULL, NULL, NULL);
+    Chk(w != NULL, "建窗失败");
+    if (!w) { puts("== 有失败项 =="); return 1; }
+    g_hwnd = w;
+    // 窗口是系统类建的，WM_SIZE 不会自己走到我们这里：手动喂一次把面板几何算出来，
+    // 否则 CellRect/SlotAt 全是垃圾坐标，落点会静默变成“追加到末尾”
+    RECT rc;
+    GetClientRect(w, &rc);
+    WndProc(w, WM_SIZE, SIZE_RESTORED, MAKELPARAM(rc.right, rc.bottom));
+    Chk(g_cols > 0 && g_cell > 8, "WM_SIZE 没算出面板几何（g_cols/g_cell 还是初始值）");
+
+    CreateDirectoryW(L"drp", NULL);
+    wcpy(g_ini, MAX_PATH, L"drp\\claunch.ini");
+    DeleteFileW(g_ini);
+
+    const WCHAR *f1[] = { L"C:\\Windows\\a1.exe" };
+    const WCHAR *f3[] = { L"C:\\Windows\\a1.exe", L"C:\\Windows\\a2.exe", L"C:\\Windows\\a3.exe" };
+
+    // 1) 落在已占用的格上：换掉那一格的路径，条目数不变
+    SeedItems(4);
+    DropAt(w, 1, f1, 1);
+    Chk(g_nItems == 4, "落在已占用格上，条目数变了（应当是覆盖而不是新增）");
+    int ii = ItemAtView(1);
+    Chk(ii >= 0 && wcmp_(g_items[ii].path, L"C:\\Windows\\a1.exe") == 0,
+        "落在已占用格上没换上新路径");
+
+    // 2) 撤销能把被覆盖的那条找回来（整批只压一次栈）
+    WndProc(w, WM_COMMAND, IDM_UNDO, 0);
+    Chk(g_nItems == 4, "撤销后条目数变了");
+    ii = ItemAtView(1);
+    Chk(ii >= 0 && wcmp_(g_items[ii].path, L"C:\\Windows\\old1.exe") == 0,
+        "撤销没把被拖放覆盖掉的路径还回来");
+
+    // 3) 三个文件落在同一格：占 1/2/3 三格，顺序必须与拖放顺序一致
+    SeedItems(6);
+    DropAt(w, 1, f3, 3);
+    BOOL ord = TRUE;
+    for (int k = 0; k < 3; k++) {
+        int j = ItemAtView(1 + k);
+        if (j < 0 || g_items[j].path[12] != (WCHAR)(L'1' + k)) ord = FALSE;
+    }
+    Chk(ord, "多文件拖放的顺序被打乱了（落到 1/2/3 格的应当是 a1/a2/a3）");
+    Chk(g_nItems == 6, "多文件拖放把条目数改错了");
+
+    // 4) 落在空格上：EnsureSlot 补齐落点前的空位 → “落哪格停哪格”，补出来的是空路径占位
+    SeedItems(3);
+    DropAt(w, 5, f1, 1);
+    int landed = -1;
+    for (int s = 0; s < 12; s++) {
+        int j = ItemAtView(s);
+        if (j >= 0 && wcmp_(g_items[j].path, L"C:\\Windows\\a1.exe") == 0) { landed = s; break; }
+    }
+    Chk(landed == 5, "落在空格 5 上却停在了别的格（落点语义全错）");
+    Chk(g_nItems == 6 && CountBlank() == 2, "落在空格 5 上没把中间的空位补齐（3 条真条目 + 格 3/4 两个空占位）");
+
+    // 5) 一次拖 200 个：封顶在 MAX_ITEMS，不能崩、不能写越界
+    SeedItems(0);
+    const WCHAR *big[200];
+    WCHAR pool[200][64];
+    for (int i = 0; i < 200; i++) { MkPath(pool[i], L"C:\\Windows\\bulk", i); big[i] = pool[i]; }
+    DropAt(w, 0, big, 200);
+    printf("一次拖 200 个：条目数 %d（上限 %d）\n", g_nItems, MAX_ITEMS);
+    Chk(g_nItems == MAX_ITEMS, "一次拖 200 个没收到 MAX_ITEMS 条（超限处理丢多了）");
+
+    // 6) 整批都是超长路径：一条也收不下，就不许把落点前的空格补齐（那会白吃预算）
+    SeedItems(3);
+    static WCHAR longp[MAX_PATH + 40];
+    for (int i = 0; i < MAX_PATH + 30; i++) longp[i] = (WCHAR)(L'a' + i % 26);
+    longp[MAX_PATH + 30] = 0;
+    const WCHAR *fl[] = { longp };
+    DropAt(w, 9, fl, 1);
+    int run = 0;
+    for (int i = 0; i < g_nItems && run < 12; i++) {
+        int k = 0;
+        run = 0;
+        for (const WCHAR *q = g_items[i].path; *q; q++) {
+            run = (*q == (WCHAR)(L'a' + k % 26)) ? run + 1 : 0;
+            k++;
+            if (run >= 12) break;
+        }
+    }
+    Chk(run < 12, "超长路径被截断后存进了条目（截断后的路径指向别的文件）");
+    Chk(g_nItems == 3, "整批都不能收，条目数却变了");
+    Chk(CountBlank() == 0, "整批都不能收，却把落点前的空格补出来了（白吃 MAX_ITEMS 预算）");
+
+    // 7) 混批（一条能收 + 一条超长）：空格按“真能收的条数”补，多补一个就是永久垃圾
+    SeedItems(0);
+    static WCHAR longp2[MAX_PATH + 40];
+    for (int i = 0; i < MAX_PATH + 30; i++) longp2[i] = L'z';
+    longp2[MAX_PATH + 30] = 0;
+    const WCHAR *mix[] = { L"C:\\Windows\\a1.exe", longp2 };
+    DropAt(w, 5, mix, 2);
+    printf("混批落在格 5：条目数 %d，空占位 %d\n", g_nItems, CountBlank());
+    Chk(g_nItems == 6 && CountBlank() == 5, "混批按总条数补了空格（多出一个永远填不上的空占位）");
+
+    // 8) 拖放清掉搜索过滤：落点按全量视图的格位算，否则会落到过滤后的错格
+    SeedItems(5);
+    wcpy(g_filter, ACNT(g_filter), L"old");
+    ApplyFilter();
+    Chk(g_filter[0] != 0, "前置条件：过滤没设上");
+    DropAt(w, 0, f1, 1);
+    Chk(g_filter[0] == 0, "拖放后搜索过滤还在（落点格位会按过滤后的视图算，落到错的格）");
+
+    DeleteFileW(g_ini);
+    RemoveDirectoryW(L"drp");
+    DestroyWindow(w);
+    if (g_fail) { puts("== 有失败项 =="); return 1; }
+    puts("dropprobe: 全部通过");
+    return 0;
+}
