@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'
 $out = Join-Path $PSScriptRoot 'build'
 if (!(Test-Path $out)) { New-Item -ItemType Directory $out | Out-Null }
 
-$probes = @('cfgtest','cmdtest','dropprobe','fmtfmt','gridtest','hotkeytest','keytest','latprobe','libtest','nametest','navtest','oleprobe','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','seqtest','traytiptest','undotest','wmsgtest')
+$probes = @('cfgtest','cliptest','cmdtest','dropprobe','fmtfmt','gridtest','hotkeytest','keytest','latprobe','libtest','nametest','navtest','oleprobe','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','seqtest','traytiptest','undotest','wmsgtest')
 if ($Only) {
     $probes = @($probes | Where-Object { $Only -contains $_ })
     if (!$probes.Count) { throw "-Only 一个探针也没匹配上（名字拼错？）: $($Only -join ',')" }

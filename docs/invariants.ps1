@@ -27,6 +27,9 @@ $fail = @()
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
 $src = Get-Content claunch.c -Raw
+# 「什么算一个函数」只有一个解析处（docs/invnums.ps1）。R112 把它提到最前面：
+# 不变量 12（第 ~175 行）与 tools/covermap.ps1 都得用它，两处各写一条正则就重演 R102。
+. (Join-Path $PSScriptRoot 'invnums.ps1')
 
 # 56 摘取式自己得先命中。下面每一条检查都是「Match($src, '(?s)static …`{`(.*?)`}') 拿到函数体，
 #    再对函数体做 `-notmatch`」。而**函数改了名，Match 就失败 → 组是空字符串 → 空字符串
@@ -171,10 +174,10 @@ if ($selfCalls -ne 1) {
 $capSites = @()
 # 容量形参（int cch/cap）由签名自己发现——新加一个带缓冲的函数，检查自动跟上来
 $capFns = @{}
-foreach ($m in [regex]::Matches($src, '(?m)^static\s+[^;{(]*?\b(\w+)\s*\(([^)]*)\)\s*\{')) {
-    $parts = $m.Groups[2].Value -split ','
+foreach ($f in Get-SourceFunctions -Src $src) {
+    $parts = $f.Params -split ','
     for ($i = 0; $i -lt $parts.Count; $i++) {
-        if ($parts[$i] -match '\bint\s+(cch|cap)\b') { $capFns[$m.Groups[1].Value] = $i }
+        if ($parts[$i] -match '\bint\s+(cch|cap)\b') { $capFns[$f.Name] = $i }
     }
 }
 foreach ($fn in $capFns.Keys) {

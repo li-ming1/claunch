@@ -299,6 +299,15 @@ typedef struct {
 
 typedef struct { WCHAR name[48]; } Group;
 
+// 字段宽度只在 Item/Group 里声明一次，其余全部派生。R112 把它提到所有使用者之前：
+// ClipItem（剪贴板载荷，在 L311）、快照的三处布局算式（算长/写/读）、行缓冲都靠它。
+// 本来就该如此：写死 48/192/96 的第二份副本不会报错，只会默默截断。
+#define SZ_ITEM_NAME  ((int)sizeof(((Item *)0)->name))
+#define SZ_ITEM_PATH  ((int)sizeof(((Item *)0)->path))
+#define SZ_ITEM_ARGS  ((int)sizeof(((Item *)0)->args))
+#define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
+#define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
+
 // UndoPush 的快照布局按字节宽硬编码（name=96 / args=384 / tip=192 / 组名=96）：
 // 字段改尺寸这里先炸，别等撤销恢复时静默错位
 _Static_assert(sizeof(((Item *)0)->name) == 96 && sizeof(((Item *)0)->args) == 384 &&
@@ -306,12 +315,14 @@ _Static_assert(sizeof(((Item *)0)->name) == 96 && sizeof(((Item *)0)->args) == 3
                "Item/Group 字段尺寸与 UndoPush 快照布局不一致，需同步快照序列化");
 
 // 剪贴板条目：只含可序列化的文本字段。组号不复制——粘到哪格就入哪组；
-// icon/ownIcon/iconTried 是运行期字段，不进剪贴板
+// icon/ownIcon/iconTried 是运行期字段，不进剪贴板。
+// 四个宽度取自 Item 自己的声明（SZ_* 宏从 Item 派生）：写死 48/192/96 是同一个宽度的
+// 第二份副本，Item 一改宽这里就默默截断——复制→粘贴丢字符，谁也不报错。
 typedef struct {
-    WCHAR name[48];
-    WCHAR path[MAX_PATH];
-    WCHAR args[192];
-    WCHAR tip[96];
+    WCHAR name[SZ_ITEM_NAME];
+    WCHAR path[SZ_ITEM_PATH];
+    WCHAR args[SZ_ITEM_ARGS];
+    WCHAR tip[SZ_ITEM_TIP];
 } ClipItem;
 
 static Item  g_items[MAX_ITEMS];
@@ -1997,14 +2008,9 @@ typedef struct { BYTE *data; } Snap;
 static Snap g_undo[UNDO_MAX], g_redo[UNDO_MAX];
 static int  g_undoN = 0, g_redoN = 0;
 
-// 快照里每段文本的字节数：字段宽只在 Item/Group 里声明一次，这里全部派生。
-// 三处布局算式（算长 / 写 / 读）共用这些名字，改字段尺寸时不会再有哪一处错位
-//（错位的后果不是报错：读短了就截断，读长了就堆越界）
-#define SZ_ITEM_NAME  ((int)sizeof(((Item *)0)->name))
-#define SZ_ITEM_PATH  ((int)sizeof(((Item *)0)->path))
-#define SZ_ITEM_ARGS  ((int)sizeof(((Item *)0)->args))
-#define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
-#define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
+// 快照里每段文本的字节数：字段宽只在 Item/Group 里声明一次，这里全部派生（宏定义在
+// Item/Group 之后，L302 一带）。三处布局算式（算长 / 写 / 读）共用这些名字，改字段尺寸
+// 时不会再有哪一处错位（错位的后果不是报错：读短了就截断，读长了就堆越界）
 
 // 配置文件一行最长多少 WCHAR：写侧缓冲、读侧行缓冲、落盘缓冲的余量全由它派生。
 // 三处曾各写 1200/3600/4096 且只靠注释约束——调大任一侧字段上限就会静默截断字段
@@ -2908,6 +2914,28 @@ static void CutAtCtrl(WCHAR *s)
     for (; *s; s++) if (*s < L' ') { *s = 0; return; }
 }
 
+// 从剪贴板/终端/命令行拿到的"路径文本"归一（就地）：去首尾空白、多行只留第一行、
+// 剥一对包裹引号。这三条在 R112 之前写在 ClipGet 体内，因此碰不了真剪贴板就无法测——
+// 而它们本来就与剪贴板无关，只是一段纯字符串逻辑。拆出来才能用 10 个用例钉住。
+// 调用方只传可写缓冲（ClipGet 的 ci->path），不碰 CF_HDROP 那条路。
+static void ClipNormalize(WCHAR *s)
+{
+    WCHAR *b = s, *e = b + wlen_(s);
+    while (*b && *b <= L' ') b++;
+    while (e > b && e[-1] <= L' ') e--;
+    *e = 0;
+    if (b != s) { WCHAR *q = s; while ((*q++ = *b++) != 0); }
+    CutAtCtrl(s);
+    // 属性框/命令行里复制来的路径常带一层引号："C:\a b.exe"。Windows 文件名不允许
+    // 引号，成对包着就剥——留着 CreateProcess 找不到目标
+    int L = (int)wlen_(s);
+    if (L >= 2 && s[0] == L'"' && s[L - 1] == L'"') {
+        s[L - 1] = 0;
+        WCHAR *q = s, *r = q + 1;
+        while ((*q++ = *r++) != 0);
+    }
+}
+
 // 从剪贴板取条目：优先私有格式（全字段），退化到纯文本（只当路径，名字由路径推导），
 // 最后退化到 CF_HDROP（资源管理器里"复制"文件给的是文件句柄表而非文本——
 // 不认它，复制文件后 Ctrl+V 会莫名其妙地失败）。多文件复制只取第一个
@@ -2929,24 +2957,8 @@ static BOOL ClipGet(ClipItem *ci)
             if (s && s[0]) {
                 ZeroMemory(ci, sizeof *ci);
                 wcpy(ci->path, ACNT(ci->path), s);
-                // 从终端/编辑器复制的路径常带换行与缩进：留着会让 CreateProcess
-                // 找不到目标，所以“多行只收第一行”（与下面 CF_HDROP 取第一个文件同口径）。
-                // 剪贴板命令行里粘一列路径是很常见的动作，整串当成一条路径就是个永远
-                // 启动不了、名字还连着一整串的条目
-                WCHAR *b = ci->path, *e = b + wlen_(ci->path);
-                while (*b && *b <= L' ') b++;
-                while (e > b && e[-1] <= L' ') e--;
-                *e = 0;
-                if (b != ci->path) { WCHAR *q = ci->path; while ((*q++ = *b++) != 0); }
-                CutAtCtrl(ci->path);
-                // 属性框/命令行里复制来的路径常带一层引号："C:\a b.exe"。Windows
-                // 文件名不允许引号，成对包着就剥——留着 CreateProcess 找不到目标
-                int L = (int)wlen_(ci->path);
-                if (L >= 2 && ci->path[0] == L'"' && ci->path[L - 1] == L'"') {
-                    ci->path[L - 1] = 0;
-                    WCHAR *q = ci->path, *s2 = q + 1;
-                    while ((*q++ = *s2++) != 0);
-                }
+                // 去空白/只收第一行/剥成对引号的规矩在 ClipNormalize（纯字符串逻辑，可探针）
+                ClipNormalize(ci->path);
                 if (ci->path[0]) {
                     NameFromPath(ci->path, ci->name, ACNT(ci->name));
                     ok = TRUE;

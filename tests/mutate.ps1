@@ -9,6 +9,9 @@
 #   pwsh -NoProfile -File tests/mutate.ps1 -Test pixels    # 只跑 pixels 那几颗
 #   pwsh -NoProfile -File tests/mutate.ps1 -Only M3
 param([string[]]$Only, [string]$Test = '')
+# `-Only C1,C2` 经 -File 传进来是一个字符串 "C1,C2"，[string[]] 不会自己按逗号切：
+# 两个都不匹配，于是报「没有一颗变异被执行」——同一个坑 canary.ps1 在 R9x 已经踩过。
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -90,6 +93,13 @@ $muts = @(
        Rep  = "    if (0) {" }
     # 设置页控件真的能改东西：不经 CommitSettings 就不落盘——场景 15 的
     # 「点了胶囊配置里没出现 Preset=light」必须报红
+    # —— ClipNormalize（R112 从 ClipGet 里拆出来的纯字符串逻辑）——
+    # 三条规矩里去掉两条，看 cliptest 会不会说话
+    @{ N = 'C1 不去首尾空白'; T = 'probes:cliptest'; E = 'FAIL N2'
+       Find = '    while (*b && *b <= L'' '') b++;'; Rep = '    b = s;' }
+    @{ N = 'C2 剥引号不看右引号'; T = 'probes:cliptest'; E = 'FAIL N9'
+       Find = 'if (L >= 2 && s[0] == L''"'' && s[L - 1] == L''"'')'; Rep = 'if (L >= 2 && s[0] == L''"'')' }
+
     @{ N = 'S3 主题胶囊不落盘'; T = 'e2e'; E = '点了胶囊，配置里没出现'
        Find = "    ApplyTheme();
     SaveConfig();
@@ -140,8 +150,11 @@ foreach ($m in $muts) {
         [IO.File]::WriteAllText((Join-Path $root $c), $new, $utf8)
         $b = & pwsh -NoProfile -File (Join-Path $root 'build.ps1') 2>&1 | Out-String
         if ($LASTEXITCODE) { Write-Host "SKIP $($m.N)：变异后编译不过（改坏的不是行为）"; continue }
-        $o = if ($m.T -eq 'probes') {
-            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run.ps1') -Only seqtest 2>&1 | Out-String
+        $o = if ($m.T -like 'probes*') {
+            # `probes` 默认跑 seqtest（历史写法）；`probes:cliptest` 指名跑某一个探针。
+            # R112 加 cliptest 时才发现这里把探针名写死了——一条探针拿不到属于自己的变异。
+            $which = if ($m.T.Contains(':')) { $m.T.Split(':')[1] } else { 'seqtest' }
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run.ps1') -Only $which 2>&1 | Out-String
         } else {
             & pwsh -NoProfile -File (Join-Path $PSScriptRoot "$($m.T).ps1") 2>&1 | Out-String
         }
