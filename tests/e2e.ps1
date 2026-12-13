@@ -803,10 +803,13 @@ try {
                     $fail += "不透明度：点 20 次加号到不了 100（现 $(& $Raw 'Alpha')）"
                 } else {
                     Start-Sleep -Milliseconds 300          # 让上一次写盘落地
-                    $t0 = (Get-Item $ini).LastWriteTimeUtc.Ticks
+                    # mtime 不能用 Get-Item：PowerShell 的文件系统 provider 会缓存
+                    # FileInfo，写盘之后拿到的还是旧时间——于是这条断言在“每点一下就重写”
+                    # 的变异上依然是绿的（实测：V1 变异没被抓住）。走 .NET 直读。
+                    $t0 = [IO.File]::GetLastWriteTimeUtc($ini).Ticks
                     [void](& $Click $df 3042)
                     Start-Sleep -Milliseconds 400
-                    $t1 = (Get-Item $ini).LastWriteTimeUtc.Ticks
+                    $t1 = [IO.File]::GetLastWriteTimeUtc($ini).Ticks
                     if ($t1 -ne $t0) { $fail += '不透明度：已在 100 上限，再点加号仍然重写了配置（每一下都在刷盘）' }
                 }
                 # ③ 开关行：翻一次真的变（两个方向都点，只点一边的话「永远写 1」也能骗过）
