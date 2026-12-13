@@ -1,4 +1,4 @@
-# 架构不变量（Enforceable Architecture）
+﻿# 架构不变量（Enforceable Architecture）
 #
 # 这里每一条都来自一次真实教训。CI 与本机跑同一份脚本：
 #   pwsh -File build.ps1                           # 编译（CI 跑同一份）
@@ -1066,9 +1066,15 @@ $undoSites = @{
 }
 foreach ($k in $undoSites.Keys) {
     $body = [regex]::Match($src, $undoSites[$k]).Groups[1].Value
-    if ($body -notmatch 'UndoPush\(\)') {
+    # 落位核心在 DropApply 里按条懒压栈（整批一条都不收就不占撤销层），所以调 DropApply
+    # 也算——但它自己必须真的压，否则这里就成了空转（下面是它的一句对账）
+    if ($body -notmatch 'UndoPush\(\)' -and $body -notmatch 'DropApply\(') {
         $fail += "$k 改了快照里的状态却没压撤销栈（Ctrl+Z 会越过它去撤上一次）"
     }
+}
+$dropApplyBody = [regex]::Match($src, '(?s)static BOOL DropApply\(DropCtx \*c(.*?)\r?\n\}').Groups[1].Value
+if ($dropApplyBody -notmatch 'UndoPush\(\)') {
+    $fail += 'DropApply 落位前没压撤销栈（Ctrl+Z 会越过整批拖放去撤上一次）'
 }
 # 46 的另一半：分组名只有一个写入口（GroupSetName），空名晃成「未命名」就在那一道。
 #    写两处就等着两边各滞一套兜底（重命名把页签清空过一次）；快照恢复的 memcpy
@@ -1277,6 +1283,25 @@ foreach ($tf in Get-ChildItem (Join-Path $root 'tests\*.c')) {
     if ($dup.Count -gt 0) {
         $fail += "$($tf.Name) 没 include 产品却自带产品实现（测的是副本）：$($dup -join ', ')"
     }
+}
+
+# 68 入库的 .ps1 必须带 UTF-8 BOM：Windows 自带的 powershell.exe（5.1）按 ANSI 读无 BOM
+# 的文件，中文注释解码成乱码，连行尾都能被吃掉——README 写的 `pwsh -File build.ps1` 换成
+# `powershell -File build.ps1` 就是语法错（实测 Unexpected token 'ml64'），全仓 17 个脚本一起哑。
+# 纯 ASCII 的文件免检（不需要 BOM 也不含歧义字节）；tmp/ 是本地草稿，不入库
+$noBom = @()
+foreach ($f in (Get-ChildItem -Path $root -Recurse -File -Filter *.ps1 |
+                Where-Object { $_.FullName -notmatch '\\(?:\.git|tmp)\\' })) {
+    $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+    $ascii = $true
+    foreach ($x in $bytes) { if ($x -gt 0x7F) { $ascii = $false; break } }
+    if ($ascii) { continue }
+    if ($bytes.Count -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
+        $noBom += $f.Name
+    }
+}
+if ($noBom.Count -gt 0) {
+    $fail += "68. 无 BOM 的 .ps1（powershell.exe 5.1 会按 ANSI 解码成语法错）：$($noBom -join ', ')"
 }
 
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }

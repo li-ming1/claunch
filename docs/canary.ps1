@@ -1,4 +1,4 @@
-# 门禁的自检（canary）：每一条不变量都塞一颗「必须炸的雷」，炸不响就说明那条门禁已腐。
+﻿# 门禁的自检（canary）：每一条不变量都塞一颗「必须炸的雷」，炸不响就说明那条门禁已腐。
 #
 # 为什么需要它：本仓已经吃过两次同类亏——不变量 17 被追加到文件末尾、文档列表断成
 # 1..16（不变量 21 就是为它写的）；`Pin*` 同时指拼音和置顶，靠人眼从没发现过。
@@ -7,7 +7,7 @@
 # 本身也变成一条可执行的断言。
 #
 # 用法（本地与 CI 同一条命令）：
-#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行（89 颗雷：~82 秒）
+#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行（95 颗雷：~126 秒）
 #   pwsh -File docs/canary.ps1 -Shards 1        # 不分片，便于看完整顺序
 #   pwsh -File docs/canary.ps1 -Only 8,22       # 只跑指定几条
 #
@@ -26,7 +26,7 @@ $ErrorActionPreference = 'Stop'
 # 不切的话两个编号一条也match 不上，于是「一条都没选中」——历史上我把它当成「这两条不可用」绕过去了。
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $root = Split-Path -Parent $PSScriptRoot
-$utf8 = New-Object System.Text.UTF8Encoding($false)     # 仓库里所有源文件都是无 BOM UTF-8
+$utf8 = New-Object System.Text.UTF8Encoding($false)     # *.c/*.asm/*.md 无 BOM；*.ps1 必须有（不变量 68），所以改 ps1 的雷天然会踩到它
 
 # 分片并行：一轮 89 颗雷 × (拷树 + 跑不变量) 曾是 13 分钟，太贵，于是我曾在某轮只跑单颗雷——
 # 这就是门禁被绕开的标准开端。每片一个子进程、各自一份副本（副本名带 PID，天然隔离），
@@ -174,7 +174,7 @@ $canaries = @(
 @{ N = '46 新建组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次'; Rep = ''; E = 'NewGroup 改了快照里的状态却没压撤销栈' }
 @{ N = '46 删组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = ('    if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）' + "`r`n" + '    UndoPush();'); Rep = '    if (i < 0 || i >= g_nGroups) return;'; E = 'DeleteGroup 改了快照里的状态却没压撤销栈' }
 
-@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈'; Rep = ''; E = 'HandleDroppedFiles 改了快照里的状态却没压撤销栈' }
+@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    if (!c->pushed) { UndoPush(); c->pushed = TRUE; }         // 第一次真落位才压栈'; Rep = ''; E = 'DropApply 落位前没压撤销栈' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 @{ N = '47 删组钳侧栏'; M = 'replace'; F = 'claunch.c'; Find = '    ClampGrpScroll();    // 分组少了：侧栏滚动位也要收（不收就停在越界位，列表整排画到窗上方＝看着像分组全没了）'; Rep = ''; E = 'DeleteGroup 没钳侧栏滚动' }
 @{ N = '47 侧栏写入点白名单'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { g_grpScroll = 0; }'; E = 'g_grpScroll 出现新的写入点' }
@@ -203,6 +203,7 @@ $canaries = @(
 @{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `QqGhost9x` 查不到。'; E = 'ARCHITECTURE 里的' }
 # 67 的雷：把探针里的 include 换回自带副本（R104 之前 libtest/rdlinetest/nametest/fmtfmt 就长这样）
 @{ N = '67 探针自带产品副本'; M = 'replace'; F = 'tests/nametest.c'; Find = '#include "../claunch.c"                    // 产品自己的头文件顺序不能被我打乱'; Rep = 'static void NameFromPath(const WCHAR *p, WCHAR *o, int c) { (void)p; (void)o; (void)c; }'; E = '测的是副本' }
+@{ N = '68 ps1 带 BOM'; M = 'create'; F = 'tests/canary_bomless.ps1'; V = 'Write-Host "金丝雀的无 BOM 雷"'; E = '无 BOM 的 .ps1' }
 # 仅有的两颗看编译产物的雷：改的是副本里的 exe 字节，不是源码（种源码跑不出体积/导入表）
 @{ N = '5 体积预算'; M = 'grow';   F = 'claunch.exe'; V = ''; E = 'size budget exceeded' }
 @{ N = '1 导入表与实现同步'; M = 'garble'; F = 'claunch.exe'; V = ''; E = 'import table' }

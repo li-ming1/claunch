@@ -1,4 +1,4 @@
-# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
+﻿# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
 #
 #   pwsh -File tests/e2e.ps1
 #

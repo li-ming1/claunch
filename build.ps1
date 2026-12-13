@@ -1,4 +1,4 @@
-# build.ps1 — claunch.exe 的唯一构建入口。CI（.github/workflows/build.yml）跑的就是
+﻿# build.ps1 — claunch.exe 的唯一构建入口。CI（.github/workflows/build.yml）跑的就是
 # 这一份：本地与 CI 共享同一组编译/链接开关，避免「CI 绿、本地悄悄编出另一个二进制」。
 #
 #   pwsh -File build.ps1

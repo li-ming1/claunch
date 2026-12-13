@@ -1,3 +1,18 @@
+## R109 — 拖放的条数预判（同一概念算三遍）与 .ps1 的 BOM
+
+`DropBegin` 收 nf、调用方先数一遍''这批能落几条''：CF_HDROP 数能取到长度的、
+SHELLIDLIST 数结构完整的、内部拖动直接传 1。R106 与 R107 各在这条预判上错了一次，第三处
+干脆每次都传 1。根因不是某处算错，是**同一个概念在三处各算一次**，而真相只有落位那一刻才有。
+
+现在 `EnsureSlot` 与 `UndoPush` 都挪进 `DropApply`：落一格补一格、落第一条才压栈
+（`DropCtx.pushed`），`DropFinish` 也由它决定跑不跑。两个调用方各删掉一段计数循环。
+
+另：入库 .ps1 全部加 UTF-8 BOM。`powershell.exe` 5.1 按 ANSI 读无 BOM 文件，中文注释
+能把行尾吃掉，`powershell -File build.ps1` 直接语法错——README 里写的是 `pwsh`，
+但默认 Windows 只有 5.1。见 ADR-063、不变量 68。
+
+遗留：`DropFinish` 在 HDROP 路径上仍是无条件调用（全批 ≥MAX_PATH 时会写一次配置 +
+整窗重绘）。行为可接受，但没有专门测这一格。
 ## R108 — IDropTarget 状态机：取消拖放会吃掉用户的搜索词
 
 `DtDragEnter` 必须清过滤（否则高亮算的是过滤视图的格位、落点算的是全量视图，差一格），

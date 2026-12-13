@@ -1,4 +1,4 @@
-# 大函数探测器（给重构/并行 agent 用的发现工具，不是门禁）
+﻿# 大函数探测器（给重构/并行 agent 用的发现工具，不是门禁）
 #
 #   pwsh -File docs\fnsizes.ps1           # 按行数从大到小列前 20
 #   pwsh -File docs\fnsizes.ps1 -N 40     # 列前 40

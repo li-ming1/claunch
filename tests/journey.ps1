@@ -1,4 +1,4 @@
-# tests/journey.ps1 — 用户旅程：真 exe + 真文件拖入 + 重启，只看「落盘的东西对不对」
+﻿# tests/journey.ps1 — 用户旅程：真 exe + 真文件拖入 + 重启，只看「落盘的东西对不对」
 #
 #   pwsh -File tests/journey.ps1
 #

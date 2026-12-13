@@ -1,4 +1,4 @@
-# tests/uiquiet.ps1 — 「别动我的屏幕」：真机门禁共用的三条规矩
+﻿# tests/uiquiet.ps1 — 「别动我的屏幕」：真机门禁共用的三条规矩
 #
 #   在脚本里： . (Join-Path $PSScriptRoot 'uiquiet.ps1')
 #

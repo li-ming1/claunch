@@ -1,4 +1,4 @@
-# 不变量编号的唯一解析处。dot-source 后用 `Get-InvariantNumbers -Path <file>`。
+﻿# 不变量编号的唯一解析处。dot-source 后用 `Get-InvariantNumbers -Path <file>`。
 #
 # R102 的教训：`docs/invariants.ps1`（双向同步）与 `docs/canary.ps1`（每条不变量都得有雷）
 # 各写了一条正则。我加了 59/60 之后，两份解析器一起看不见它们——实现了、文档没写、也没人问

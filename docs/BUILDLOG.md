@@ -1,3 +1,27 @@
+R109 拖放的"预先数条数"整条删掉。`DropBegin` 原来收一个 nf（''这批里能落几条''），由调用方
+先数一遍：CF_HDROP 数能取到长度的、SHELLIDLIST 数结构完整的——R106 和 R107 各在这个预判上
+错了一次（漏了 >= MAX_PATH 的会把空格撑出来吃光预算，坏了 CIDA 的把它当成能收）。第三处内部
+拖动直接传 1。同一个概念三处各算一次，且只有落位那一刻才知道真相。
+
+改成落位时补：`DropApply` 里 `EnsureSlot(s)` 紧接着压撤销栈一起做。于是——
+
+- `DropBegin` 不再收 nf，也不必预先补空格
+- 两个调用方各删掉一段计数循环（连带一处 DropBegin(&c, p, (int)cand)）
+- 撤销栈从''整批预先压一次''变成''第一次真落位时压''（`c->pushed`），整批一条都收不下
+  就一层也不占；`DropFinish` 也由它决定跑不跑——坏 CIDA 不再写配置、不再整窗重绘
+
+不变量 12 的撤销站点对账跟着改成''调 UndoPush 或调 DropApply 之一''，另加一句对账要求
+`DropApply` 自己的函数体里必须真有 `UndoPush()`，否则前者就成了空转。
+
+同时补上一件更靠外的事：**入库的 .ps1 全部改成带 BOM 的 UTF-8**。README 写的是
+`pwsh -File build.ps1`，而 Windows 自带的 `powershell.exe`（5.1）按 ANSI 代码页读无 BOM
+文件——中文注释的 UTF-8 尾字节在 GBK 下当引导字节，把下一个字符连同换行一起吞了，于是
+`powershell -File build.ps1` 直接报 `Unexpected token 'ml64'`，全仓 17 个脚本一起哑。
+`pwsh` 是额外装的，默认机器上只有 5.1，BOM 不是可选项。新不变量 68 扫全仓 .ps1（纯
+ASCII 免检、tmp/ 不计），canary 68 用 M=create 造一颗无 BOM 雷。`*.c/*.asm/*.md` 仍无 BOM。
+
+与此无关但顺手修掉：`docs/canary.ps1` 里''46 批量拖入压撤销栈''的锚点指向被删掉的那行，
+两处压栈合成一处后它又能命中了。
 R108 IDropTarget 状态机第一次被调用。四个入口（`DtDragEnter`/`DtDragOver`/`DtDragLeave`/
 `DtDrop`）此前只有形状断言，`g_oleOk`/`g_oleAllow`/`g_extDrag` 的进出全靠读代码。
 `tests/oleprobe.c` 扩出八段状态机断言（Enter 认格式并清过滤 / DragOver 效果必须与

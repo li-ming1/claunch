@@ -6399,13 +6399,16 @@ static void OnChar(WPARAM w)
 // 文件走 CF_HDROP（老 WM_DROPFILES 协议与 OLE 拿到的是同一种 HDROP 句柄）；
 // 回收站/此电脑等虚拟项只有 CFSTR_SHELLIDLIST（PIDL），必须 OLE。两路共用
 // 同一套落位核心（DropBegin/DropApply/DropFinish），落点语义完全一致
-typedef struct { int slot, g, lo, hi; } DropCtx;
+typedef struct { int slot, g, lo, hi; BOOL pushed; } DropCtx;
 
-// 拖放前置：清过滤（落点按全量视图的格位算，EnsureSlot 补的空格不过滤）、
-// 算落点槽位、整批补齐空格、定目标组。nf 为条目数（调用方已按 MAX_ITEMS 封顶）
-static void DropBegin(DropCtx *c, POINT p, int nf)
+// 拖放前置：清过滤（落点按全量视图的格位算，补的空格不过滤）、算落点槽位、定目标组。
+// 空格不在这里补：整批里真能落几条得落的时候才知道，预先算过两次（CF_HDROP 数长度、
+// SHELLIDLIST 数结构），两次都算错过——一次漏算把格子撑出来吃光 MAX_ITEMS 预算，
+// 一次把坏 CIDA 当成了能收。补空格与压撤销都在 DropApply 里按条发生
+static void DropBegin(DropCtx *c, POINT p)
 {
     c->lo = c->hi = -1;                // 受影响的格子区间（局部重绘用）
+    c->pushed = FALSE;                 // 撤销栈在第一次真落位时才压：绝不收的整批不占层
     ClearFilter();
     // 拖到侧栏分组行=直接追加进该组（含首组）
     int gi = GroupAt(p);
@@ -6419,9 +6422,6 @@ static void DropBegin(DropCtx *c, POINT p, int nf)
     // 光标明明停在空格上，格子却没有任何变化。
     c->slot = SlotAt(p);
     c->g = TargetGroup();
-    // 整批落点需要的空格一次补齐：逐文件调 EnsureSlot 会让视图重建
-    // nf 遍（每补一格标脏一次）；一次补到位后 ItemAtView 走缓存
-    if (c->slot >= 0) EnsureSlot(c->slot + nf - 1);
 }
 
 // 单个拖入目标的落位：网格外=追加末尾；落点已占用→换上新目标；
@@ -6430,8 +6430,11 @@ static void DropBegin(DropCtx *c, POINT p, int nf)
 // （报错就是 COPY，源端（Shift 拖 = MOVE）会把原文件删掉）
 static BOOL DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
 {
+    if (c->slot < 0 && g_nItems >= MAX_ITEMS) return FALSE;   // 连末尾都满了：这条没落位
+    if (!c->pushed) { UndoPush(); c->pushed = TRUE; }         // 第一次真落位才压栈
     if (c->slot < 0) return AddNamedItem(path, name, c->g) >= 0;
     int s = c->slot + k;
+    EnsureSlot(s);
     if (c->lo < 0) c->lo = c->hi = s;      // 记下受影响的格子范围
     else { if (s < c->lo) c->lo = s; if (s > c->hi) c->hi = s; }
     int ii = ItemAtView(s);
@@ -6473,16 +6476,8 @@ static int HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
     // 超上限不能截断完事：截掉的条目源会当已搬走，原件直接删（Shift 拖 = MOVE）
     BOOL over = nf > (UINT)MAX_ITEMS;
     if (over) nf = MAX_ITEMS;
-    // 先数一数这堆里真能收下几条：拿不到长度的（≥MAX_PATH）永远进不了 DropApply，
-    // 但 DropBegin 会按条数把落点前的空格补齐——一堆全不能收的文件也会把格子撑出来，
-    // 每补一格就吃一条 MAX_ITEMS 预算（而且补出来的是看不见的空占位）。
-    // 一条都不收就根本不用开路
-    UINT cand = 0;
-    for (UINT k = 0; k < nf; k++) if (DragQueryFileW(hd, k, NULL, 0) < MAX_PATH) cand++;
-    if (!cand) return 0;
-    UndoPush();    // 整批一次：落点覆盖/清位都是破坏性写，不逐文件压栈
     DropCtx c;
-    DropBegin(&c, p, (int)cand);
+    DropBegin(&c, p);
     int applied = 0;
     for (UINT k = 0; k < nf; k++) {
         WCHAR path[MAX_PATH];
@@ -6570,16 +6565,9 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
         // 先数一遍“循环真会走的条数”：DropBegin 按条数把落点前的空格一次补齐，
         // 一条都收不下就不能开路——补出来的是看不见的空占位条目，每条都吃一格
         // MAX_ITEMS 预算（CF_HDROP 那条路同一个坑，R106 修过）
-        UINT cand = 0;
-        for (UINT k = 1; k <= cid->cidl; k++) {
-            if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;
-            if (!PidlTermIn(base + cid->aoffset[k], end)) break;
-            cand++;
-        }
         DropCtx c;
-        if (cand) UndoPush();    // 整批一次：落到已占格是覆盖写，不压栈就再也找不回来
-        if (cand) DropBegin(&c, p, (int)cand);
-        for (UINT k = 1; cand && k <= cand; k++) {
+        DropBegin(&c, p);
+        for (UINT k = 1; k <= cid->cidl; k++) {
             if ((SIZE_T)cid->aoffset[k] + 2 > gsz) break;           // 越界防御
             if (!PidlTermIn(base + cid->aoffset[k], end)) break;    // 断链防御
             LPITEMIDLIST full = PidlJoin(
@@ -6605,7 +6593,7 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
             }
             CoTaskMemFree(full);
         }
-        if (cand) DropFinish(h, &c);
+        if (c.pushed) DropFinish(h, &c);   // 一条都没落位（坏 CIDA）：不写配置也不重绘
     }
     // 解锁只有这一处：ReleaseStgMedium 的 GlobalFree 对加锁块无效，漏解就是整块泄漏。
     // 从前它在「合法数据」与「防御分支」各写一遍，新增分支时少写一次就是泄漏

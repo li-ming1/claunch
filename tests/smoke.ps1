@@ -1,4 +1,4 @@
-# tests/smoke.ps1 — 启动冒烟：单实例判定 + 转唤醒（AppMain 是唯一没被探针覆盖的可执行路径）
+﻿# tests/smoke.ps1 — 启动冒烟：单实例判定 + 转唤醒（AppMain 是唯一没被探针覆盖的可执行路径）
 #
 #   pwsh -File tests/smoke.ps1
 #

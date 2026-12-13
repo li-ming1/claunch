@@ -1,4 +1,4 @@
-# tests/gate.ps1 — 一轮完整门禁：把七道门顺序跑一遍，逐项计时，末尾给总账。
+﻿# tests/gate.ps1 — 一轮完整门禁：把七道门顺序跑一遍，逐项计时，末尾给总账。
 #
 #   pwsh -File tests/gate.ps1            # 全量（含需要桌面会话的真机门禁）
 #   pwsh -File tests/gate.ps1 -NoReal    # 只跑到 19 个探针（CI 能跑的那部分）

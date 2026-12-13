@@ -504,3 +504,11 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     规矩：探针直接 `#include "../claunch.c"`；没有 include 的探针不得定义与产品同名的
     `static` 函数（`docs/invariants.ps1` 扫全 `tests/*.c` 查这一条）。
 
+68. 入库的 `.ps1` 必须是带 BOM 的 UTF-8。Windows 自带的 `powershell.exe`（5.1）按 ANSI
+    代码页读无 BOM 的文件：中文注释解码成乱码不说，连行尾都会被吃掉（`。` 的 UTF-8 尾字节
+    在 GBK 下当引导字节，把下一个字符连同换行一起吞了）。后果不是“注释乱码”，而是
+    **整份脚本语法错**：README 写的 `pwsh -File build.ps1` 换成 `powershell -File build.ps1`
+    直接报 `Unexpected token 'ml64'`，全仓 17 个脚本一起哑掉。`pwsh` 是额外安装的，
+    默认机器上只有 5.1，所以 BOM 不是可选项。`*.c`/`*.asm`/`*.md` 保持无 BOM（编译器带
+    `/utf-8`，GitHub 也不认 BOM）。
+

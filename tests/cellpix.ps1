@@ -1,4 +1,4 @@
-# tests/cellpix.ps1 — 格子画面与条目的对应关系（"画出来的" == "内存里的"）
+﻿# tests/cellpix.ps1 — 格子画面与条目的对应关系（"画出来的" == "内存里的"）
 #
 #   pwsh -File tests/cellpix.ps1 [-Keep]
 #
