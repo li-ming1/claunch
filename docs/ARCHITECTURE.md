@@ -518,3 +518,14 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     默认机器上只有 5.1，所以 BOM 不是可选项。`*.c`/`*.asm`/`*.md` 保持无 BOM（编译器带
     `/utf-8`，GitHub 也不认 BOM）。
 
+69. 门禁必须跑静态分析器。`build.ps1 -Analyze` 加一道 `/analyze` 编译（只看编译期，
+    不链接），`tests/gate.ps1` 的 build 步骤带 `-Analyze` 跑。R111 头一次跑就抓到一条
+    真隐患：对话框的条目数 `c->n` 只在拷贝字段的循环里被夹过
+    （`i < c->n && i < DLG_MAX_FIELDS`），`c->n` 本身没夹；改由 `RunDialog` 入口夹，
+    两个循环再各自当场夹一次（不靠“上一个函数应该已经夹了”）。同时删掉 4 个固定
+    80 字节的路径字段，宽度改用 `GetWindowTextW` 的返回值定：告警不值得一条条
+    suppress 掉。只认本文件（`claunch.c(N)`）的 C6xxx：`winreg.h` 的 C6553 与
+    `__security_check_cookie` 的 C28251 不是本仓库的代码缺陷。这条不变量守着的是
+    「分析器不许被拆下去」——它不因代码退化而红，只会因有人把 `-Analyze` 删了而红
+    （雷就打在 `tests/gate.ps1` 上）。
+

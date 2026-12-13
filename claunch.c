@@ -4211,12 +4211,17 @@ static PFN_GetOpenFileNameW GetOpenFileProc(void)
 }
 
 // ---------------------------------------------------------------- 对话框
+// 字段/输入框容量：RunDialog 的 n 必须 ≤ 它。以前这个 10 在四处各写一遍（两个数组、
+// 拷贝循环的上界），而 g_dlg.n 反倒没夹：谁传个 11 进来，建控件/取值/校验三个循环
+// 都按 11 跑，写穿栈。R111 跑 /analyze 的 C6385 就是这条的自动告警
+#define DLG_MAX_FIELDS 10
+
 typedef struct {
     HWND     hwnd;
     WCHAR    title[64];
-    DlgField f[10];
+    DlgField f[DLG_MAX_FIELDS];
     int      n;
-    HWND     ed[10];
+    HWND     ed[DLG_MAX_FIELDS];
     BOOL     ok;
     BOOL     settings;                // TRUE = 设置页（控件现建，字段表不用）
     int      dlgW, rowH, labW, titleH, browseW;
@@ -4718,7 +4723,9 @@ static void OnDlgCommand(HWND h, WPARAM w)
     int id = LOWORD(w), code = HIWORD(w);
     if (id == DLG_OK || id == DLG_CANCEL) {
         if (id == DLG_OK) {
-            for (int i = 0; i < c->n; i++)
+            // 上界写成本地常量：RunDialog 已经在入口夹过 n，但分析器/读者都无法从一个
+            // 结构体字段推出来；这里再查一次，越界就不可能落地在这个循环里
+            for (int i = 0; i < c->n && i < DLG_MAX_FIELDS; i++)
                 GetWindowTextW(c->ed[i], c->f[i].buf, c->f[i].cch);
             c->ok = TRUE;
         }
@@ -4730,8 +4737,10 @@ static void OnDlgCommand(HWND h, WPARAM w)
     // 只在按钮真正被点击时打开浏览框（否则输入框的 EN_* 通知会误触发）
     if (code == BN_CLICKED && id >= DLG_BROWSE && id < DLG_BROWSE + c->n) {
         int i = id - DLG_BROWSE;
-        if (c->f[i].mode == 1) BrowseForFile(c->ed[i]);
-        else if (c->f[i].mode == 2) PickColor(h, c->ed[i]);
+        if (i < DLG_MAX_FIELDS) {        // 同上：id 来自消息参数，范围得在这里当场收住
+            if (c->f[i].mode == 1) BrowseForFile(c->ed[i]);
+            else if (c->f[i].mode == 2) PickColor(h, c->ed[i]);
+        }
     }
 }
 
@@ -4875,7 +4884,9 @@ static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
 {
     DlgField *f = (DlgField *)fields;
     ZeroMemory(&g_dlg, sizeof g_dlg);
-    for (int i = 0; i < n && i < 10; i++) g_dlg.f[i] = f[i];
+    // 先夹计数再拷：只夹拷贝循环而 g_dlg.n 照旧，建控件/取值/校验三个循环都还按原 n 跑
+    if (n > DLG_MAX_FIELDS) n = DLG_MAX_FIELDS;
+    for (int i = 0; i < n; i++) g_dlg.f[i] = f[i];
     g_dlg.n = n;
     wcpy(g_dlg.title, ACNT(g_dlg.title), title);
     g_dlg.dlgW   = S_(540);
@@ -4959,9 +4970,14 @@ static void SetThemePreset(int preset)
 static void ShowAppearanceDialog(HWND owner)
 {
     if (g_dlgOpen) return;             // 模态已在开：建窗期间的派发不能再叠一层
-    WCHAR buf[9][8];      // 七个颜色 + 不透明度：行序与 kPalKeys 的 label 行一致
-    size_t off[9];
-    DlgField f[9];
+    // 行数由 SSOT 派生：kPalKeys 里带 label 的条数决定行数，末行留给不透明度。
+    // 以前这里写死 9，而循环上界是 _countof(kPalKeys)=16——给第 9 个颜色添个标签
+    // 就写穿 buf[9]/off[9]/f[9]（/analyze 的 C6001 指的正是这里）。
+    // 容量没法编译期算（“带 label 的条数”不是常量表达式），所以运行时拒绝——
+    // 不能靠 RunDialog 的夹取兑成静默截断：少一行不给提示，比越界更难查
+    WCHAR buf[_countof(kPalKeys) + 1][8];
+    size_t off[_countof(kPalKeys) + 1];
+    DlgField f[_countof(kPalKeys) + 1];
     int n = 0;
     for (int i = 0, m = (int)_countof(kPalKeys); i < m; i++) {
         if (!kPalKeys[i].label) continue;
@@ -4970,6 +4986,10 @@ static void ShowAppearanceDialog(HWND owner)
              (unsigned long long)RgbToHex(*(COLORREF *)((BYTE *)&g_pal + off[n])));
         f[n] = (DlgField){ kPalKeys[i].label, buf[n], 8, 2 };
         n++;
+    }
+    if (n + 1 > DLG_MAX_FIELDS) {     // +1 = 不透明度那一行
+        Notify(L"外观设置：颜色项超过对话框能放下的行数（要加颜色得先改 DLG_MAX_FIELDS）");
+        return;
     }
     int iOpacity = n;
     wfmt(buf[n], ACNT(buf[n]), L"%d", g_opacity);

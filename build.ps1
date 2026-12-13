@@ -8,7 +8,7 @@
 #
 # 环境：已在 VS 开发者命令行里（CI 的 msvc-dev-cmd 也一样）就直接用 PATH 上的 cl；
 # 否则依次尝试 vswhere 报告的安装与几个常见路径。仓库故意不写死某台机器的路径。
-param([switch]$Quiet)
+param([switch]$Quiet, [switch]$Analyze)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
@@ -68,3 +68,31 @@ if ($log -match '(?m)^\S+\.(c|asm)\(\d+\)\s*:\s*(error|warning)') {
 }
 $size = (Get-Item claunch.exe).Length
 if (!$Quiet) { Write-Host "claunch.exe = $size bytes" }
+
+# /analyze：编译器自带的静态分析器。R111 才第一次跑它——跑前我以为它只会喷噪声，
+# 结果 5 条告警里有 1 条是真隐患（对话框的 n 只夹了拷贝循环、没夹计数）。花 6 秒就能
+# 换一个第二意见，没理由不跑。
+#
+# 只认本文件（`claunch.c(N)`）的 C6xxx：SDK 头里的 C6553（winreg.h 的批注不适用）
+# 与本仓库无关；C28251（__security_check_cookie 批注不一致）来自 claunch.asm + /GS，
+# 也不是代码缺陷。这两条不是白名单里的“已知问题”，是“不属于本文件”。
+if ($Analyze) {
+    # 不用 /link：只做编译期的分析，不需要入口点（否则 LNK1561 会把分析结果挡住）
+    $acmd = $prefix + 'cl /nologo /c /std:c11 /W4 /O1 /utf-8 /D CLAUNCH_NOCRT /analyze' +
+            ' /Fo:tmp\an\ claunch.c'
+    New-Item -ItemType Directory -Force -Path tmp\an | Out-Null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $alog = cmd /c $acmd 2>&1 | Out-String
+    $sw.Stop()
+    if ($alog -match 'error C\d+') {
+        Write-Host (($alog -split "`n" | Select-String -Pattern 'error C' | ForEach-Object { $_.Line }) -join "`n")
+        throw 'build.ps1: /analyze 编译失败'
+    }
+    $warns = @($alog -split "`r?`n" |
+               Where-Object { $_ -match 'claunch\.c\(\d+\)\s*:\s*warning C6\d+' -and $_ -notmatch 'C28251' })
+    if ($warns.Count) {
+        Write-Host ($warns -join "`n")
+        throw "build.ps1: /analyze 报了 $($warns.Count) 条告警（$(\[int]$sw.Elapsed.TotalSeconds)s）——这不是风格问题，是它认为有越界/未初始化"
+    }
+    if (!$Quiet) { Write-Host "/analyze 零告警（$([int]$sw.Elapsed.TotalSeconds)s）" }
+}

@@ -1304,6 +1304,17 @@ if ($noBom.Count -gt 0) {
     $fail += "68. 无 BOM 的 .ps1（powershell.exe 5.1 会按 ANSI 解码成语法错）：$($noBom -join ', ')"
 }
 
+# 69 门禁必须跑静态分析器。/analyze 头一次跑就抓到一条真隐患（见 BACKLOG R111），
+# 而它在此前十二年里没人抳过。写在这里是因为“分析器已接进门禁”是个形状断言：
+# 有人把 -Analyze 从 gate.ps1 里删掉，门禁不会红，只有这个检查会。
+$gateSrc = Get-Content (Join-Path $root 'tests/gate.ps1') -Raw
+$buildSrc = Get-Content (Join-Path $root 'build.ps1') -Raw
+$gateAnalyze = $gateSrc -match "n\s*=\s*'build'[^\}]*-Analyze"
+$buildHas = $buildSrc -match 'param\([^)]*\$Analyze'
+if (!$gateAnalyze -or !$buildHas) {
+    $fail += "69. 静态分析没接进门禁（gate 传 -Analyze=$gateAnalyze，build.ps1 收 -Analyze=$buildHas）——它只在 manually 跑的时候有用就不叫门禁"
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

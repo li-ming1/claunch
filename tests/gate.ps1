@@ -16,7 +16,9 @@ $root = Split-Path $PSScriptRoot -Parent
 if (!(Test-Path (Join-Path $root 'claunch.c'))) { throw "找不到 claunch.c，$root 不像仓库根" }
 
 $steps = @(
-    @{ n = 'build';      f = 'build.ps1' }
+    # build 带 -Analyze：编译 + /analyze 静态分析（5~6 秒）。它不只看“能不能编过”，
+    # 还会指出越界/未初始化的嫌疑——R111 头一次跑就抓到对话框的计数没夹住
+    @{ n = 'build';      f = 'build.ps1';           a = @('-Analyze') }
     @{ n = 'invariants'; f = 'docs/invariants.ps1' }
     @{ n = 'canary';     f = 'docs/canary.ps1' }
     @{ n = 'probes';     f = 'tests/run.ps1' }
@@ -38,7 +40,7 @@ foreach ($s in $steps) {
     Write-Host ''
     Write-Host ("=== {0}  ({1}) ===" -f $s.n, $s.f) -ForegroundColor Cyan
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    & pwsh -NoProfile -File $path
+    if ($s.a) { & pwsh -NoProfile -File $path @($s.a) } else { & pwsh -NoProfile -File $path }
     $rc = $LASTEXITCODE
     $sw.Stop()
     $rows += [pscustomobject]@{ name = $s.n; rc = $rc; sec = $sw.Elapsed.TotalSeconds }
