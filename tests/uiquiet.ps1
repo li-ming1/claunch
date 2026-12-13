@@ -36,7 +36,10 @@ $script:UIQ_IDLE_MS = 1500
 # 会以 rc=1 结束，和“真缺陷”长得一模一样：gate.ps1 会当成失败停在那里，
 # 而实际上一个字节都没测错。exit 2 是约定俗成的“未测量”（pixels.ps1 的未测量也是 2）。
 # exit 会把调用方的 finally 跑完（已实测），临时目录不会漏。
-function Wait-UserIdle([int]$IdleMs = $script:UIQ_IDLE_MS, [int]$TimeoutSec = 30) {
+# 默认只等 30 秒：人正在忙就让开，别把机器卡在这里。$env:UIQ_WAIT_SEC 可调大
+# （自己人格不能算“空闲”，所以长跑时要等一个真停顿——但不要让等待变成一个隐形的超时红）
+function Wait-UserIdle([int]$IdleMs = $script:UIQ_IDLE_MS,
+                       [int]$TimeoutSec = $(if ($env:UIQ_WAIT_SEC) { [int]$env:UIQ_WAIT_SEC } else { 30 })) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
     while ([DateTime]::UtcNow -lt $deadline) {
         if ([UIQ]::IdleMs() -ge $IdleMs) { return }

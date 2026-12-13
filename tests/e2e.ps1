@@ -34,6 +34,8 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [StructLayout(LayoutKind.Sequential)] struct R { public int l, t, r, b; };
     public static int[] Rect(IntPtr h) {
         var r = new int[4]; GetWindowRect(h, r); return r;
@@ -128,6 +130,16 @@ $dst = Join-Path $dir 'claunch.exe'
 $ini = Join-Path $dir 'claunch.ini'
 Copy-Item $Exe $dst
 $fail = @()
+
+# 座标系陷阱（R97）：本进程 DPI 不自知，Windows 会把它看到的窗口矩形按
+# 系统 DPI/窗口 DPI 的比例缩回去发过来（实测 125% 屏上 675 真宽被报成 540）。
+# GetDpiForWindow 却是**不**虚拟化的。所以任何“尺寸 == S_(n)”的断言必须先换回
+# 真像素，否则它量的是自己那把缩水的尺子。比例断言与下界断言天然免疫。
+function Phys([int]$v, [IntPtr]$h) {
+    $sys = [W]::GetDpiForSystem(); if ($sys -le 0) { $sys = 96 }
+    $win = [W]::GetDpiForWindow($h); if ($win -le 0) { return $v }
+    return [int][Math]::Round($v * $win / $sys)
+}
 . (Join-Path $PSScriptRoot 'uiquiet.ps1')
 Wait-UserIdle      # 本脚本会唤出真窗口（且为量启动延迟不得不抢一次前台）：人正打字就先等着
 
@@ -475,8 +487,15 @@ try {
                 $n = [W]::Count([uint32]$pg.Id, 'ClaunchDialogWnd')
                 if ($n -ne 1) { $fail += "设置页：连点两次开了 $n 页（同一份 ini 有两个写者）" }
                 $r = [W]::Rect($d1)
-                $dw = $r[2] - $r[0]; $dh = $r[3] - $r[1]
+                $dw = Phys ($r[2] - $r[0]) $d1; $dh = Phys ($r[3] - $r[1]) $d1
                 if ($dw -lt 400 -or $dh -lt 250) { $fail += "设置页尺寸 ${dw}x${dh} 不像八行页面（缩放了？）" }
+                $sdpi = [W]::GetDpiForWindow($d1)
+                if ($sdpi -gt 0) {
+                    $swant = [int][Math]::Round(540 * $sdpi / 96)
+                    if ([Math]::Abs($dw - $swant) -gt 8) {
+                        $fail += "设置页真宽 $dw，${sdpi}dpi 下应为 $swant（S_ 没生效或算错）"
+                    }
+                }
                 $scrW = [W]::GetSystemMetrics(0); $scrH = [W]::GetSystemMetrics(1)
                 if ($r[0] -lt 0 -or $r[1] -lt 0 -or $r[2] -gt $scrW -or $r[3] -gt $scrH) {
                     $fail += "设置页开在屏幕外：($($r -join ','))，屏幕 ${scrW}x${scrH}"
@@ -492,6 +511,64 @@ try {
             }
             $g1 = [W]::GetGuiResources($pg.Handle, 0)
             if ($g1 -gt $g0 + 4) { $fail += "设置页：开关三轮 GDI 从 $g0 涨到 $g1（每次漏一把）" }
+
+            # ---- 热键捕获框：三个窗口类里唯一没被任何测试碰到过的一个。
+            # 它是模态的：RunModal 的 GetMessage 循环就卡在设置页那个线程里。
+            # 所以 ESC 不销窗不是“一个小 bug”，是**整个消息泵永远出不来**——
+            # 托盘还在，但面板、设置页、菜单全都再也不回应。
+            [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1101, [IntPtr]::Zero)   # 先把面板叫回来
+            Start-Sleep -Milliseconds 400
+            [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1104, [IntPtr]::Zero)   # 重开设置页
+            $d1 = [IntPtr]::Zero
+            for ($i = 0; $i -lt 24 -and $d1 -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 125
+                $d1 = [W]::Find([uint32]$pg.Id, 'ClaunchDialogWnd')
+            }
+            $iniBefore = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+            [void][W]::PostMessageW($d1, 0x0111, [IntPtr]3030, [IntPtr]::Zero)   # IDS_HOTKEY 行
+            $cap = [IntPtr]::Zero
+            for ($i = 0; $i -lt 24 -and $cap -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep -Milliseconds 125
+                $cap = [W]::Find([uint32]$pg.Id, 'ClaunchCapWnd')
+            }
+            if ($cap -eq [IntPtr]::Zero) {
+                $fail += '热键捕获框：点热键行后 3 秒没开（改不了唤醒组合）'
+            } else {
+                $w2 = Phys (([W]::Rect($cap))[2] - ([W]::Rect($cap))[0]) $cap
+                $h2 = Phys (([W]::Rect($cap))[3] - ([W]::Rect($cap))[1]) $cap
+                $dpi = [W]::GetDpiForWindow($cap)
+                $want = [int](380 * ($dpi / 96))
+                if ([Math]::Abs($w2 - $want) -gt 6 -or [Math]::Abs($h2 - [int](132 * ($dpi / 96))) -gt 6) {
+                    $fail += "热键捕获框 ${w2}x${h2}，${dpi}dpi 下应为 $want x $([int](132*($dpi/96)))"
+                }
+                # 点它之后设置页应该被禁用（模态）：发给它的 WM_CLOSE 不该再被处理
+                # ESC = 取消，不录用。取消后窗必须消失，否则模态循环永远不返回
+                [void][W]::PostMessageW($cap, 0x0100, [IntPtr]27, [IntPtr]::Zero)   # WM_KEYDOWN VK_ESCAPE
+                $gone = $false
+                for ($i = 0; $i -lt 16 -and -not $gone; $i++) {
+                    Start-Sleep -Milliseconds 125
+                    $gone = ([W]::Find([uint32]$pg.Id, 'ClaunchCapWnd') -eq [IntPtr]::Zero)
+                }
+                if (-not $gone) {
+                    $fail += '热键捕获框：ESC 之后 2 秒还开着（模态循环出不来，整个泵卡死）'
+                }
+                if ([IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8) -ne $iniBefore) {
+                    $fail += '热键捕获框：按 ESC 取消却写了配置（取消就是取消）'
+                }
+                # 模态结束后设置页必须能继续用（owner 重新 enabled，循环真的回来了）
+                $d2 = [W]::Find([uint32]$pg.Id, 'ClaunchDialogWnd')
+                if ($d2 -eq [IntPtr]::Zero) { $fail += '热键捕获框关掉后设置页也没了' }
+                else {
+                    [void][W]::PostMessageW($d2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                    $gone2 = $false
+                    for ($i = 0; $i -lt 20 -and -not $gone2; $i++) {
+                        Start-Sleep -Milliseconds 125
+                        $gone2 = ([W]::Find([uint32]$pg.Id, 'ClaunchDialogWnd') -eq [IntPtr]::Zero)
+                    }
+                    if (-not $gone2) { $fail += '热键捕获框之后设置页关不掉了（模态没把 owner 还回来）' }
+                }
+            }
+
             [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1010, [IntPtr]::Zero)
             if (-not $pg.WaitForExit(6000)) { $fail += '设置页：收尾退出卡住' }
         }
@@ -503,4 +580,4 @@ try {
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏 / 热键捕获框能取消且泵不死'
