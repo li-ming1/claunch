@@ -62,7 +62,7 @@ if ($selfAudited -lt 30) {
     $fail += '自审正则失效'
 }
 
-# ---- 不变量 59：每个注册的窗口类，测试里至少被提到一次 ----------------------------
+# 59 每个注册的窗口类，测试里至少被提到一次。
 # 零引用不一定漏测（可能直接用类名），但零引用一定是这个窗口没人碰过：R97 就是靠人数
 # 发现 ClaunchCapWnd 是 0，而热键捕获框卡死会让整个消息泵停摆。有引用 ⇏ 测过，
 # 所以这条只能防“完全没人看过”，不代替行为断言。
@@ -82,7 +82,7 @@ foreach ($m in $reg) {
     }
 }
 
-# ---- 不变量 60：像素栗的区域边界必须从产品几何派生，不能写百分比 ------------------
+# 60 像素栗的区域边界必须从产品几何派生，不能写百分比。
 # R99 实录：侧栏/标题用的是 10% / 5.5%，而真值是 S_(84)=105 / S_(34)=42（差 20%），
 # 标题区把侧栏顶上那格挖了进去，悬停名字的变化量被稀释到 0.38%。改产品几何时
 # 这里必须跟着红，否则探针会默默量一块已经不存在的区域。
@@ -569,15 +569,14 @@ if (!$sp.Success) {
 #    就是这么漏的——一批绿字面下藏着一个没人知道的约束。
 $docNums = @([regex]::Matches((Get-Content 'docs/ARCHITECTURE.md' -Raw), '(?m)^(\d{1,2})\. ') |
              ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
-$implSrc = Get-Content $PSCommandPath -Raw
-# 两种写法都算：`# 61 移动物理鼠标…` 与 `# ---- 不变量 59：…`。只认前者时，59/60 用后者
-# 写就从来没被这条检查看过——实现了、文档里却没有，双向同步静默失效（R102 实测）。
-$implNums = @(
-    @([regex]::Matches($implSrc, '(?m)^\s*#\s*(\d{1,2})\s') |
-      ForEach-Object { [int]$_.Groups[1].Value }) +
-    @([regex]::Matches($implSrc, '(?m)^\s*#.*?不变量\s*(\d{1,2})\s*[：:]') |
-      ForEach-Object { [int]$_.Groups[1].Value })
-) | Sort-Object -Unique
+. (Join-Path $PSScriptRoot 'invnums.ps1')
+# 编号解析只有一处（docs/invnums.ps1）：R102 里两份解析器各写一条正则，59/60 一起漏掉、
+# 两边都报绿。这里顺带查“第二种头部写法”——接受两种写法就等于两份口径。
+$invSet = Get-InvariantNumbers -Path $PSCommandPath
+$implNums = @($invSet.Nums | ForEach-Object { [int]($_ -replace '[a-z]$', '') } | Sort-Object -Unique)
+foreach ($a in $invSet.Aliens) {
+    $fail += "不变量头部用了第二种写法（只认行首 # NN 标题）：$a"
+}
 if ($docNums.Count -eq 0 -or $implNums.Count -eq 0) {
     $fail += "不变量清单解析为空（doc=$($docNums.Count) impl=$($implNums.Count)）"
 } else {

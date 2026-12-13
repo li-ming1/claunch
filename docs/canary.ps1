@@ -221,14 +221,15 @@ $noCanary = @('59', '60', '61')
 if ($noCanary.Count) {
     Write-Host "注意：$($noCanary.Count) 条不变量没有雷（$($noCanary -join ',')）——豁免就是门禁死掉的开端" -ForegroundColor Yellow
 }
-# 两种写法都算（与 docs/invariants.ps1 同一口径）：`# 61 …` 与 `# ---- 不变量 59：…`。
-# 只认前者时 59/60 连「有没有雷」都没人问——同一个洞，两份解析器一起踩。
-$implNums = @(
-    @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#\s*(\d{1,2}[a-z]?)\s') |
-      ForEach-Object { $_.Groups[1].Value }) +
-    @([regex]::Matches((Get-Content $inv -Raw), '(?m)^\s*#.*?不变量\s*(\d{1,2}[a-z]?)\s*[：:]') |
-      ForEach-Object { $_.Groups[1].Value })
-) | Sort-Object -Unique
+# 编号解析只有一处（docs/invnums.ps1）：R102 里两份解析器各写一条正则，59/60 一起漏掉，
+# 连“有没有雷”都没人问。这里连“第二种头部写法”一起报——两种口径就是两份真相。
+. (Join-Path $PSScriptRoot 'invnums.ps1')
+$invSet = Get-InvariantNumbers -Path $inv
+foreach ($a in $invSet.Aliens) {
+    Write-Host "FAIL: 不变量头部用了第二种写法（只认行首 # NN 标题）：$a"
+    exit 1
+}
+$implNums = @($invSet.Nums)
 $mineNums = @($canaries | ForEach-Object { ($_.N -split '\s+')[0] } | Sort-Object -Unique)
 foreach ($n in $implNums) {
     if ($mineNums -notcontains $n -and $noCanary -notcontains $n) {
