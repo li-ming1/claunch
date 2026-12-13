@@ -397,6 +397,70 @@ static void FuzzIni(void)
     Reset();                                 // 立刻回到干净状态
 }
 
+// DPI 变化这条路（字体/笔刷/栅格/滚钳/图标缓存重建）在门禁里从没被走过：真机上要走它得
+// 换显示器或改缩放。探针里直接调处理器，只量「量得出来」的四样：dpi 生效、字高跟着变、
+// 滚位在新行高下仍合法、反复切换不漏 GDI。托盘图标重建在无桌面会话里跳过（g_trayIcon 为 0）。
+static void DpiTest(void)
+{
+    Reset();
+    for (int i = 0; i < 60; i++)
+        AddItemRaw(L"n", L"C:\\w.exe", 0, NULL, NULL);
+    g_scroll = ScrollMax() / 2;          // 滚到中段：行高变了不重钳就会滚过尾部
+    if (g_scroll <= 0) { printf("skip  dpi：内容一屏装下了，测不到滚钳\n"); return; }
+    RECT r;
+    r.left = 100; r.top = 100; r.right = 1200; r.bottom = 900;
+    g_applySavedRect = FALSE;
+    OnDpiChanged(g_hwnd, MAKELONG(144, 144), (LPARAM)&r);
+    if (g_dpi != 144) { printf("FAIL  dpi：处理器没把 g_dpi 改成 144（实得 %d）\n", g_dpi); g_fail++; }
+    if (g_titleH != (34 * 144 + 48) / 96) {
+        printf("FAIL  dpi：标题栏高没跟 DPI 重算（%d，应为 51）\n", g_titleH); g_fail++; }
+    // 字体必须换成新 DPI 的：旧字体在 144 下画出来是「小一号但不模糊」，最容易被当成正常
+    {
+        LOGFONTW lf;
+        ZeroMemory(&lf, sizeof lf);
+        if (!g_font || !GetObjectW(g_font, sizeof lf, &lf) || lf.lfHeight != -MulDiv(9, 144, 72)) {
+            printf("FAIL  dpi：正文字体没按新 DPI 重建（lfHeight=%d，应为 %d）\n",
+                   g_font ? lf.lfHeight : 0, -MulDiv(9, 144, 72));
+            g_fail++;
+        }
+    }
+    CheckAll();                            // 视图/滚位在新几何下仍自洽
+    g_scroll = ScrollMax();
+    g_applySavedRect = FALSE;
+    OnDpiChanged(g_hwnd, MAKELONG(144, 144), (LPARAM)&r);
+    g_applySavedRect = FALSE;
+    OnDpiChanged(g_hwnd, MAKELONG(96, 96), (LPARAM)&r);
+    // 相反方向：从高 DPI 掉回低 DPI，行高变小、行数不变→上限变小。
+    // 不重钳就从远处掉出界（R68 同型：画到标题栏上方/尾部露白）
+    {
+        int sm = ScrollMax();
+        if (g_scroll > sm || g_scroll < 0) {
+            printf("FAIL  dpi：降回 96 后滚位 %d 超出上限 %d（没有重新钳制）\n", g_scroll, sm);
+            g_fail++;
+        }
+    }
+    // 反复切换：字体/笔刷/GDI 对象每次重建，漏一个就是几十个句柄。
+    // 前三次切换各多出 1 个对象、之后恒定——那不是泄漏，是首次用到才建的惰性对象，
+    // 所以先跑四次预热再量平稳态：每次漏一个的话 20 次就是 +20，预热呑不下。
+    {
+        for (int i = 0; i < 4; i++) {
+            g_applySavedRect = FALSE;
+            OnDpiChanged(g_hwnd, MAKELONG((i & 1) ? 96 : 144, (i & 1) ? 96 : 144), (LPARAM)&r);
+        }
+        DWORD a = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        for (int i = 0; i < 20; i++) {
+            g_applySavedRect = FALSE;
+            OnDpiChanged(g_hwnd, MAKELONG((i & 1) ? 96 : 144, (i & 1) ? 96 : 144), (LPARAM)&r);
+        }
+        DWORD b = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+        if (b > a + 2) {
+            printf("FAIL  dpi：20 次切换 GDI 对象 %lu→%lu（重建路径上有没删的）\n", a, b);
+            g_fail++;
+        }
+    }
+    g_dpi = 96; ScaleMetrics(); MakeFontsAndBrushes();
+}
+
 int main(int argc, char **argv)
 {
     static const unsigned seeds[] = { 1u, 0x1234567u, 0xC0FFEEu, 0xBADF00D0u };
@@ -444,6 +508,7 @@ int main(int argc, char **argv)
         }
     }
     FuzzIni();
+    DpiTest();
     printf("%s  seqtest checked %d 步, fail=%d\n", g_fail ? "FAIL" : "PASS", g_checked, g_fail);
     return g_fail ? 1 : 0;
 }

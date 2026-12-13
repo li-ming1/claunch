@@ -38,6 +38,18 @@ $muts = @(
     # 换主题时只重建不删旧刷：每换一次漏 10 个 HBRUSH → 场景 4 的 GDI 增长断言
     @{ N = 'G3 笔刷泄漏'; T = 'e2e'; E = 'GDI 对象多出'
        Find = 'for (int i = 0; i < 10; i++) DeleteObject(olds[i]);'; Rep = 'for (int i = 0; i < 0; i++) DeleteObject(olds[i]);' }
+    # DPI 变化这条路以前零门禁：字体不删就重建 → 每切一次漏 3 个 HFONT
+    @{ N = 'D1 换 DPI 不删旧字体'; T = 'probes'; E = '重建路径上有没删的'
+       Find = "if (g_font)  { DeleteObject(g_font);  g_font  = NULL; }"
+       Rep  = "if (g_font)  { g_font  = NULL; }" }
+    # 不重建字体：dpi 改了、字还是旧字号（画面永远小一号，且不模糊）
+    @{ N = 'D2 换 DPI 不重建字体'; T = 'probes'; E = '正文字体没按新 DPI 重建'
+       Find = "    g_dpi = LOWORD(w);`r`n    ScaleMetrics();`r`n    MakeFontsAndBrushes();"
+       Rep  = "    g_dpi = LOWORD(w);`r`n    ScaleMetrics();`r`n    MakeBrushes(); MakeGdiObjects();" }
+    # 换 DPI 不重钳滚位：行高变了，滚到中段就滚过尾部（R68 同型，修了但没测试守）
+    @{ N = 'D3 换 DPI 不重钳滚位'; T = 'probes'; E = '滚位'
+       Find = "    ClampScroll();`r`n    ClampGrpScroll();`r`n    // 图标尺寸 = S_(格基)×3/7"
+       Rep  = "    // 图标尺寸 = S_(格基)×3/7" }
     # 标题栏悬停文字不画：pixels 的「标题区没变」应该报红
     @{ N = 'P1 悬停标题不画'; T = 'pixels'; E = '标题区没变'
        Find = "        DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,`n                  DT_CENTER | DT_END_ELLIPSIS);"
@@ -51,7 +63,9 @@ $muts = @(
 $bad = 0
 $done = 0
 foreach ($m in $muts) {
-    if ($Only -and $Only -notcontains $m.N) { continue }
+    # 比前缀：-Only M3 要能选中「M3 原子替换」。写成 -notcontains 就永远匹配不上，
+    # 工具会安静地一颗都不跑（而这种「什么都没跑」跟「全部通过」在输出上很难分）
+    if ($Only -and -not ($Only | Where-Object { $m.N.StartsWith($_) })) { continue }
     if ($Test -and $m.T -ne $Test) { continue }
     # 锚点用 Matches 而不是 Match：`[regex]::Match(...)` 返回的是单个 Match 对象，它的 .Count
     # 在 PowerShell 里恒为 1——写成那样，**根本没命中的锚点也会被判成「恰好命中 1 处」**，于是
@@ -76,7 +90,11 @@ foreach ($m in $muts) {
         [IO.File]::WriteAllText((Join-Path $root $c), $new, $utf8)
         $b = & pwsh -NoProfile -File (Join-Path $root 'build.ps1') 2>&1 | Out-String
         if ($LASTEXITCODE) { Write-Host "SKIP $($m.N)：变异后编译不过（改坏的不是行为）"; continue }
-        $o = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "$($m.T).ps1") 2>&1 | Out-String
+        $o = if ($m.T -eq 'probes') {
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run.ps1') -Only seqtest 2>&1 | Out-String
+        } else {
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot "$($m.T).ps1") 2>&1 | Out-String
+        }
         $rc = $LASTEXITCODE
         $hits = @([regex]::Matches($o, '(?m)^FAIL.*') | ForEach-Object { $_.Value })
         if ($rc -eq 0) {
