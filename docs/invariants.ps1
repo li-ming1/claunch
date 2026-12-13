@@ -1263,6 +1263,22 @@ if ($urBody -notmatch 'AlignScrolls\(\);\s*\r?\n\s*ClampScroll\(\);') {
     $fail += 'SnapLoad 没在恢复备忘前对齐行距（撤销一次就栽回半行滚位）'
 }
 
+# 67 探针不许自带产品副本。libtest/rdlinetest/nametest 曾经各自抄了一份 wcpy/RdLine/NameFromPath
+#    来测——于是产品改了、探针照样绿（R104 真在 RdLine 里找到一处：超长行整行变成空字符串）。
+#    规矩：没有 include 产品文件的探针，不得定义与产品同名的 static 函数。
+$prodNames = [regex]::Matches($src, '(?m)^static [A-Za-z_][\w \*]*?\b([A-Za-z_]\w*)\s*\(') |
+    ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+foreach ($tf in Get-ChildItem (Join-Path $root 'tests\*.c')) {
+    $tt = [IO.File]::ReadAllText($tf.FullName)
+    if ($tt -match '#include\s+"\.\./claunch\.c"') { continue }
+    $own = [regex]::Matches($tt, '(?m)^static [A-Za-z_][\w \*]*?\b([A-Za-z_]\w*)\s*\(') |
+        ForEach-Object { $_.Groups[1].Value }
+    $dup = @($own | Where-Object { $prodNames -contains $_ })
+    if ($dup.Count -gt 0) {
+        $fail += "$($tf.Name) 没 include 产品却自带产品实现（测的是副本）：$($dup -join ', ')"
+    }
+}
+
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
     throw 'architecture invariants violated'
 }

@@ -497,3 +497,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     用户空闲」，但等空闲只是把打扰挪到人没在打字的时候，人看着屏幕时鼠标自己跑掉同样是抢
     电脑。要测悬停就用不可见输入（PostMessage），要测真实光标就归 `tests/pixels.ps1`。
 
+67. 探针不许自带产品副本。`tests/libtest.c`、`tests/rdlinetest.c`、`tests/nametest.c`
+    曾经各自抄了一份 `wcpy` / `RdLine` / `NameFromPath` 来测，于是产品改了、探针照样绿：
+    R104 在 `RdLine` 里真找到一处——行缓冲被填满且截断处正切在半个 UTF-8 字上时，严格
+    解码失败→退 ANSI→宽化后又超 `out` 容量→返回 0，整行读成空字符串，条目凭空消失。
+    规矩：探针直接 `#include "../claunch.c"`；没有 include 的探针不得定义与产品同名的
+    `static` 函数（`docs/invariants.ps1` 扫全 `tests/*.c` 查这一条）。
+

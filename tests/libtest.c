@@ -3,31 +3,19 @@
 //
 // 注意：wcscat_s 溢出会走 CRT 的无效参数处理器直接终止进程（它没有"截断"
 // 语义），所以 wcat 只在"装得下"的定义域内与它对比；截断域单独断言。
+//
+// R104：以前这个探针自带一份 wcpy/wcat/S_ 的副本，于是它对拍的是那份副本——
+// 产品里真正的实现从来没被比过（我改了产品、探针照样绿）。现在直接 include
+// 产品文件，只留 CRT 一侧作对照。
 #define UNICODE
 #define _UNICODE
 #define _CRT_SECURE_NO_WARNINGS
-#include <windows.h>
+#define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#include "../claunch.c"
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
-
-static int g_dpi = 96;
-#define S_(v) (((v) * g_dpi + 48) / 96)
-
-static void wcpy(WCHAR *d, int cch, const WCHAR *s)
-{
-    int n = cch - 1;
-    while (n > 0 && *s) { *d++ = *s++; n--; }
-    *d = 0;
-}
-
-static void wcat(WCHAR *d, int cch, const WCHAR *s)
-{
-    int n = 0;
-    while (n < cch - 1 && d[n]) n++;
-    while (n < cch - 1 && *s) d[n++] = *s++;
-    d[n] = 0;
-}
+#include <stdlib.h>
 
 static FILE *g_f;
 static void OnBadParam(const wchar_t *e, const wchar_t *fn, const wchar_t *f,
@@ -59,6 +47,7 @@ int wmain(void)
             }
         }
     }
+    g_dpi = 96;
 
     // ---- wcpy vs wcsncpy_s(_TRUNCATE)
     static const WCHAR *srcs[] = { L"", L"a", L"abc", L"abcdefghij", L"中文路径测试" };
@@ -105,6 +94,31 @@ int wmain(void)
         wcpy(buf, 1, L"abc");              // cch=1：只能放 NUL
         nT++;
         if (buf[0] != 0) { fprintf(g_f, "FAIL wcpy cch=1\n"); bad++; }
+    }
+
+    // ---- 代理对截断：故意与 wcsncpy_s 不同。它会把半个 emoji 留在末尾，而孤立代理
+    //     经过 WideCharToMultiByte 会变成 '?' —— 名字存盘后静默变样。我们退一格。
+    {
+        WCHAR pr[4]; pr[0] = 0xD83D; pr[1] = 0xDE00; pr[2] = 0;   // U+1F600
+        WCHAR ab[4]; ab[0] = L'a'; ab[1] = 0xD83D; ab[2] = 0xDE00; ab[3] = 0;
+        WCHAR buf[8];
+        wcpy(buf, 2, pr);                  // 只放得下 1 个码元，而那是半个字 → 宁可为空
+        nT++;
+        if (buf[0] != 0) { fprintf(g_f, "FAIL wcpy 截断切在代理中间（留了孤立高代理）\n"); bad++; }
+        wcpy(buf, 3, pr);                  // 装得下整对
+        nT++;
+        if (wcscmp(buf, pr) != 0) { fprintf(g_f, "FAIL wcpy 装得下整对却没照抄\n"); bad++; }
+        wcpy(buf, 3, ab);                  // "a" + 半个 emoji，只放得下 2 码元 → 退成 "a"
+        nT++;
+        if (wcscmp(buf, L"a") != 0) { fprintf(g_f, "FAIL wcpy 退一格没退回字母\n"); bad++; }
+        wcpy(buf, 8, L"xy");
+        wcat(buf, 4, pr);                  // 只剩 1 格，整对要 2 格 → 一点不接
+        nT++;
+        if (wcscmp(buf, L"xy") != 0) { fprintf(g_f, "FAIL wcat 截断切在代理中间: [%ls]\n", buf); bad++; }
+        wcpy(buf, 8, L"xy");
+        wcat(buf, 4, ab);                  // 只剩 1 格，先接 'a'，然后半个字放不下就停
+        nT++;
+        if (wcscmp(buf, L"xya") != 0) { fprintf(g_f, "FAIL wcat 接完 'a' 又接了半个代理: [%ls]\n", buf); bad++; }
     }
 
     fprintf(g_f, "%s  S_:%d 例  wcpy/wcat:%d 例  截断:%d 例  差异:%d\n",

@@ -1,112 +1,14 @@
-// fmtfmt.c — wfmt/wToI/wScanU2/wScanI4 与 libc swprintf/_wtoi/swscanf 的穷举对拍。
+// fmtfmt.c — wfmt/wToI/wScanU2/wScanI4 与 libc swprintf/_wtoi/swscanf 的穷举对拍（测产品里那份）。
 // 结果写文件（无缓冲），避开控制台 orientation 干扰。
 #define UNICODE
 #define _UNICODE
 #define _CRT_SECURE_NO_WARNINGS
-#include <windows.h>
+#define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#include "../claunch.c"                    // 被测实现就在产品里，不再拷一份
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
 #include <wchar.h>
-
-// ---- 被测实现（与 claunch.c 逐字一致）----
-static WCHAR *wNum(WCHAR *d, WCHAR *e, unsigned long long v, int base, int width, BOOL upper)
-{
-    WCHAR tmp[24];
-    int n = 0;
-    const WCHAR *dig = upper ? L"0123456789ABCDEF" : L"0123456789abcdef";
-    do {
-        tmp[n++] = dig[v % (unsigned)base];
-        v /= (unsigned)base;
-    } while (v);
-    while (n < width && n < 24) tmp[n++] = L'0';
-    while (n > 0 && d < e) *d++ = tmp[--n];
-    return d;
-}
-
-static WCHAR *wStr(WCHAR *d, WCHAR *e, const WCHAR *s)
-{
-    while (d < e && *s) *d++ = *s++;
-    return d;
-}
-
-static int wfmtv(WCHAR *dst, int cch, const WCHAR *fmt, va_list ap)
-{
-    WCHAR *d = dst, *e = dst + cch - 1;
-    for (const WCHAR *p = fmt; *p; p++) {
-        if (*p != L'%') { if (d < e) *d++ = *p; continue; }
-        if (p[1] == L'%') { if (d < e) *d++ = L'%'; p++; continue; }
-        p++;
-        int width = 0;
-        while (*p >= L'0' && *p <= L'9') width = width * 10 + (*p++ - L'0');
-        while (*p == L'l' || *p == L'h') p++;
-        switch (*p) {
-        case L's': d = wStr(d, e, va_arg(ap, const WCHAR *)); break;
-        case L'd': {
-            long long v = va_arg(ap, int);
-            if (v < 0) { if (d < e) *d++ = L'-'; v = -v; }
-            d = wNum(d, e, (unsigned long long)v, 10, width, FALSE);
-            break;
-        }
-        case L'u': d = wNum(d, e, va_arg(ap, unsigned), 10, width, FALSE); break;
-        case L'X': d = wNum(d, e, va_arg(ap, unsigned long long), 16, width, TRUE); break;
-        default:   if (d < e) *d++ = L'%';
-                   if (d < e && *p) *d++ = *p;
-                   break;
-        }
-    }
-    *d = 0;
-    return (int)(d - dst);
-}
-
-static int wfmt(WCHAR *dst, int cch, const WCHAR *fmt, ...)
-{
-    va_list ap;
-    va_start(ap, fmt);
-    int n = wfmtv(dst, cch, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
-static int wToI(const WCHAR *s)
-{
-    while (*s == L' ' || *s == L'\t') s++;
-    BOOL neg = (*s == L'-');
-    if (neg || *s == L'+') s++;
-    int v = 0;
-    while (*s >= L'0' && *s <= L'9') v = v * 10 + (int)(*s++ - L'0');
-    return neg ? -v : v;
-}
-
-static int wScanU2(const WCHAR *s, unsigned *a, unsigned *b)
-{
-    unsigned *out[2] = { a, b };
-    int n = 0;
-    while (n < 2) {
-        while (*s == L' ' || *s == L'\t') s++;
-        if (*s < L'0' || *s > L'9') break;
-        unsigned v = 0;
-        while (*s >= L'0' && *s <= L'9') v = v * 10 + (unsigned)(*s++ - L'0');
-        *out[n++] = v;
-    }
-    return n;
-}
-
-static int wScanI4(const WCHAR *s, int *a, int *b, int *c, int *d)
-{
-    int *out[4] = { a, b, c, d };
-    int n = 0;
-    while (n < 4) {
-        while (*s == L' ' || *s == L'\t') s++;
-        BOOL neg = (*s == L'-');
-        if (neg || *s == L'+') s++;
-        if (*s < L'0' || *s > L'9') break;
-        int v = 0;
-        while (*s >= L'0' && *s <= L'9') v = v * 10 + (int)(*s++ - L'0');
-        *out[n++] = neg ? -v : v;
-    }
-    return n;
-}
 
 static FILE *g_f;
 static int g_bad, g_cases;

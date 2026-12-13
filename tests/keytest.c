@@ -74,6 +74,32 @@ int main(void)
     OnChar(L'x');
     Chk(!g_filter[0], "对话框开着打字进了过滤词");
 
+    // 5. 打字与退格的字符边界。WM_CHAR 送的是 UTF-16 码元：补充平面字（emoji、Ext-B 汉字）
+    //    来两个码元，退格一次只删半个字就是“按半天删不掉、还留个方块”。括号里的长度用
+    //    wlen_（产品自己的），不用 wcslen——探针跟产品看同一份事实。
+    Reset();
+    for (int i = 0; i < 25; i++) OnChar(L'a' + i);
+    Chk(wlen_(g_filter) == 20, "过滤词没有 20 字符上限（缓冲区只有 24）");
+    Reset();
+    OnChar(8);                                  // 空串上退格
+    Chk(!g_filter[0], "空过滤词上退格写坏了缓冲区（n-1 越界）");
+    Reset();
+    OnChar(0xD83D); OnChar(0xDE00);             // U+1F600
+    Chk(wlen_(g_filter) == 2, "代理对被吃掉了一个码元");
+    OnChar(8);
+    Chk(!g_filter[0], "退格只删掉了代理对的一半（留下孤立码元，用户得按两次）");
+    Reset();
+    OnChar(0xD83D);                             // 孤立高代理
+    OnChar(8);
+    Chk(!g_filter[0], "孤立高代理退格后残留");
+    Reset();
+    OnChar(L'3');                               // 空过滤时数字归快速启动
+    Chk(!g_filter[0], "空过滤时数字键进了过滤词（抢了快速启动）");
+    Reset();
+    for (int i = 0; i < 19; i++) OnChar(L'a');
+    OnChar(0xD83D);                             // 第 20 格放不下整对
+    Chk(wlen_(g_filter) == 19, "上限处收进了半个代理（存不下整对就不该开始）");
+
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);
     return g_fail ? 1 : 0;

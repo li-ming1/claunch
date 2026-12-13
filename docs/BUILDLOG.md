@@ -1,4 +1,19 @@
-## R101 — 场景 15（设置页控件真的改状态）+ mutate 开工体检
+## R104 — 探针测的是副本（并因此漏掉一个真缺陷）
+- 量：19 个探针里 **4 个**自带产品实现——`libtest.c` 抄 `wcpy/wcat/S_`、`rdlinetest.c` 抄
+  `RdRefill/RdLine`、`nametest.c` 抄 `wcpy/NameFromPath`、`fmtfmt.c` 抄 7 个格式化原语。
+  四个都改成 `#include "../claunch.c"`（顺序放在 CRT 头之前，否则 `IDataObject_*` 出 C4013）。
+- **找到一处真缺陷**（`RdLine`，claunch.c:2475 起）：行缓冲被填满且截断处正切在半个 UTF-8
+  字上时，`MB_ERR_INVALID_CHARS` 拒绝整行 → 退 `CP_ACP` → 宽化后超 `out` 容量返回 0 →
+  `out` 被写成空串，**整条条目凭空消失**。实测：喂 10889 字节（上限 10825）读回 **0 个字符**。
+  修法：退到 UTF-8 字符边界、按需要的比例缩短后重试严格解码（一次长度查询 + 一次解码），
+  再退 ANSI，最后兜底「只解前 cch-1 字节」。修后读回 3605 个汉字 + `I0` 前缀。
+- 另修 `wcpy`/`wcat` 的代理对截断：截断落在 U+10000 以上的字中间时会留下**孤立高代理**，
+  经 `WideCharToMultiByte` 变成 `'?'`——存盘后名字静默变样。现在装不下整对就退一格。
+  `OnChar` 的过滤词上限（20 字）同样不再收半个字。`keytest` 补两条断言，`libtest` 补 5 条。
+- 不变量 **67**：没有 include 产品文件的探针不得定义与产品同名的 static 函数。雷：把
+  `tests/nametest.c` 的 include 换回一份 `NameFromPath` 副本 → `测的是副本`。
+- `libtest` 的 S_ 对拍从 24 例扩到 24012 例（12 个 DPI 档位 × 0..2000）。
+- 门禁：9/9 绿 286.2 秒（canary 147.5s）；build 99328 B / 零告警；不变量 1–67。## R101 — 场景 15（设置页控件真的改状态）+ mutate 开工体检
 
 - `tests/e2e.ps1`：场景 15，GETDlgItem + BM_CLICK 点主题胶囊，两个方向各一次，
   核「当场落盘 / 退出重写 / 重启后仍是」。

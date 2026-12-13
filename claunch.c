@@ -537,9 +537,12 @@ static void ExitApp(void);
 // 参数校验分支，热路径（悬停文字、每格字段）上纯属白付
 static void wcpy(WCHAR *d, int cch, const WCHAR *s)
 {
-    int n = cch - 1;
-    while (n > 0 && *s) { *d++ = *s++; n--; }
-    *d = 0;
+    int n = cch - 1, k = 0;
+    while (k < n && *s) d[k++] = *s++;
+    // 截断不许切在代理对中间：留下的孤立高代理会被 WideCharToMultiByte 换成 '?'，
+    // 用户的“😀项目”存盘后就静默变成“?项目”（emoji 正好卡在缓冲边界时）
+    if (k == n && *s && k > 0 && d[k - 1] >= 0xD800 && d[k - 1] <= 0xDBFF) k--;
+    d[k] = 0;
 }
 
 // 定长拼接：剩余空间内追加，永不越界
@@ -547,8 +550,10 @@ static void wcat(WCHAR *d, int cch, const WCHAR *s)
 {
     int n = 0;
     while (n < cch - 1 && d[n]) n++;
-    while (n < cch - 1 && *s) d[n++] = *s++;
-    d[n] = 0;
+    int k = n;
+    while (k < cch - 1 && *s) d[k++] = *s++;
+    if (k == cch - 1 && *s && k > n && d[k - 1] >= 0xD800 && d[k - 1] <= 0xDBFF) k--;   // 同上：不切代理对
+    d[k] = 0;
 }
 
 // 按 '|' 切一刀：NUL 掉分隔符、返回后半段（无分隔符返回 NULL）。两个调用族共用：
@@ -2468,7 +2473,22 @@ static BOOL RdLine(RdCtx *r, WCHAR *out, int cch)
     // 先严格按 UTF-8 解：带 MB_ERR_INVALID_CHARS 才会失败，不带则非法字节被替换成 U+FFFD 后当作成功
     // （手改成 ANSI 的 ini 会整行变成一串 U+FFFD，配合索引校验等于整份读不出），失败再退系统 ANSI
     int w = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)line, n, out, cch - 1);
-    if (w <= 0) w = MultiByteToWideChar(CP_ACP, 0, (char *)line, n, out, cch - 1);
+    if (w <= 0) {
+        // 缓冲被填满时最后几个字节可能正切在半个 UTF-8 字上，严格模式就会拒绝整行；宽化后
+        // 也可能超 out 容量。退到字符边界、按需要的比例缩一下再试，否则整行落到 ANSI 分支：
+        // 要么乱码，要么同样装不下（w=0）——条目凭空消失。
+        int k = n;
+        while (k > 0 && (line[k - 1] & 0xC0) == 0x80) k--;                 // 回退到字符首字节
+        int need = k > 1 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)line, k - 1, NULL, 0) : 0;
+        if (need > cch - 1) {
+            k = (int)((long long)k * (cch - 1) / need);
+            while (k > 0 && (line[k - 1] & 0xC0) == 0x80) k--;
+            need = k > 1 ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)line, k - 1, NULL, 0) : 0;
+        }
+        if (need > 0) w = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (char *)line, k - 1, out, cch - 1);
+        if (w <= 0) w = MultiByteToWideChar(CP_ACP, 0, (char *)line, n, out, cch - 1);
+        if (w <= 0) w = MultiByteToWideChar(CP_ACP, 0, (char *)line, cch - 1, out, cch - 1);
+    }
     if (w < 0) w = 0;
     out[w] = 0;
     if (r->first) {
@@ -6355,8 +6375,12 @@ static void OnChar(WPARAM w)
 {
     if (g_dlgOpen || g_pressCell >= 0) return;
     if (w == 0x08) {                              // 退格：删一个字符
-        if (!g_filter[0]) return;
         int n = (int)wlen_(g_filter);
+        if (n <= 0) return;
+        // WM_CHAR 逐码元送：补充平面字（emoji、Ext-B 汉字）占两个码元，退格得整个删掉，
+        // 否则留下一个孤立代理——界面上是个方块，用户得按两次才删净
+        if (n >= 2 && g_filter[n - 1] >= 0xDC00 && g_filter[n - 1] <= 0xDFFF &&
+            g_filter[n - 2] >= 0xD800 && g_filter[n - 2] <= 0xDBFF) n--;
         g_filter[n - 1] = 0;
         ApplyFilter();
         return;
@@ -6364,7 +6388,7 @@ static void OnChar(WPARAM w)
     if (w < 32) return;                         // 其余控制字符不管
     if (w >= '1' && w <= '9' && !g_filter[0]) return;   // 空过滤时数字键归 WM_KEYDOWN 快速启动
     int n = (int)wlen_(g_filter);
-    if (n >= 20) return;                        // 过滤词上限 20 字符
+    if (n >= 20 || (n == 19 && w >= 0xD800 && w <= 0xDBFF)) return;   // 满了；或最后一位放不下整对（截在代理中间同上）
     g_filter[n++] = (WCHAR)w;
     g_filter[n] = 0;
     g_flashAt = 0;                                // 开始打字：搜索 supersede 启动反馈
