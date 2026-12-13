@@ -108,6 +108,14 @@ $muts = @(
     @{ N = 'V2 格子加号步长不一致'; T = 'e2e'; E = '再加一次得'
        Find = 'ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 4 : -4));'; Rep = 'ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 8 : -4));' }
 
+    # —— 外观对话框（场景 16 ⑥）：唯一没被碰过的窗口 ——
+    # 改了颜色却不把主题标成 custom → 下次启动又被预设覆盖回去
+    @{ N = 'A1 自定义主题不记 Preset'; T = 'e2e'; E = 'Preset 还是'
+       Find = 'g_theme = THEME_CUSTOM;'; Rep = 'g_theme = THEME_DARK;' }
+    # 不透明度不夹取 → 直接吃下 200（Alpha 只允许 0-100）
+    @{ N = 'A2 不透明度不夹取'; T = 'e2e'; E = '不透明度填 200 被接受了'
+       Find = 'return v < OPACITY_MIN ? OPACITY_MIN : v > OPACITY_MAX ? OPACITY_MAX : v;'; Rep = 'return v;' }
+
     @{ N = 'S3 主题胶囊不落盘'; T = 'e2e'; E = '点了胶囊，配置里没出现'
        Find = "    ApplyTheme();
     SaveConfig();

@@ -31,6 +31,23 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    // 模态框与设置页是同一个窗口类，靠“里面有没有 EDIT 1000”区分：设置页只有 STATIC/BUTTON
+    public static IntPtr FindWith(uint pid, string cls, int editId) {
+        IntPtr hit = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            var sb = new StringBuilder(256); GetClassNameW(h, sb, 256);
+            if (sb.ToString() == cls && GetDlgItem(h, editId) != IntPtr.Zero) { hit = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return hit;
+    }
+    public static void SetText(IntPtr h, string s) { SendMessageW(h, 0x000C, IntPtr.Zero, s); }
+    public static string Text(IntPtr h) { var sb = new StringBuilder(256); GetWindowTextW(h, sb, 256); return sb.ToString(); }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
 [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
@@ -136,6 +153,15 @@ $dir = Join-Path ([IO.Path]::GetTempPath()) ('claunch-e2e-' + [guid]::NewGuid().
 New-Item -ItemType Directory $dir | Out-Null
 $dst = Join-Path $dir 'claunch.exe'
 $ini = Join-Path $dir 'claunch.ini'
+# 按小节取值：`[Main] Cell=48`（边长）与 `[Theme] Cell=FF0000`（格子色）同名，不带小节读必错
+$SecOf = {
+    param($f, $sec, $k)
+    if (-not (Test-Path $f)) { return $null }
+    $m = [regex]::Match([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8), "(?ms)^\[$sec\]\r?\n(.*?)(?=^\[|\z)")
+    if (-not $m.Success) { return $null }
+    $n = [regex]::Match($m.Groups[1].Value, "(?m)^$k=(.*?)\r?$")
+    if ($n.Success) { $n.Groups[1].Value } else { $null }
+}
 Copy-Item $Exe $dst
 $fail = @()
 # 「没量到」：与「绿」「红」并列的第三种结局。光标恰好在面板里时自动移出收起不参与，
@@ -750,6 +776,7 @@ try {
         else {
             # 点下去是 PostMessage，处理要等消息泵。固定 sleep 在门禁里就是「有时绿」——
             # 本轮第一版用 140ms，在负载下一半的点击都还没被派发。所以一律轮询到「值到了」。
+            $themeOk = $false          # ⑥ 真跑到并验证完了才为真；没跑到就得报红，不能静静跳过
             $Raw = {
                 param($k)
                 if (-not (Test-Path $ini)) { return $null }
@@ -854,11 +881,106 @@ try {
                 elseif (-not (& $Until 'Dock' 3)) { $fail += "贴边：点贴右沿后 Dock=$(& $Raw 'Dock')，该是 3" }
                 elseif (-not (& $Click $df 3020)) { $fail += '数值行：设置页上没有不贴边（3020）' }      # IDS_DOCK_OFF
                 elseif (-not (& $Until 'Dock' 0)) { $fail += "贴边：点回不贴边后 Dock=$(& $Raw 'Dock')，该是 0" }
+
+                # ⑥ 颜色与透明度...：外观对话框是**唯一**没被碰过的窗口，它也是整单接受/整单拒绝
+                #    的唯一实现处。
+                #    必须按小节读：`[Main] Cell=48`（边长）与 `[Theme] Cell=FF0000`（格子色）同名！
+                $Sec = {
+                    param($sec, $k)
+                    & $SecOf $ini $sec $k
+                }
+                $p0 = & $Sec 'Theme' 'Preset'
+                $cc0 = & $Sec 'Theme' 'Cell'
+                $sz0 = & $Sec 'Main' 'Cell'
+                $Appear = {
+                    if (-not (& $Click $df 3003)) { return [IntPtr]::Zero }      # IDS_THEME_CUSTOM
+                    $ap = [IntPtr]::Zero
+                    for ($i = 0; $i -lt 40 -and $ap -eq [IntPtr]::Zero; $i++) {
+                        Start-Sleep -Milliseconds 100
+                        $ap = [W]::FindWith([uint32]$pf.Id, 'ClaunchDialogWnd', 1000)
+                    }
+                    return $ap
+                }
+                $ap = & $Appear
+                if ($ap -eq [IntPtr]::Zero) { $fail += '外观设置：点“颜色与透明度...”没开出对话框（页里只有 STATIC/BUTTON，EDIT 1000 是它的身份证）' }
+                else {
+                    # 非法色 → 整单拒绝：对话框关掉、配置一点不动（不是“先写一半再报错”）
+                    [W]::SetText([W]::GetDlgItem($ap, 1002), 'ZZZ')           # 格子色
+                    [void][W]::PostMessageW([W]::GetDlgItem($ap, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # IDOK
+                    for ($i = 0; $i -lt 30 -and [W]::IsWindow($ap); $i++) { Start-Sleep -Milliseconds 100 }
+                    if ([W]::IsWindow($ap)) { $fail += '外观设置：填了非法颜色点确定，对话框没关（RunModal 没退出）' }
+                    elseif ((& $Sec 'Theme' 'Preset') -ne $p0) {
+                        $fail += "外观设置：非法颜色被接受了一半——Preset 从 $p0 变成 $(& $Sec 'Theme' 'Preset')"
+                    }
+                    elseif ((& $Sec 'Theme' 'Cell') -ne $cc0) {
+                        $fail += "外观设置：非法颜色被写进去了——格子色从 $cc0 变成 $(& $Sec 'Theme' 'Cell')"
+                    }
+                    # 合法输入 → 主题变自定义、格子色落盘、不透明度跟着走，而**边长不能被动**
+                    $ap = & $Appear
+                    if ($ap -eq [IntPtr]::Zero) { $fail += '外观设置：第二次没开出对话框（上一个拒绝后状态没回滚）' }
+                    else {
+                        [W]::SetText([W]::GetDlgItem($ap, 1002), 'FF0000')
+                        [W]::SetText([W]::GetDlgItem($ap, 1007), '90')          # 不透明度
+                        [void][W]::PostMessageW([W]::GetDlgItem($ap, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                        for ($i = 0; $i -lt 40 -and [W]::IsWindow($ap); $i++) { Start-Sleep -Milliseconds 100 }
+                        for ($i = 0; $i -lt 30 -and (& $Sec 'Theme' 'Preset') -ne 'custom'; $i++) { Start-Sleep -Milliseconds 100 }
+                        if ((& $Sec 'Theme' 'Preset') -ne 'custom') {
+                            $fail += "外观设置：改了格子色，Preset 还是 $(& $Sec 'Theme' 'Preset')（该是 custom）"
+                        }
+                        elseif ((& $Sec 'Theme' 'Cell') -ne 'FF0000') {
+                            $fail += "外观设置：格子色写成了 $(& $Sec 'Theme' 'Cell')，该是 FF0000"
+                        }
+                        elseif ((& $Sec 'Theme' 'Alpha') -ne '90') {
+                            $fail += "外观设置：不透明度写成了 $(& $Sec 'Theme' 'Alpha')，该是 90"
+                        }
+                        elseif ((& $Sec 'Main' 'Cell') -ne $sz0) {
+                            $fail += "外观设置：边长被主题色顶掉了——[Main] Cell 从 $sz0 变成 $(& $Sec 'Main' 'Cell')（同名键撞车）"
+                        }
+                        # 不透明度越界 → 整单拒绝（ClampOpacity 唯一调用点就在这）
+                        $ap = & $Appear
+                        if ($ap -eq [IntPtr]::Zero) { $fail += '外观设置：第三次没开出对话框（两次成功应用后就打不开了）' }
+                        else {
+                            [W]::SetText([W]::GetDlgItem($ap, 1007), '200')
+                            [void][W]::PostMessageW([W]::GetDlgItem($ap, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                            for ($i = 0; $i -lt 30 -and [W]::IsWindow($ap); $i++) { Start-Sleep -Milliseconds 100 }
+                            Start-Sleep -Milliseconds 300
+                            if ((& $Sec 'Theme' 'Alpha') -ne '90') {
+                                $fail += "外观设置：不透明度填 200 被接受了——盘上 Alpha=$(& $Sec 'Theme' 'Alpha')（该仍为 90）"
+                            }
+                            elseif ((& $Sec 'Theme' 'Cell') -ne 'FF0000') {
+                                $fail += "外观设置：同一趟被拒的单里其余项却变了——格子色从 FF0000 变成 $(& $Sec 'Theme' 'Cell')"
+                            }
+                            $themeOk = $true
+                        }
+                    }
+                }
                 [void][W]::PostMessageW($df, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
                 Start-Sleep -Milliseconds 300
             }
             [void][W]::PostMessageW($wf, 0x0111, [IntPtr]1010, [IntPtr]::Zero)        # IDM_EXIT
             if (-not $pf.WaitForExit(6000)) { $fail += '数值行：退出卡住' }
+            # 自定义主题要活过下一次启动：启动读盘 + 干净退出（会再存一次）后两个 Cell 都还在
+            if (-not $themeOk) {
+                $fail += '外观设置：自定义主题那段没跑到（⑥ 的前置没满足），重启存活与同名键撞车都未验证'
+            } else {
+                $p1 = & $SecOf $ini 'Theme' 'Preset'
+                $c1x = & $SecOf $ini 'Theme' 'Cell'
+                $s1 = & $SecOf $ini 'Main' 'Cell'
+                if ($p1 -ne 'custom') { $fail += "自定义主题：⑥ 说设成了 custom，盘上却是 $p1" }
+                elseif ($c1x -ne 'FF0000') { $fail += "自定义主题：⑥ 说格子色是 FF0000，盘上却是 $c1x" }
+                else {
+                    $pf2 = Start-Process -FilePath $Exe -ArgumentList @("-cfg", $ini) -WorkingDirectory $dir -PassThru
+                    Start-Sleep -Milliseconds 900
+                    [void][W]::PostMessageW([W]::Find([uint32]$pf2.Id, 'ClaunchLauncherWnd'), 0x0111, [IntPtr]1010, [IntPtr]::Zero)
+                    if (-not $pf2.WaitForExit(6000)) { $pf2.Kill(); $fail += '自定义主题：重启后退出卡住' }
+                    $p2 = & $SecOf $ini 'Theme' 'Preset'
+                    $c2x = & $SecOf $ini 'Theme' 'Cell'
+                    $s2 = & $SecOf $ini 'Main' 'Cell'
+                    if ($p2 -ne 'custom') { $fail += "自定义主题：重启一次就丢了——Preset 从 custom 变回 $p2" }
+                    elseif ($c2x -ne 'FF0000') { $fail += "自定义主题：重启后格子色从 FF0000 变成 $c2x" }
+                    elseif ($s2 -ne $s1) { $fail += "重启后 [Main] Cell 从 $s1 变成 $s2（两个 Cell 撞车）" }
+                }
+            }
         }
     } finally {
         if (-not $pf.HasExited) { $pf.Kill(); [void]$pf.WaitForExit(3000) }
