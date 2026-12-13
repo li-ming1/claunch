@@ -50,6 +50,15 @@ $muts = @(
     @{ N = 'D3 换 DPI 不重钳滚位'; T = 'probes'; E = '滚位'
        Find = "    ClampScroll();`r`n    ClampGrpScroll();`r`n    // 图标尺寸 = S_(格基)×3/7"
        Rep  = "    // 图标尺寸 = S_(格基)×3/7" }
+    # 设置页开得开、关得掉：这两条以前完全没人验（无任何测试写过 IDM_SETTINGS）。
+    # WM_CLOSE 不关窗 → “关不掉”，再点齿轮就再也开不出来
+    @{ N = 'S1 设置页关不掉'; T = 'e2e'; E = 'WM_CLOSE 后 2.5 秒还开着'
+       Find = "    case WM_CLOSE:             DestroyWindow(h);                   return 0;"
+       Rep  = "    case WM_CLOSE:             return 0;" }
+    # 去掉“已开着就抬到前面”的早返回 → 连点两次开两页，两页各写同一份 ini
+    @{ N = 'S2 设置页可以开两页'; T = 'e2e'; E = '连点两次开了'
+       Find = "    if (g_set.hwnd && IsWindow(g_set.hwnd)) {   // 已开着：抬到前面即可"
+       Rep  = "    if (0) {" }
     # 标题栏悬停文字不画：pixels 的「标题区没变」应该报红
     @{ N = 'P1 悬停标题不画'; T = 'pixels'; E = '标题区没变'
        Find = "        DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,`n                  DT_CENTER | DT_END_ELLIPSIS);"

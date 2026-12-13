@@ -32,6 +32,23 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+    [StructLayout(LayoutKind.Sequential)] struct R { public int l, t, r, b; };
+    public static int[] Rect(IntPtr h) {
+        var r = new int[4]; GetWindowRect(h, r); return r;
+    }
+    public static int Count(uint pid, string cls) {
+        int n = 0;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid) return true;
+            var sb = new StringBuilder(256); GetClassNameW(h, sb, 256);
+            if (sb.ToString() == cls) n++;
+            return true;
+        }, IntPtr.Zero);
+        return n;
+    }
     public static IntPtr Find(uint pid, string cls) {
         IntPtr hit = IntPtr.Zero;
         EnumWindows((h, l) => {
@@ -422,9 +439,68 @@ try {
     } finally {
         if (-not $pa.HasExited) { $pa.Kill(); [void]$pa.WaitForExit(3000) }
     }
+    # ---- 场景 12：设置页能开、不重开、能关、不漏 GDI ----
+    # 它是唯一从没被端到端碰过的窗口：独立弹窗（不走模态循环）、八行控件、按 DPI 缩放。
+    # 开在屏幕外 / 点两次开两页（两页各写同一份 ini）/ 关不掉 / 每次漏一把刷子——
+    # 这四种在现有门禁里都看不见。
+    Remove-Item $ini -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($ini, $solo + "`r`n", [Text.UTF8Encoding]::new($true))
+    $pg = Start-Process $dst -PassThru
+    try {
+        $wg = [IntPtr]::Zero
+        for ($i = 0; $i -lt 40 -and $wg -eq [IntPtr]::Zero -and -not $pg.HasExited; $i++) {
+            Start-Sleep -Milliseconds 250
+            $wg = [W]::Find([uint32]$pg.Id, 'ClaunchLauncherWnd')
+        }
+        if ($wg -eq [IntPtr]::Zero) { $fail += '设置页：主窗都没建出来' }
+        else {
+            $g0 = [W]::GetGuiResources($pg.Handle, 0)
+            [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1101, [IntPtr]::Zero)   # IDM_TRAY_SHOW
+            Start-Sleep -Milliseconds 800
+            # 第 0 轮是预热：首次开设置页会一次性建下 ~90 个此后不再复用的对象
+            # （2 次以后恒定）。是不是泄漏从计数分辨不出来，但它不随开关次数增长，
+            # 所以量平稳态才能把「每次漏一把」与「首次一次性建」分开
+            for ($k = 0; $k -lt 4; $k++) {
+                [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1104, [IntPtr]::Zero)   # IDM_SETTINGS
+                $d1 = [IntPtr]::Zero
+                for ($i = 0; $i -lt 24 -and $d1 -eq [IntPtr]::Zero; $i++) {
+                    Start-Sleep -Milliseconds 125
+                    $d1 = [W]::Find([uint32]$pg.Id, 'ClaunchDialogWnd')
+                }
+                if ($d1 -eq [IntPtr]::Zero) { $fail += '设置页：发了 IDM_SETTINGS 后 3 秒没出现（托盘「设置...」就是这条）'; break }
+
+                # 再点一次不该开第二页：两页各写同一份 ini
+                [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1104, [IntPtr]::Zero)
+                Start-Sleep -Milliseconds 300
+                $n = [W]::Count([uint32]$pg.Id, 'ClaunchDialogWnd')
+                if ($n -ne 1) { $fail += "设置页：连点两次开了 $n 页（同一份 ini 有两个写者）" }
+                $r = [W]::Rect($d1)
+                $dw = $r[2] - $r[0]; $dh = $r[3] - $r[1]
+                if ($dw -lt 400 -or $dh -lt 250) { $fail += "设置页尺寸 ${dw}x${dh} 不像八行页面（缩放了？）" }
+                $scrW = [W]::GetSystemMetrics(0); $scrH = [W]::GetSystemMetrics(1)
+                if ($r[0] -lt 0 -or $r[1] -lt 0 -or $r[2] -gt $scrW -or $r[3] -gt $scrH) {
+                    $fail += "设置页开在屏幕外：($($r -join ','))，屏幕 ${scrW}x${scrH}"
+                }
+                [void][W]::PostMessageW($d1, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
+                $gone = $false
+                for ($i = 0; $i -lt 20 -and -not $gone; $i++) {
+                    Start-Sleep -Milliseconds 125
+                    $gone = ([W]::Find([uint32]$pg.Id, 'ClaunchDialogWnd') -eq [IntPtr]::Zero)
+                }
+                if (-not $gone) { $fail += '设置页：WM_CLOSE 后 2.5 秒还开着（再点齿轮就再也开不出来）' }
+                if ($k -eq 0) { $g0 = [W]::GetGuiResources($pg.Handle, 0) }   # 预热边界
+            }
+            $g1 = [W]::GetGuiResources($pg.Handle, 0)
+            if ($g1 -gt $g0 + 4) { $fail += "设置页：开关三轮 GDI 从 $g0 涨到 $g1（每次漏一把）" }
+            [void][W]::PostMessageW($wg, 0x0111, [IntPtr]1010, [IntPtr]::Zero)
+            if (-not $pg.WaitForExit(6000)) { $fail += '设置页：收尾退出卡住' }
+        }
+    } finally {
+        if (-not $pg.HasExited) { $pg.Kill(); [void]$pg.WaitForExit(3000) }
+    }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来'
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏'
