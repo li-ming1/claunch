@@ -1,3 +1,10 @@
+## R101 — 场景 15（设置页控件真的改状态）+ mutate 开工体检
+
+- `tests/e2e.ps1`：场景 15，GETDlgItem + BM_CLICK 点主题胶囊，两个方向各一次，
+  核「当场落盘 / 退出重写 / 重启后仍是」。
+- `tests/mutate.ps1`：开工先比 `git hash-object` 与 HEAD，不一致就退出（防半途被杀的脏源）。
+  新增 S3（不落盘）、S4（读回失效）两颗，各 ~35s。
+- 门禁 9/9 绿，244.8 秒；build 99328 B。
 ## R100 — 像素探针改从产品几何派生区域边界
 
 - `tests/pixels.ps1`：`$sx`/`$ty` 从 `g_sideW`/`TITLEBAR_H` 按 DPI 派生（原为 10%/5.5%，差 20%）。

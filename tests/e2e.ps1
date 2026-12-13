@@ -30,6 +30,7 @@ public static class W {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
@@ -653,6 +654,64 @@ try {
     } finally {
         [void][W]::SetCursorPos($oldPt.x, $oldPt.y)
         if (-not $ph.HasExited) { $ph.Kill(); [void]$ph.WaitForExit(3000) }
+    }
+
+    # ---- 场景 15：设置页上的开关真的能改状态，改过的东西活过重启 -----------------
+    # 场景 12/13 只证明设置页能开、不重开、能关，从没按下过任何一个控件。八行控件
+    # 都是真子窗口（BS_OWNERDRAW 按钮），BM_CLICK 就走真实 WM_COMMAND，不必算坐标。
+    # 证物选主题胶囊：SetThemePreset → CommitSettings → SaveConfig 当场落盘，所以
+    # 同一进程里能核磁盘，重启后还能核“读回来的没被默认值抹掉”。两个方向各一次
+    # ——只点一个方向的话，「按钮永远写 light」也能骗过它。
+    Remove-Item $ini -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($ini, $solo + "`r`n", [Text.UTF8Encoding]::new($true))
+    foreach ($pass in @(@{ btn = 3002; want = 'light' }, @{ btn = 3001; want = 'dark' })) {
+        $ctlId = [int]$pass.btn; $want = [string]$pass.want
+        for ($cycle = 0; $cycle -lt 2; $cycle++) {
+            $pc = Start-Process $dst -PassThru
+            try {
+                $wc = [IntPtr]::Zero
+                for ($i = 0; $i -lt 40 -and $wc -eq [IntPtr]::Zero -and -not $pc.HasExited; $i++) {
+                    Start-Sleep -Milliseconds 250
+                    $wc = [W]::Find([uint32]$pc.Id, 'ClaunchLauncherWnd')
+                }
+                if ($wc -eq [IntPtr]::Zero) { $fail += "设置页控件($want)：主窗没出现"; break }
+                if ($cycle -eq 1) {
+                    # 第二轮不点任何东西：只重启再退，看配置里的值是不是照旧
+                    Start-Sleep -Milliseconds 200
+                } else {
+                    [void][W]::PostMessageW($wc, 0x0111, [IntPtr]1104, [IntPtr]::Zero)   # IDM_SETTINGS
+                    $dc = [IntPtr]::Zero
+                    for ($i = 0; $i -lt 40 -and $dc -eq [IntPtr]::Zero; $i++) {
+                        Start-Sleep -Milliseconds 100
+                        $dc = [W]::Find([uint32]$pc.Id, 'ClaunchDialogWnd')
+                    }
+                    if ($dc -eq [IntPtr]::Zero) { $fail += "设置页控件($want)：设置页没开起来"; break }
+                    $ctl = [W]::GetDlgItem($dc, $ctlId)
+                    if ($ctl -eq [IntPtr]::Zero) {
+                        $fail += "设置页控件($want)：找不到控件 $ctlId（胶囊编号改了，或那一行没建出来）"
+                        break
+                    }
+                    [void][W]::PostMessageW($ctl, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+                    $hit = $false
+                    for ($i = 0; $i -lt 30 -and -not $hit; $i++) {
+                        Start-Sleep -Milliseconds 100
+                        $hit = (Test-Path $ini) -and ([IO.File]::ReadAllText($ini).Contains("Preset=$want"))
+                    }
+                    if (-not $hit) {
+                        $fail += "设置页控件($want)：点了胶囊，配置里没出现 Preset=$want（按钮没接上命令，或没落盘）"
+                    }
+                    [void][W]::PostMessageW($dc, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)  # WM_CLOSE
+                    Start-Sleep -Milliseconds 300
+                }
+                [void][W]::PostMessageW($wc, 0x0111, [IntPtr]1010, [IntPtr]::Zero)      # IDM_EXIT
+                if (-not $pc.WaitForExit(6000)) { $fail += "设置页控件($want)：退出卡住"; break }
+                if (-not [IO.File]::ReadAllText($ini).Contains("Preset=$want")) {
+                    $fail += "设置页控件($want)：退出重写配置时把主题改回了别的值（读回来没生效）"
+                }
+            } finally {
+                if (-not $pc.HasExited) { $pc.Kill(); [void]$pc.WaitForExit(3000) }
+            }
+        }
     }
 } finally {
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue

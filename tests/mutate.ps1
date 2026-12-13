@@ -13,6 +13,14 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $c = 'claunch.c'
+# 开工体检：上一次被强杀（Ctrl+C / 工具超时）时 finally 不会跑，源码就停在变异态。
+# 那种状态下再跑，所有锚点都悄悄错位，「红了」还会被当成「抓住了」——所以先对 HEAD。
+$hNow = (& git -C $root hash-object $c 2>$null | Out-String).Trim()
+$hHead = (& git -C $root rev-parse "HEAD:$c" 2>$null | Out-String).Trim()
+if ($hNow -and $hHead -and $hNow -ne $hHead) {
+    Write-Host "claunch.c 与 HEAD 不一致：上次变异多半没还原（先 git checkout -- $c）"
+    exit 2
+}
 $src = [IO.File]::ReadAllText((Join-Path $root $c))
 
 # 锚点必须唯一命中：锚点撞了，变异就没落在想改的那一行上。宁可报「锚点了」也不要悄悄改错。
@@ -75,6 +83,18 @@ $muts = @(
     @{ N = 'S2 设置页可以开两页'; T = 'e2e'; E = '连点两次开了'
        Find = "    if (g_set.hwnd && IsWindow(g_set.hwnd)) {   // 已开着：抬到前面即可"
        Rep  = "    if (0) {" }
+    # 设置页控件真的能改东西：不经 CommitSettings 就不落盘——场景 15 的
+    # 「点了胶囊配置里没出现 Preset=light」必须报红
+    @{ N = 'S3 主题胶囊不落盘'; T = 'e2e'; E = '点了胶囊，配置里没出现'
+       Find = "    ApplyTheme();
+    SaveConfig();
+    RefreshSettings();"
+       Rep  = "    ApplyTheme();
+    RefreshSettings();" }
+    # 读配置时忽略 Theme/Preset → 重启后退出重写就把它抹回 dark，场景 15 第二轮看得见
+    @{ N = 'S4 主题读回失效'; T = 'e2e'; E = '退出重写配置时把主题改回'
+       Find = '                g_theme = !wcmp_(val, L"light")  ? THEME_LIGHT :'
+       Rep  = '                g_theme = 0 ? THEME_LIGHT :' }
     # 标题栏悬停文字不画：pixels 的「标题区没变」应该报红
     @{ N = 'P1 悬停标题不画'; T = 'pixels'; E = '标题区没变'
        Find = "        DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,`n                  DT_CENTER | DT_END_ELLIPSIS);"
