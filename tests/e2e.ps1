@@ -1,4 +1,4 @@
-# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
+﻿# tests/e2e.ps1 — 端到端：真 exe 读配置 → 走正常退出（ExitApp → SaveConfig）→ 落盘再核
 #
 #   pwsh -File tests/e2e.ps1
 #
@@ -32,7 +32,8 @@ public static class W {
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+[DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr p, int flag);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, int[] r);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
@@ -797,20 +798,28 @@ try {
                         if ($a2 -ne $want) { $fail += "不透明度 ±：$a1 → $a2，加一次该是 $want" }
                     }
                 }
-                # ② 顶到 100 之后：再点一下不得写盘（值不变不等于没写盘）
+                # ② 顶到 100 后：加号必须是**变灰**的。
+                #    这里最初写的是“到顶了再点加号不该写盘”（mtime 证物），变异测试证明
+                #    它永远绿：`if (v == g_opacity) break;` 那条防御根本不可达——RefreshSettings
+                #    在边界上直接把按钮禁了，BM_CLICK 打不动禁用窗口。真正执行的规矩是
+                #    `EnableWindow(INC, g_opacity < OPACITY_MAX)`，断言必须架在它上面。
                 for ($i = 0; $i -lt 20 -and (& $Raw 'Alpha') -ne 100; $i++) { [void](& $Click $df 3042) }
                 if ((& $Raw 'Alpha') -ne 100) {
                     $fail += "不透明度：点 20 次加号到不了 100（现 $(& $Raw 'Alpha')）"
                 } else {
-                    Start-Sleep -Milliseconds 300          # 让上一次写盘落地
-                    # mtime 不能用 Get-Item：PowerShell 的文件系统 provider 会缓存
-                    # FileInfo，写盘之后拿到的还是旧时间——于是这条断言在“每点一下就重写”
-                    # 的变异上依然是绿的（实测：V1 变异没被抓住）。走 .NET 直读。
-                    $t0 = [IO.File]::GetLastWriteTimeUtc($ini).Ticks
-                    [void](& $Click $df 3042)
-                    Start-Sleep -Milliseconds 400
-                    $t1 = [IO.File]::GetLastWriteTimeUtc($ini).Ticks
-                    if ($t1 -ne $t0) { $fail += '不透明度：已在 100 上限，再点加号仍然重写了配置（每一下都在刷盘）' }
+                    $inc = [W]::GetDlgItem($df, 3042); $dec = [W]::GetDlgItem($df, 3040)
+                    if ([W]::IsWindowEnabled($inc)) {
+                        $fail += '不透明度：已经到 100 上限，加号还是可点的（该变灰）'
+                    }
+                    if (-not [W]::IsWindowEnabled($dec)) {
+                        $fail += '不透明度：在 100 上限时减号也不可点（上限只该灰加号）'
+                    }
+                    # 减一下回到 95：两个按钮都该恢复可点
+                    [void](& $Click $df 3040)
+                    [void](& $Until 'Alpha' 95)
+                    if (-not [W]::IsWindowEnabled($inc) -or -not [W]::IsWindowEnabled($dec)) {
+                        $fail += '不透明度：从 100 减到 95 后±按钮没恢复可点（灰了不再亮）'
+                    }
                 }
                 # ③ 开关行：翻一次真的变（两个方向都点，只点一边的话「永远写 1」也能骗过）
                 $g0 = & $Raw 'GridLines'
@@ -825,22 +834,20 @@ try {
                     [void](& $Click $df 3012)
                     [void](& $Until 'GridLines' $g0)
                 }
-                # ④ 格子 ± 的步长必须互逆（ApplyCellBase 改几何，这里只看落盘）
+                # ④ 格子 ± 的步长必须互逆。
+                #    坑在「回执值刚好等于种子」：$solo 里写的就是 Cell=48，而 48 正好是
+                #    “减一步再加一步”的终点。若只等 48，读到的可能是**种子本身**（减号那次
+                #    还没落盘），于是下一步的期望值就错了一格。所以每步都等一个**当下不可能
+                #    存在**的值：先等 44（证明减号落地），再等 48（证明加号落地）。
                 $c0 = & $Raw 'Cell'
-                if (-not (& $Click $df 3045)) { $fail += '数值行：设置页上没有格子加号（3045）' }        # IDS_CELL_INC
-                else {
-                    $c1 = & $Raw 'Cell'
-                    # 同上：等它变，不是等它非空
-                    for ($i = 0; $i -lt 24 -and ($null -eq $c1 -or $c1 -eq $c0); $i++) {
-                        Start-Sleep -Milliseconds 50
-                        $c1 = & $Raw 'Cell'
-                    }
-                    if ($null -eq $c1) { $fail += '格子大小：点了加号配置里没有 Cell（ApplyCellBase 没落盘）' }
-                    elseif ($null -ne $c0 -and $c1 -eq $c0) { $fail += "格子大小：$c0 → $c1，点了没变" }
-                    elseif (-not (& $Click $df 3043)) { $fail += '数值行：设置页上没有格子减号（3043）' }
-                    elseif (-not (& $Until 'Cell' ($c1 - 4))) {
-                        $fail += "格子 ±：$c1 减一次后是 $(& $Raw 'Cell')，该是 $($c1 - 4)（步长不对称）"
-                    }
+                if ($null -eq $c0) { $fail += '格子大小：种子配置里没有 Cell，无从测步长' }
+                elseif (-not (& $Click $df 3043)) { $fail += '数值行：设置页上没有格子减号（3043）' }   # IDS_CELL_DEC
+                elseif (-not (& $Until 'Cell' ($c0 - 4))) {
+                    $fail += "格子减号：$c0 减一次后是 $(& $Raw 'Cell')，该是 $($c0 - 4)"
+                }
+                elseif (-not (& $Click $df 3045)) { $fail += '数值行：设置页上没有格子加号（3045）' }
+                elseif (-not (& $Until 'Cell' $c0)) {
+                    $fail += "格子 ±：减到 $($c0 - 4) 再加一次得 $(& $Raw 'Cell')，该回到 $c0（步长不对称）"
                 }
                 # ⑤ 贴边胶囊：3 = 贴右沿（不是 4——4 是贴下沿，第一版就点错了那颗）
                 if (-not (& $Click $df 3023)) { $fail += '数值行：设置页上没有贴右沿（3023）' }          # IDS_DOCK_RIGHT

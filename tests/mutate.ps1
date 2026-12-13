@@ -101,11 +101,11 @@ $muts = @(
        Find = 'if (L >= 2 && s[0] == L''"'' && s[L - 1] == L''"'')'; Rep = 'if (L >= 2 && s[0] == L''"'')' }
 
     # —— 设置页数值行（场景 16）——
-    # 边界写盘与步长对称都不在“值对不对”里：一个只会把 ini 多写几遍，
-    # 一个只在加后减时差 4（48 → 56 → 52）。证物分别是 mtime 和减后的值。
-    @{ N = 'V1 到顶了还写盘'; T = 'e2e'; E = '上限，再点加号仍然重写了配置'
-       Find = 'if (v == g_opacity) break;'; Rep = 'if (0) break;' }
-    @{ N = 'V2 格子加号步长不一致'; T = 'e2e'; E = '步长不对称'
+    # 边界上真正执行的规矩是“按钮变灰”，不是那句 `if (v == g_opacity) break;`：
+    # 后者不可达（禁用的按钮收不到点击）。所以雷要挂在 EnableWindow 上。
+    @{ N = 'V1 到顶了加号还可点'; T = 'e2e'; E = '加号还是可点的'
+       Find = 'EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), g_opacity < OPACITY_MAX);'; Rep = 'EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), TRUE);' }
+    @{ N = 'V2 格子加号步长不一致'; T = 'e2e'; E = '再加一次得'
        Find = 'ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 4 : -4));'; Rep = 'ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 8 : -4));' }
 
     @{ N = 'S3 主题胶囊不落盘'; T = 'e2e'; E = '点了胶囊，配置里没出现'
