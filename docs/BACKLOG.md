@@ -1,3 +1,30 @@
+## R108 — IDropTarget 状态机：取消拖放会吃掉用户的搜索词
+
+`DtDragEnter` 必须清过滤（否则高亮算的是过滤视图的格位、落点算的是全量视图，差一格），
+但**取消**（Esc、拖出窗口、源端崩溃）时没人把它还回去：用户搜到一半、拖个文件进来看看、
+缩手，搜索词没了，面板变回全量列表。这类“看了一眼就改状态”的缺陷正是本项目一直在清的。
+
+修：`g_oleFilter`/`g_oleFilterSaved` 两个字——拖入时暂存，`DtDragLeave` 还原并
+`ApplyFilter()`，`DtDrop` 落位后清标记（用户已经动手，过滤保持清空）。
+
+`oleprobe.c` 新增八段状态机断言：
+
+| 场景 | 断言 |
+|---|---|
+| Enter（只有 SHELLIDLIST） | 认格式、报 COPY、点亮落点、清过滤、立 `g_extDrag` |
+| DragOver | 报的效果与 Enter 一致（不一致源的光标会闪） |
+| Leave（取消） | `g_extDrag` 清、高亮清、自动滚动停、**搜索词还回去** |
+| Enter（两种载荷都没有） | 报 NONE、不点高亮 |
+| 源允许集 {MOVE} / {LINK} / {} | 分别报 MOVE / LINK / NONE |
+| Drop（零文件 HDROP） | 报 NONE（报成功会被源按 MOVE 删原件） |
+| Drop（路径 ≥ MAX_PATH） | 同上，且条目数不变 |
+
+**前置条件的坑**：`DtDragEnter` 会调 `DragSteadyShow()`，窗口不可见时它 `ShowPanel`
+把面板弹到桌面上——探针就用 `WS_VISIBLE` + 0 尺寸建窗：`IsWindowVisible` 为真，屏幕上
+什么都看不见，也不抢焦点。
+
+四条变异全部转红：不还过滤 / `if (HandleDroppedFiles(...))` → `if (1)` / 不可收也报效果 /
+`PickEffect` 砍成只会 COPY。
 ## R107 — OLE 拖放（CFSTR_SHELLIDLIST）第一次被真数据喂
 
 `HandleShellIdList` 是唯一的“外来数据”入口：拖放源可以是任意程序，能用 CIDA 造出

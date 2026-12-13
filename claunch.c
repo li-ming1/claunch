@@ -6693,6 +6693,11 @@ static BOOL OleAccepts(IDataObject *d)
 // 只在 Drop/DragEnter 里区分格式，DragOver 只做高亮跟随。
 // QI 里要返回自己，对象先占位声明，lpVtbl 由下方 vtbl 定义后、注册前填好
 static IDropTarget g_drop;
+// 拖入时必须清过滤（否则高亮算的是过滤视图的格位、实际落点算的是全量视图），
+// 但那是为了让落点对齐。拖到一半改变主意（Esc / 拖出窗口）就是取消——用户的
+// 搜索词得原样还回去，否则“看了一眼又缩手”就把搜索结果弄丢了
+static WCHAR g_oleFilter[24];
+static BOOL  g_oleFilterSaved;
 
 static HRESULT __stdcall DtQueryInterface(IDropTarget *self, REFIID riid, void **out)
 {
@@ -6741,6 +6746,10 @@ static HRESULT __stdcall DtDragEnter(IDropTarget *self, IDataObject *d, DWORD ke
     if (g_oleOk) {
         // 过滤在拖入时就清掉：DropBegin 也会清，但拖放到那时高亮算的是过滤视图
         // 的格位，实际落点是全量视图的格位——高亮那格里是 A，被覆盖的却是 B
+        if (g_filter[0] && !g_oleFilterSaved) {
+            wcpy(g_oleFilter, ACNT(g_oleFilter), g_filter);
+            g_oleFilterSaved = TRUE;
+        }
         ClearFilter();
         OleUpdateOver(pt);
     }
@@ -6760,6 +6769,12 @@ static HRESULT __stdcall DtDragLeave(IDropTarget *self)
     UNREF(self);
     g_extDrag = FALSE;
     OleClearOver();
+    // 没落位的 DragLeave 就是“取消”：把拖入时收起的搜索词还回去
+    if (g_oleFilterSaved) {
+        g_oleFilterSaved = FALSE;
+        wcpy(g_filter, ACNT(g_filter), g_oleFilter);
+        ApplyFilter();
+    }
     return S_OK;
 }
 
@@ -6769,6 +6784,7 @@ static HRESULT __stdcall DtDrop(IDropTarget *self, IDataObject *d, DWORD keys,
     UNREF(self); UNREF(keys);
     *ef = DROPEFFECT_NONE;
     g_extDrag = FALSE;
+    g_oleFilterSaved = FALSE;          // 真落了位：过滤保持清空（用户已经动手了）
     OleClearOver();
     POINT p = { pt.x, pt.y };
     ScreenToClient(g_hwnd, &p);

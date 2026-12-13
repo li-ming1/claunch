@@ -1,3 +1,12 @@
+R108 IDropTarget 状态机第一次被调用。四个入口（`DtDragEnter`/`DtDragOver`/`DtDragLeave`/
+`DtDrop`）此前只有形状断言，`g_oleOk`/`g_oleAllow`/`g_extDrag` 的进出全靠读代码。
+`tests/oleprobe.c` 扩出八段状态机断言（Enter 认格式并清过滤 / DragOver 效果必须与
+Enter 一致 / Leave 清干净 / 无可收格式报 NONE 且不点高亮 / 源允许集决定 MOVE·LINK·空集 /
+零文件 Drop 与超长路径 Drop 都不许报成功）。第一次跑就抓到真缺陷：**拖到一半改变主意
+（Esc / 拖出窗口）会把用户的搜索词永久吃掉**——`DtDragEnter` 清过滤是为了让高亮格位
+与落点对齐，但取消时没人还回去。修：拖入时暂存、`DtDragLeave` 还原，`DtDrop` 落位后
+不再还原。四条变异（不还过滤 / 无条件报成功 / 不可收也报效果 / PickEffect 只会 COPY）
+全部转红。
 R107 CFSTR_SHELLIDLIST 落放：这条路的覆盖此前是**零**——proptest 的 P2 只是把
 `HandleShellIdList` 里那几行校验表达式**抄了一遍**在本地跑（R104 同款病），既没走
 `PidlJoin` 也没走 `PidlTermIn`。上游是任意第三方程序，PidlLen 一步能跳 64KB。

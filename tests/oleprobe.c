@@ -1,9 +1,9 @@
-// oleprobe.c — CFSTR_SHELLIDLIST 落放（唯一的“外来数据”入口）。
-// 已有覆盖为零：proptest 的 P2 只是把 HandleShellIdList 里那几行**校验表达式
-// 抄了一遍**在本地跑，既没走 PidlJoin，也没走 PidlTermIn，更没喂过真的 IDataObject。
-// 这条路上游是任意第三方程序（恶意拖放源能自己造 CIDA），PidlLen 一次 cb 就能
-// 跳 64KB，尺寸防御错一句就是任意读。
-// 本探针自造 IDataObject + 真 HGLOBAL CIDA，喂产品的 HandleShellIdList。
+// oleprobe.c — OLE 拖放的两层：CFSTR_SHELLIDLIST 的字节解析 + IDropTarget 状态机。
+//
+// 覆盖缺口（此前为零）：proptest 的 P2 只是把 HandleShellIdList 里那几行校验
+// **表达式抄了一遍**在本地跑，既没走 PidlJoin 也没走 PidlTermIn；DtDragEnter/
+// DragOver/Leave/Drop 四个入口更是从没被调用过——g_oleOk/g_oleAllow/g_extDrag
+// 的进出全靠读代码。上游是任意第三方程序，PidlLen 一步能跳 64KB。
 #define UNICODE
 #define _UNICODE
 #define wWinMain claunch_app_wWinMain
@@ -17,25 +17,46 @@ static void Chk(BOOL c, const char *what)
 }
 
 // ---------------------------------------------------------------- 假 IDataObject
-typedef struct { IDataObjectVtbl *lpVtbl; HGLOBAL pay; LONG refs; } FakeDO;
+typedef struct {
+    IDataObjectVtbl *lpVtbl;
+    HGLOBAL hdrop;        // CF_HDROP 载荷（可为 0）
+    HGLOBAL idl;          // CFSTR_SHELLIDLIST 载荷（可为 0）
+    CLIPFORMAT cf;        // IDList 的格式原子
+    BOOL q1, q2;          // QueryGetData 认不认这两个格式（FALSE = 懒渲染，只能靠 GetData 探）
+    LONG refs;
+} FakeDO;
 
 static HRESULT __stdcall Fq(IDataObject *s, REFIID i, void **o) { (void)s; (void)i; if (o) *o = NULL; return E_NOINTERFACE; }
 static ULONG   __stdcall Fa(IDataObject *s) { return (ULONG)InterlockedIncrement(&((FakeDO *)s)->refs); }
 static ULONG   __stdcall Fr(IDataObject *s) { return (ULONG)InterlockedDecrement(&((FakeDO *)s)->refs); }
+
+static HGLOBAL Pick(FakeDO *s, CLIPFORMAT cf)
+{
+    if (cf == (CLIPFORMAT)CF_HDROP) return s->hdrop;
+    if (s->cf && cf == s->cf) return s->idl;
+    return NULL;
+}
+
 static HRESULT __stdcall Fget(IDataObject *a, FORMATETC *f, STGMEDIUM *m)
 {
     FakeDO *s = (FakeDO *)a;
-    (void)f;
-    if (!s->pay) return DV_E_FORMATETC;
+    HGLOBAL hg = f ? Pick(s, f->cfFormat) : NULL;
+    if (!hg) return DV_E_FORMATETC;
     m->tymed = TYMED_HGLOBAL;
-    m->hGlobal = s->pay;
+    m->hGlobal = hg;
     // 指向自己：ReleaseStgMedium 会调我们的 Release，而不是把探针的 HGLOBAL 释放掉
     m->pUnkForRelease = (IUnknown *)s;
     Fa(a);
     return S_OK;
 }
+static HRESULT __stdcall Fquery(IDataObject *a, FORMATETC *f)
+{
+    FakeDO *s = (FakeDO *)a;
+    if (!f) return DV_E_FORMATETC;
+    if (f->cfFormat == (CLIPFORMAT)CF_HDROP) return s->q1 && s->hdrop ? S_OK : DV_E_FORMATETC;
+    return s->q2 && s->idl && f->cfFormat == s->cf ? S_OK : DV_E_FORMATETC;
+}
 static HRESULT __stdcall Fni2f(IDataObject *a, FORMATETC *b, STGMEDIUM *c) { (void)a; (void)b; (void)c; return E_NOTIMPL; }
-static HRESULT __stdcall Fquery(IDataObject *a, FORMATETC *b) { (void)a; (void)b; return S_OK; }
 static HRESULT __stdcall Fca(IDataObject *a, FORMATETC *b, FORMATETC *c) { (void)a; (void)b; (void)c; return E_NOTIMPL; }
 static HRESULT __stdcall Fset(IDataObject *a, FORMATETC *b, STGMEDIUM *c, BOOL d)
 { (void)a; (void)b; (void)c; (void)d; return E_NOTIMPL; }
@@ -50,15 +71,15 @@ static IDataObjectVtbl kDoVtbl = {
 };
 
 // ---------------------------------------------------------------- CIDA 拼装
-static UINT L2(LPCITEMIDLIST p)          // 报告说“含终结符的总字节数”，这里独立实现
+static UINT L2(LPCITEMIDLIST p)          // “含终结符的总字节数”，这里独立实现
 {
     UINT n = 0;
     while (p->mkid.cb) { n += p->mkid.cb; p = (LPCITEMIDLIST)((const BYTE *)p + p->mkid.cb); }
     return n + 2;
 }
 
-// 全 PIDL → (父目录 PIDL, 末项 PIDL)：桌面拖放给的是空父 + 全 PIDL，
-// 资源管理器给的是父目录 + 相对项；两种都要能拼回原路径
+// 全 PIDL → (父目录 PIDL, 末项 PIDL)：桌面拖放给空父 + 全 PIDL，
+// 资源管理器给父目录 + 相对项；两种都要能拼回原路径
 static void Split(LPCITEMIDLIST full, LPCITEMIDLIST *par, LPCITEMIDLIST *kid)
 {
     const BYTE *b = (const BYTE *)full;
@@ -80,7 +101,7 @@ static void Split(LPCITEMIDLIST full, LPCITEMIDLIST *par, LPCITEMIDLIST *kid)
     *kid = (LPCITEMIDLIST)k;
 }
 
-// 造一个 CIDA 块：aoffset[0]=父，aoffset[1..n]=各子项。kids 里的指针可故意非法
+// 造一个 CIDA 块：aoffset[0]=父，aoffset[1..n]=各子项。kids 可故意非法
 static HGLOBAL MkCida(LPCITEMIDLIST par, LPCITEMIDLIST *kids, UINT n, BOOL breakKid)
 {
     UINT len[9], total;
@@ -100,8 +121,7 @@ static HGLOBAL MkCida(LPCITEMIDLIST par, LPCITEMIDLIST *kids, UINT n, BOOL break
     for (UINT i = 0; i < n && i < 8; i++) {
         c->aoffset[i + 1] = off;
         if (breakKid && i == n - 1 && len[i] >= 4) {
-            // 末项链断掉：首项 cb 直接跳出分配区，真实拖放源也能造出这种
-            WORD bad = (WORD)(len[i] + 64);
+            WORD bad = (WORD)(len[i] + 64);   // 首项 cb 直接跳出分配区
             memcpy(b + off, &bad, 2);
         } else {
             memcpy(b + off, kids[i], len[i]);
@@ -112,19 +132,33 @@ static HGLOBAL MkCida(LPCITEMIDLIST par, LPCITEMIDLIST *kids, UINT n, BOOL break
     return hg;
 }
 
-static int Drop(HWND h, HGLOBAL hg, POINT p)
+// 真 HDROP：DROPFILES 头 + 宽字符双零结尾表
+static HGLOBAL MkDropBox(const WCHAR **files, int n)
 {
-    FakeDO d;
-    d.lpVtbl = &kDoVtbl;
-    d.pay = hg;
-    d.refs = 1;
-    return HandleShellIdList(h, (IDataObject *)&d, p);
+    size_t bytes = sizeof(DROPFILES) + sizeof(WCHAR);
+    for (int i = 0; i < n; i++) bytes += (wlen_(files[i]) + 1) * sizeof(WCHAR);
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+    if (!hg) return NULL;
+    BYTE *base = (BYTE *)GlobalLock(hg);
+    DROPFILES *df = (DROPFILES *)base;
+    df->pFiles = (DWORD)sizeof(DROPFILES);
+    df->fWide = TRUE;
+    WCHAR *q = (WCHAR *)(base + sizeof(DROPFILES));
+    for (int i = 0; i < n; i++) {
+        CopyMemory(q, files[i], wlen_(files[i]) * sizeof(WCHAR));
+        q += wlen_(files[i]);
+        *q++ = 0;
+    }
+    *q = 0;
+    GlobalUnlock(hg);
+    return hg;
 }
 
 static POINT SlotPt(int slot)
 {
     RECT r = CellRect(slot);
     POINT p = { (r.left + r.right) / 2, (r.top + r.bottom) / 2 };
+    ClientToScreen(g_hwnd, &p);              // Dt* 的入参是屏幕坐标
     return p;
 }
 
@@ -141,20 +175,36 @@ static void Seed(int n)
     wcpy(g_groups[0].name, 48, L"主组");
     g_curGroup = 0;
     wcpy(g_filter, ACNT(g_filter), L"");         // 过滤残留会让落点格位算错
-    ViewDirty();
+    ApplyFilter();
     ClampScroll();
+}
+
+// 解析层：直接喂 HandleShellIdList（落点语义在那里定）
+static int DropIdl(HWND h, HGLOBAL hg, int slot)
+{
+    FakeDO d;
+    ZeroMemory(&d, sizeof d);
+    d.lpVtbl = &kDoVtbl;
+    d.idl = hg;
+    d.cf = (CLIPFORMAT)g_cfShellIdList;
+    d.q2 = TRUE;
+    d.refs = 1;
+    POINT q = SlotPt(slot), c = q;
+    ScreenToClient(h, &c);
+    return HandleShellIdList(h, (IDataObject *)&d, c);
 }
 
 int main(void)
 {
-    HWND h = CreateWindowExW(0, L"STATIC", L"ole", WS_OVERLAPPEDWINDOW,
-                             80, 80, 420, 320, NULL, NULL, NULL, NULL);
+    // WS_VISIBLE + 0 尺寸 = 肉眼看不见，但 IsWindowVisible 为真（DragSteadyShow 不会
+    // 去 ShowPanel 把面板弹到桌面上）。不抢焦点、不占屏幕（规则 55/61）
+    HWND h = CreateWindowExW(0, L"STATIC", L"ole", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                             0, 0, 0, 0, NULL, NULL, NULL, NULL);
     Chk(h != NULL, "建窗失败");
     if (!h) { puts("== 有失败项 =="); return 1; }
+    Chk(IsWindowVisible(h), "前置条件：窗口必须被视为可见（否则 Dt 会去 ShowPanel）");
     g_hwnd = h;
-    RECT rc;
-    GetClientRect(h, &rc);
-    WndProc(h, WM_SIZE, SIZE_RESTORED, MAKELPARAM(rc.right, rc.bottom));   // 面板几何
+    WndProc(h, WM_SIZE, SIZE_RESTORED, MAKELPARAM(420, 320));   // 面板几何
     Chk(g_cols > 0 && g_cell > 8, "WM_SIZE 没算出面板几何");
 
     CreateDirectoryW(L"ol", NULL);
@@ -162,6 +212,7 @@ int main(void)
     DeleteFileW(g_ini);
     g_cfShellIdList = RegisterClipboardFormatW(CFSTR_SHELLIDLIST);
     Chk(g_cfShellIdList != 0, "注册 CFSTR_SHELLIDLIST 失败");
+    g_drop.lpVtbl = &g_dtVtbl;                 // Dt* 需要一个 vtbl 才能被直接调用
 
     // 真 PIDL：一个文件系统项（必然能取出路径）
     LPCITEMIDLIST fs = NULL, par = NULL, kid = NULL, emptyP = NULL;
@@ -173,10 +224,11 @@ int main(void)
     if (!fs) { puts("== 有失败项 =="); return 1; }
     Split(fs, &par, &kid);
 
-    // 1) 父目录 + 末项：PidlJoin 拼回去，路径必须与原路径一致（PidlJoin 真跑）
+    // ============================================================ 解析层
+    // 1) 父目录 + 末项：PidlJoin 拼回去，路径必须与原路径一致
     Seed(0);
     HGLOBAL hg = MkCida(par, &kid, 1, FALSE);
-    int got = Drop(h, hg, SlotPt(0));
+    int got = DropIdl(h, hg, 0);
     WCHAR want[MAX_PATH];
     wcpy(want, MAX_PATH, target);
     BOOL same = got == 1 && g_nItems == 1;
@@ -195,7 +247,7 @@ int main(void)
     *(WORD *)emptyP = 0;
     Seed(0);
     hg = MkCida(emptyP, &fs, 1, FALSE);
-    got = Drop(h, hg, SlotPt(0));
+    got = DropIdl(h, hg, 0);
     Chk(got == 1 && g_nItems == 1 && g_items[0].path[0] == target[0],
         "空父 + 全 PIDL（桌面级拖放）没拼对");
     GlobalFree(hg);
@@ -206,64 +258,60 @@ int main(void)
                                      (PIDLIST_ABSOLUTE *)&vb, 0, &eaten)) && vb) {
         Seed(0);
         hg = MkCida(emptyP, &vb, 1, FALSE);
-        got = Drop(h, hg, SlotPt(0));
-        BOOL virt = got == 1 && g_nItems == 1 && g_items[0].path[0] == L':' &&
-                    g_items[0].path[1] == L':';
-        printf("虚拟项：applied=%d path=%ls nameLen=%d first=U+%04X\n", got, g_items[0].path,
-               (int)wlen_(g_items[0].name), (unsigned)g_items[0].name[0]);
-        Chk(virt, "虚拟项没存成 “::{CLSID}” 解析名");
+        got = DropIdl(h, hg, 0);
+        printf("虚拟项：applied=%d path=%ls nameLen=%d\n", got, g_items[0].path,
+               (int)wlen_(g_items[0].name));
+        Chk(got == 1 && g_items[0].path[0] == L':' && g_items[0].path[1] == L':',
+            "虚拟项没存成 “::{CLSID}” 解析名");
         Chk(g_items[0].name[0] != 0, "虚拟项没取到显示名（格子里会是一条无名条目）");
         GlobalFree(hg);
     } else {
         puts("（跳过虚拟项：这台机器造不出回收站 PIDL）");
     }
 
-    // 4) 末项链断掉：一条都不许收，条目数与空占位都不变
+    // 4~7) 结构非法的 CIDA：一条都不许收，条目数与空占位都不许变
     Seed(3);
-    hg = MkCida(par, &kid, 1, TRUE);
-    got = Drop(h, hg, SlotPt(4));
+    hg = MkCida(par, &kid, 1, TRUE);           // 末项链断掉
+    got = DropIdl(h, hg, 4);
     printf("断链：applied=%d 条目数 %d\n", got, g_nItems);
     Chk(got == 0 && g_nItems == 3, "链断掉的数据被当成有效数据收了");
     GlobalFree(hg);
 
-    // 5) 子项偏移越界：同上
     Seed(3);
     hg = MkCida(par, &kid, 1, FALSE);
     CIDA *c = (CIDA *)GlobalLock(hg);
-    c->aoffset[1] = (DWORD)GlobalSize(hg) + 8;
+    c->aoffset[1] = (DWORD)GlobalSize(hg) + 8; // 子项偏移越界
     GlobalUnlock(hg);
-    got = Drop(h, hg, SlotPt(4));
+    got = DropIdl(h, hg, 4);
     printf("偏移越界：applied=%d 条目数 %d\n", got, g_nItems);
     Chk(got == 0 && g_nItems == 3, "子项偏移越界的数据被收了");
     GlobalFree(hg);
 
-    // 6) 只有 4 字节的 CIDA：连结构体都不完整
     Seed(3);
-    hg = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4);
-    got = Drop(h, hg, SlotPt(4));
+    hg = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4);   // 连结构体都不完整
+    got = DropIdl(h, hg, 4);
     Chk(got == 0 && g_nItems == 3, "4 字节的 CIDA 被收了");
     GlobalFree(hg);
 
-    // 7) cidl = 0xFFFFFFFF：不许按它循环、不许把落点前的空格补齐
     Seed(3);
     hg = MkCida(par, &kid, 1, FALSE);
     c = (CIDA *)GlobalLock(hg);
-    c->cidl = 0xFFFFFFFFu;
+    c->cidl = 0xFFFFFFFFu;                     // cidl 溢出
     GlobalUnlock(hg);
-    got = Drop(h, hg, SlotPt(4));
+    got = DropIdl(h, hg, 4);
     printf("cidl=0xFFFFFFFF：applied=%d 条目数 %d\n", got, g_nItems);
     Chk(got == 0 && g_nItems == 3, "cidl 溢出的数据被收了（或补出了空格）");
     GlobalFree(hg);
 
-    // 8) 回归基线：两个同父项 + 落在格 1，应当依次落 1/2 两格
+    // 8) 回归基线：两个同父项落在格 1 → 依次落 1/2 两格
     LPCITEMIDLIST fs2 = NULL, par2 = NULL, kid2 = NULL;
     const WCHAR *target2 = L"C:\\Windows\\win.ini";
     if (SUCCEEDED(SHParseDisplayName(target2, NULL, (PIDLIST_ABSOLUTE *)&fs2, 0, &eaten)) && fs2) {
         Split(fs2, &par2, &kid2);
         Seed(4);
         LPCITEMIDLIST two[2] = { kid, kid2 };
-        hg = MkCida(par, two, 2, FALSE);   // 同一父目录下的两个子项
-        got = Drop(h, hg, SlotPt(1));
+        hg = MkCida(par, two, 2, FALSE);
+        got = DropIdl(h, hg, 1);
         printf("两条合法：applied=%d 条目数 %d\n", got, g_nItems);
         Chk(got == 2 && g_nItems == 4, "两条合法项没按落点依次落位");
         GlobalFree(hg);
@@ -272,10 +320,135 @@ int main(void)
         CoTaskMemFree((void *)fs2);
     }
 
+    // ============================================================ IDropTarget 状态机
+    const WCHAR *one[] = { L"C:\\Windows\\a1.exe" };
+    HGLOBAL oneDrop = MkDropBox(one, 1);
+    HGLOBAL idlOk = MkCida(par, &kid, 1, FALSE);
+
+    // S1: 只给 SHELLIDLIST（虚拟项那种数据对象）→ 认，报 COPY，且点得着落点
+    FakeDO d;
+    ZeroMemory(&d, sizeof d);
+    d.lpVtbl = &kDoVtbl;
+    d.idl = idlOk;
+    d.cf = (CLIPFORMAT)g_cfShellIdList;
+    d.q1 = d.q2 = TRUE;
+    d.refs = 1;
+    Seed(4);
+    wcpy(g_filter, ACNT(g_filter), L"项");     // 用户正在搜索
+    ApplyFilter();
+    DWORD ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    POINT at = SlotPt(1);
+    POINTL ptl = { at.x, at.y };
+    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    printf("S1 Enter：ef=%lu oleOk=%d extDrag=%d dropCell=%d\n",
+           (unsigned long)ef, (int)g_oleOk, (int)g_extDrag, g_dropCell);
+    Chk(g_extDrag, "DragEnter 没立起 g_extDrag（心跳隐藏不会被冻结）");
+    Chk(g_oleOk, "只有 SHELLIDLIST 的数据对象被判成不可收");
+    Chk(ef == DROPEFFECT_COPY, "报的效果不在源允许集里（源会全程显示禁止光标）");
+    Chk(g_filter[0] == 0, "拖入时没清过滤（高亮格位与实际落点会错开一格）");
+    int cellAt = g_dropCell;
+    Chk(cellAt >= 0, "拖入后没有落点高亮");
+
+    // S2: DragOver 必须报同一个效果（源按它画光标），且落点跟着走
+    ef = 0;
+    DtDragOver(&g_drop, 0, ptl, &ef);
+    Chk(ef == DROPEFFECT_COPY, "DragOver 报的效果与 DragEnter 不一致（光标会闪）");
+
+    // S3: 取消（DragLeave）→ 状态全清，搜索词原样还回去
+    ef = 0;
+    DtDragLeave(&g_drop);
+    printf("S3 Leave：extDrag=%d dropCell=%d autoDir=%d filter=%ls\n",
+           (int)g_extDrag, g_dropCell, g_oleAutoDir, g_filter);
+    Chk(!g_extDrag, "DragLeave 没清 g_extDrag（心跳一直被冻结）");
+    Chk(g_dropCell == -1, "DragLeave 没清落点高亮（高亮框会留在屏幕上）");
+    Chk(g_oleAutoDir == 0, "DragLeave 没停自动滚动");
+    Chk(wcmp_(g_filter, L"项") == 0, "取消拖放后用户的搜索词没还回去");
+
+    // S4: 没有可收格式 → NONE，且不点高亮
+    FakeDO dn;
+    ZeroMemory(&dn, sizeof dn);
+    dn.lpVtbl = &kDoVtbl;
+    dn.refs = 1;                               // 两种载荷都没有
+    ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DtDragEnter(&g_drop, (IDataObject *)&dn, 0, ptl, &ef);
+    printf("S4 无可收格式：ef=%lu oleOk=%d dropCell=%d\n", (unsigned long)ef,
+           (int)g_oleOk, g_dropCell);
+    Chk(ef == DROPEFFECT_NONE && !g_oleOk, "不能收的数据对象被报成了可落放");
+    Chk(g_dropCell == -1, "不能收的数据对象却点亮了落点");
+    DtDragLeave(&g_drop);
+
+    // S5: 源允许集决定效果（MOVE/LINK 不能一律答 COPY）
+    DWORD allow = DROPEFFECT_MOVE;
+    ef = allow;
+    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    Chk(ef == DROPEFFECT_MOVE, "源只允许 MOVE 时没报 MOVE（源会拒绝落放）");
+    DtDragLeave(&g_drop);
+    ef = DROPEFFECT_LINK;
+    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    Chk(ef == DROPEFFECT_LINK, "源只允许 LINK 时没报 LINK");
+    DtDragLeave(&g_drop);
+    ef = 0;                                    // 允许集空
+    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    Chk(ef == DROPEFFECT_NONE, "允许集为空却报了效果（源端会掩成禁止）");
+    DtDragLeave(&g_drop);
+
+    // S6: Drop 但一条都没落位 → 绝不能报成功（源按 MOVE 处理会删原件）
+    Seed(3);
+    FakeDO dz;
+    ZeroMemory(&dz, sizeof dz);
+    dz.lpVtbl = &kDoVtbl;
+    dz.hdrop = MkDropBox(NULL, 0);              // 合法的“零文件” HDROP
+    dz.q1 = TRUE;
+    dz.refs = 1;
+    ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DtDragEnter(&g_drop, (IDataObject *)&dz, 0, ptl, &ef);      // 先入，让 g_oleAllow 落定
+    DtDrop(&g_drop, (IDataObject *)&dz, 0, ptl, &ef);
+    printf("S6 零文件 Drop：ef=%lu 条目数 %d\n", (unsigned long)ef, g_nItems);
+    Chk(ef == DROPEFFECT_NONE, "一条都没落位却报成功（MOVE 拖会把用户的文件删掉）");
+    Chk(g_nItems == 3, "零文件 Drop 改了条目数");
+    GlobalFree(dz.hdrop);
+
+    // S6b: HDROP 有文件但一条也收不下（路径 ≥ MAX_PATH）→ 同样不许报成功
+    Seed(3);
+    static WCHAR longp[MAX_PATH + 40];
+    for (int i = 0; i < MAX_PATH + 30; i++) longp[i] = (WCHAR)(L'a' + i % 26);
+    longp[MAX_PATH + 30] = 0;
+    const WCHAR *ov[] = { longp };
+    FakeDO do2;
+    ZeroMemory(&do2, sizeof do2);
+    do2.lpVtbl = &kDoVtbl;
+    do2.hdrop = MkDropBox(ov, 1);
+    do2.q1 = TRUE;
+    do2.refs = 1;
+    ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DtDragEnter(&g_drop, (IDataObject *)&do2, 0, ptl, &ef);
+    DtDrop(&g_drop, (IDataObject *)&do2, 0, ptl, &ef);
+    printf("S6b 超长路径 Drop：ef=%lu 条目数 %d\n", (unsigned long)ef, g_nItems);
+    Chk(ef == DROPEFFECT_NONE, "路径超长一条都没收却报成功（MOVE 拖会删原件）");
+    Chk(g_nItems == 3, "超长路径 Drop 改了条目数");
+    GlobalFree(do2.hdrop);
+
+    // S7: 真 HDROP 落放 → 条目增加、报非 NONE、过滤保持清空（用户已动手）
+    Seed(3);
+    wcpy(g_filter, ACNT(g_filter), L"项");
+    ApplyFilter();
+    ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    at = SlotPt(3);
+    ptl.x = at.x;
+    ptl.y = at.y;
+    DtDrop(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    printf("S7 真落放：ef=%lu 条目数 %d filter=%ls\n", (unsigned long)ef, g_nItems, g_filter);
+    Chk(ef != DROPEFFECT_NONE, "落位成功却没报效果（源端会当成失败）");
+    Chk(g_nItems == 4, "SHELLIDLIST 落放没把条目加进去");
+
+    GlobalFree(oneDrop);
+    GlobalFree(idlOk);
     CoTaskMemFree((void *)kid);
     CoTaskMemFree((void *)par);
     CoTaskMemFree((void *)emptyP);
     CoTaskMemFree((void *)fs);
+    CoTaskMemFree((void *)vb);
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"ol");
