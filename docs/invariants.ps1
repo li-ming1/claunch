@@ -82,6 +82,22 @@ foreach ($m in $reg) {
     }
 }
 
+# ---- 不变量 60：像素栗的区域边界必须从产品几何派生，不能写百分比 ------------------
+# R99 实录：侧栏/标题用的是 10% / 5.5%，而真值是 S_(84)=105 / S_(34)=42（差 20%），
+# 标题区把侧栏顶上那格挖了进去，悬停名字的变化量被稀释到 0.38%。改产品几何时
+# 这里必须跟着红，否则探针会默默量一块已经不存在的区域。
+$kSide = [regex]::Match($src, 'g_sideW = (\d+)')
+$kTitle = [regex]::Match($src, '#define TITLEBAR_H\s+S_\((\d+)\)')
+$pxText = if (Test-Path 'tests\pixels.ps1') { [IO.File]::ReadAllText('tests\pixels.ps1') } else { '' }
+if (-not $kSide.Success) { $fail += '找不到 g_sideW 初值（抢取式失效？）' }
+elseif ($pxText -notmatch [regex]::Escape("Round($($kSide.Groups[1].Value) * `$kdpi / 96)")) {
+    $fail += "pixels.ps1 的侧栏宽度不是从 g_sideW=$($kSide.Groups[1].Value) 派生的"
+}
+if (-not $kTitle.Success) { $fail += '找不到 TITLEBAR_H 的 S_() 初值（抢取式失效？）' }
+elseif ($pxText -notmatch [regex]::Escape("Round($($kTitle.Groups[1].Value) * `$kdpi / 96)")) {
+    $fail += "pixels.ps1 的标题高不是从 TITLEBAR_H=S_($($kTitle.Groups[1].Value)) 派生的"
+}
+
 function Find-Dumpbin {
     $c = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
     if ($c) { return $c.Source }
