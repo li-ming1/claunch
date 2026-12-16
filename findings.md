@@ -92,3 +92,7 @@
 
 ## Resources
 - [架构地图](docs/ARCHITECTURE.md) · [命名](docs/GLOSSARY.md) · [ADR](docs/DECISIONS.md) · [任务池](docs/BACKLOG.md) · [人工验证](docs/MANUAL.md)
+
+## R137–R141
+
+- IDropTarget 目前在来源仅允许移动时仍回报 MOVE。启动器只保存路径，Shell 项可能同时提供文件或 PIDL，允许集统一选择复制或链接。

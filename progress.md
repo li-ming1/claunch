@@ -57,3 +57,8 @@
 |-------|------------|
 | CRLF 文件在默认 git diff --check 中被误判整行有尾空格 | 用 git -c core.whitespace=cr-at-eol diff --check 核对，保留原行尾 |
 | 临时目录清理操作被拒 | 原目录复用，另用独立目录复现汇编错误 |
+
+## 可靠性与上手体验（d2962fe 起）
+
+- R137 使用已有 oleprobe、dropprobe，R138–R140 使用窗口、布局、搜索和真机探针。文档与计划已备份至 tmp/r137-initial。
+- R137 文件和 PIDL 两种来源的 4 个断言先失败，去掉移动回执后 oleprobe、dropprobe 通过。

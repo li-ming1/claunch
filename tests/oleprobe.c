@@ -390,15 +390,23 @@ int main(void)
     Chk(g_dropCell == -1, "不能收的数据对象却点亮了落点");
     DtDragLeave(&g_drop);
 
-    // S5: 源允许集决定效果（MOVE/LINK 不能一律答 COPY）
-    DWORD allow = DROPEFFECT_MOVE;
-    ef = allow;
+    // S5: 文件和 PIDL 都可能指向原文件，不能让来源按移动成功删除原件。
+    FakeDO files = d;
+    files.idl = NULL;
+    files.hdrop = oneDrop;
+    IDataObject *sources[] = { (IDataObject *)&files, (IDataObject *)&d };
+    for (int i = 0; i < ACNT(sources); ++i) {
+        int items = g_nItems;
+        ef = DROPEFFECT_MOVE;
+        DtDragEnter(&g_drop, sources[i], 0, ptl, &ef);
+        Chk(ef == DROPEFFECT_NONE && g_dropCell == -1, "只允许移动时应拒绝并保持无高亮");
+        DtDrop(&g_drop, sources[i], 0, ptl, &ef);
+        Chk(ef == DROPEFFECT_NONE && g_nItems == items && !wcmp_(g_filter, L"项"),
+            "拒绝移动后仍落位或丢失搜索");
+    }
+    ef = DROPEFFECT_MOVE | DROPEFFECT_LINK;
     DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
-    Chk(ef == DROPEFFECT_MOVE, "源只允许 MOVE 时没报 MOVE（源会拒绝落放）");
-    DtDragLeave(&g_drop);
-    ef = DROPEFFECT_LINK;
-    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
-    Chk(ef == DROPEFFECT_LINK, "源只允许 LINK 时没报 LINK");
+    Chk(ef == DROPEFFECT_LINK, "Shell 项允许链接和移动时应返回链接");
     DtDragLeave(&g_drop);
     wcpy(g_filter, ACNT(g_filter), L"项");
     ApplyFilter();

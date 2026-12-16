@@ -4,10 +4,10 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R115–R136 已通过九项门禁。治理前后指标见 findings.md，测试结果见 progress.md，待决事项见 docs/BACKLOG.md。
+R137–R141 可靠性与新手体验。从拖放、托盘、显示器、搜索和首次使用流程入手，最后在交付版上执行变异与门禁。
 
 ## Current Phase
-Phase 5
+Phase 7
 
 ## Phases
 
@@ -33,6 +33,26 @@ Phase 5
 ### Phase 5: Delivery
 - [x] 对照目标复核提交、工作树及剩余待决项
 - **Status:** complete
+
+### Phase 6: R137 拖放
+- 用 IDropTarget 入口验证文件和虚拟项的来源允许集及落放结果。
+- **Status:** complete
+
+### Phase 7: R138 托盘恢复
+- 通过窗口消息和可控的 Shell 回执复现任务栏重建及重试。
+- **Status:** in_progress
+
+### Phase 8: R139 显示器与 DPI
+- 验证真实可用工作区和模拟跨屏的窗口边界、缩放。
+- **Status:** pending
+
+### Phase 9: R140 搜索与上手体验
+- 用键盘、分组和拖放入口验证退出搜索的滚位，减少首次添加和查找的步骤。
+- **Status:** pending
+
+### Phase 10: R141 交付
+- 执行 26 项行为变异、完整门禁，记录实测范围与提交结果。
+- **Status:** pending
 
 ## Decisions Made
 | Decision | Rationale |

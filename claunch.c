@@ -6599,11 +6599,9 @@ static void OleClearOver(void)
 // 返回不在允许集里的效果会被源端掩成 NONE，光标全程禁止
 static DWORD PickEffect(DWORD allowed)
 {
-    // LINK 排在 MOVE 前：Ctrl+Shift 拖（源允许 {MOVE,LINK}）时按链接处理，
-    // 源不删原件——报 MOVE 就真把用户的原件搬走了
+    // 只记录路径，绝不回报 MOVE。来源可能按整批移动成功删除原件。
     if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
     if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
-    if (allowed & DROPEFFECT_MOVE) return DROPEFFECT_MOVE;
     return DROPEFFECT_NONE;
 }
 
