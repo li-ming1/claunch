@@ -46,6 +46,9 @@ $canaries = @(
     @{ N = '9 契约归属'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI SaveConfig`'; E = '契约归属不符' }
     @{ N = '9  契约名存在性';   M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI CanaryContractFn`'; E = '契约名在代码里找不到' }
     @{ N = '10 设置页四路径';   M = 'replace'; F = 'claunch.c'; Find = 'case IDS_THEME_DARK:'; Rep = 'case IDS_THEME_DARKX:'; E = '设置页控件建了但没行为' }
+    @{ N = '10 滚轮手写步长'; M = 'replace'; F = 'claunch.c'; Find = 'ApplyCellBase(d > 0);'; Rep = 'g_cellBase += 4;'; E = '设置页和滚轮须共用格子缩放规则' }
+    @{ N = '10 转发丢修饰键'; M = 'replace'; F = 'claunch.c'; Find = 'MAKEWPARAM(keys, HIWORD(p->mouseData))'; Rep = 'p->mouseData'; E = '滚轮转发应保留事件发生时的修饰键' }
+    @{ N = '10 初始读数缺失'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshStepValues(h);'; Rep = ''; E = '设置页创建与刷新应共用读数和按钮边界' }
     @{ N = '11 撤销快照同构';   M = 'replace'; F = 'claunch.c'; Find = 'memcpy(w, g_items[i].tip, SZ_ITEM_TIP)'; Rep = 'memcpy(w, g_items[i].tip, SZ_ITEM_ARGS)'; E = '读写不同构' }
     @{ N = '11b 宽度必须是 SZ_ 表成员'; M = 'replace'; F = 'claunch.c'; Find = ', SZ_ITEM_TIP)'; Rep = ', SZ_CANARY_TIP)'; E = '不在 SZ_ 定义表' }
     @{ N = '12 容量字面量';     M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *p) { wcpy(p, 64, p); }';      E = '容量实参是字面量' }

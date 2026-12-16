@@ -97,7 +97,7 @@ $muts = @(
     @{ N = 'V1 到顶了加号还可点'; T = 'e2e'; E = '加号还是可点的'
        Find = 'EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), g_opacity < OPACITY_MAX);'; Rep = 'EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), TRUE);' }
     @{ N = 'V2 格子加号步长不一致'; T = 'e2e'; E = '再加一次得'
-       Find = 'ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 4 : -4));'; Rep = 'ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 8 : -4));' }
+       Find = 'g_cellBase + (increase ? 4 : -4)'; Rep = 'g_cellBase + (increase ? 8 : -4)' }
 
     # —— 外观对话框（场景 16 ⑥）：唯一没被碰过的窗口 ——
     # 改了颜色却不把主题标成 custom → 下次启动又被预设覆盖回去

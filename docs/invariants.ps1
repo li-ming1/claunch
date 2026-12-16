@@ -305,6 +305,19 @@ if (-not $built.Count -or -not $done.Count) {
     if ($nob.Count) { $fail += "设置页有 case 但控件不存在（陈旧 id）: $($nob -join ' ')" }
 }
 
+# 同一尺寸规则供两种输入使用。原生和转发消息使用同一份修饰键快照。
+$wheelBody = Get-Body OnWheel
+if ($wheelBody -notmatch 'ApplyCellBase\(' -or $hm -notmatch 'ApplyCellBase\(' -or
+    $wheelBody -match 'g_cellBase\s*[+-]' -or $hm -match 'g_cellBase\s*[+-]') {
+    $fail += '设置页和滚轮须共用格子缩放规则'
+}
+if ($wheelBody -match 'GetAsyncKeyState' -or (Get-Body HookWheel) -notmatch 'MAKEWPARAM\(keys, HIWORD\(p->mouseData\)\)') {
+    $fail += '滚轮转发应保留事件发生时的修饰键'
+}
+if ($mk -notmatch 'RefreshStepValues\(' -or (Get-Body RefreshSettings) -notmatch 'RefreshStepValues\(') {
+    $fail += '设置页创建与刷新应共用读数和按钮边界'
+}
+
 # 11 撤销快照的读写同构：SnapSave 写进去的字段顺序与宽度，必须与 SnapLoad 读回来
 #    的一一对应。两边都是手写字节流，改一边忘了另一边编译器不报——读短了是静默
 #    截断，读长了是堆越界。宽度名字由 sizeof 派生（SZ_*），这里只比两侧用到的

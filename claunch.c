@@ -504,7 +504,6 @@ static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再
 static void ToggleAutostart(void);
 static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
-static void ApplyTheme(void);        // 设置落地要重建整套 GDI（定义在资源节）
 
 // 退出：先落盘再销毁主窗（定义在程序入口段，菜单的“退出”是唯一调用方）
 static void ExitApp(void);
@@ -2822,34 +2821,6 @@ static void SaveConfig(void)
     g_cfgWarned = FALSE;  // 写成功一次，下次再失败重新解释
 }
 
-// 设置落地后的统一收尾：主题/透明度/自定义色改完必须三件事一起做——重建 GDI、
-// 落盘、刷新设置页读数。少一件就是「界面没变」或「重启后回到旧值」，别再手写
-static void CommitSettings(void)
-{
-    ApplyTheme();
-    SaveConfig();
-    RefreshSettings();
-}
-
-// 应用格子缩放（Ctrl+滚轮）：重算列数、按新尺寸重载图标、钳制滚动、整窗重绘。
-// 落盘防抖：连续缩放手势只写一次配置（由 TIMER_HIDE 心跳代劳）
-static void ApplyCellBase(int v)
-{
-    v = ClampCellBase(v);
-    if (v == g_cellBase) return;
-    g_cellBase = v;
-    UpdateCell();
-    // 图标尺寸变了要按新尺寸重解析，但 Ctrl+滚轮是连续手势：每格都丢等于每格
-    // 重解析一屏图标（~15ms/次，连拨十几格就是几百毫秒的卡顿）。改成手势停稳
-    // 150ms 后一次性丢——期间的旧图标由 DrawIconEx 缩到新尺寸，只差 1~2px
-    SetTimer(g_hwnd, TIMER_ICONS, 150, NULL);   // 连续拨动会不断重置，只在停稳后触发
-    ClampScroll();
-    RefreshHoverView();       // 布局变了：下标含义跟着变，文字与卡片重算
-    InvalidateRect(g_hwnd, NULL, FALSE);
-    g_cfgDirty = TRUE;        // 缩放是连续操作：落盘交给心跳防抖，别每格滚轮都写文件
-    RefreshSettings();        // 设置页开着时“格子大小”读数跟着走
-}
-
 // ---------------------------------------------------------------- 剪贴板
 // 双格式：私有格式存全字段（本程序自识别），另附一份 CF_UNICODETEXT 路径，
 // 复制出来的内容也能粘到别的程序里。粘贴目标：悬停格（空格也填），
@@ -4435,9 +4406,19 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     }
 }
 
-// 数值行两侧按钮的可用态：到边界就禁掉（点不动的按钮比“点了没反应”好懂）
-static void StepLimits(HWND h)
+// 设置页数值行：改完把中间那一格同步过去（STATIC 不会自己跟着变量走）
+static void StepValue(HWND h, int id, int v)
 {
+    WCHAR t[8];
+    wfmt(t, ACNT(t), L"%d", v);
+    SetWindowTextW(GetDlgItem(h, id), t);
+}
+
+// 首次建页和后续刷新用同一组读数与边界。
+static void RefreshStepValues(HWND h)
+{
+    StepValue(h, IDS_OPACITY_VAL, g_opacity);
+    StepValue(h, IDS_CELL_VAL, g_cellBase);
     EnableWindow(GetDlgItem(h, IDS_OPACITY_DEC), g_opacity > OPACITY_MIN);
     EnableWindow(GetDlgItem(h, IDS_OPACITY_INC), g_opacity < OPACITY_MAX);
     EnableWindow(GetDlgItem(h, IDS_CELL_DEC),    g_cellBase > CELL_BASE_MIN);
@@ -4502,22 +4483,20 @@ static void CreateSettingsPage(HWND h)
     // 行6：不透明度（Ctrl+滚轮不管这个，取色框里还要手输 30..100）
     RowLabel(h, L"不透明度:", ly, labW, 0);
     SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_OPACITY_DEC);
-    wfmt(t, ACNT(t), L"%d", g_opacity);
-    SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_OPACITY_VAL);
+    SettingsCtl(h, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_OPACITY_VAL);
     SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_OPACITY_INC);
     y += rowH; ly += rowH;
 
     // 行7：格子大小（与 Ctrl+滚轮同一函数，只是这里才可发现）
     RowLabel(h, L"格子大小:", ly, labW, 0);
     SettingsBtn(h, L"-", cx, y, S_(30), chipH, IDS_CELL_DEC);
-    wfmt(t, ACNT(t), L"%d", g_cellBase);
-    SettingsCtl(h, L"STATIC", t, SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_CELL_VAL);
+    SettingsCtl(h, L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE, cx + S_(34), y, S_(46), chipH, IDS_CELL_VAL);
     SettingsBtn(h, L"+", cx + S_(84), y, S_(30), chipH, IDS_CELL_INC);
 
     // 关闭：主按钮
     int by = c->titleH + SET_PAD_TOP + SET_ROWS * c->rowH + DLG_GAP_BTN;
     SettingsBtn(h, L"关闭", c->dlgW - S_(16) - S_(96), by, S_(96), S_(32), DLG_CANCEL);
-    StepLimits(h);
+    RefreshStepValues(h);
 }
 
 // 主题/换色后，子控件也要按新配色重绘（它们各自缓存了背景/文字色）
@@ -4527,12 +4506,43 @@ static void InvalidateDlgChildren(HWND h)
         InvalidateRect(c, NULL, FALSE);
 }
 
-// 设置页数值行：改完把中间那一格同步过去（STATIC 不会自己跟着变量走）
-static void StepValue(HWND h, int id, int v)
+// 外部（标题栏钉子/托盘等）改了状态：让设置页的开关跟着刷新
+static void RefreshSettings(void)
 {
-    WCHAR t[8];
-    wfmt(t, ACNT(t), L"%d", v);
-    SetWindowTextW(GetDlgItem(h, id), t);
+    if (g_set.hwnd && IsWindow(g_set.hwnd)) {
+        RefreshStepValues(g_set.hwnd);
+        InvalidateRect(g_set.hwnd, NULL, FALSE);
+        InvalidateDlgChildren(g_set.hwnd);
+    }
+}
+
+// 设置落地后的统一收尾：主题/透明度/自定义色改完必须三件事一起做——重建 GDI、
+// 落盘、刷新设置页读数。少一件就是「界面没变」或「重启后回到旧值」，别再手写
+static void CommitSettings(void)
+{
+    ApplyTheme();
+    SaveConfig();
+    RefreshSettings();
+}
+
+// 应用格子缩放（Ctrl+滚轮）：重算列数、按新尺寸重载图标、钳制滚动、整窗重绘。
+// 落盘防抖：连续缩放手势只写一次配置（由 TIMER_HIDE 心跳代劳）
+static BOOL ApplyCellBase(BOOL increase)
+{
+    int v = ClampCellBase(g_cellBase + (increase ? 4 : -4));
+    if (v == g_cellBase) return FALSE;
+    g_cellBase = v;
+    UpdateCell();
+    // 图标尺寸变了要按新尺寸重解析，但 Ctrl+滚轮是连续手势：每格都丢等于每格
+    // 重解析一屏图标（~15ms/次，连拨十几格就是几百毫秒的卡顿）。改成手势停稳
+    // 150ms 后一次性丢——期间的旧图标由 DrawIconEx 缩到新尺寸，只差 1~2px
+    SetTimer(g_hwnd, TIMER_ICONS, 150, NULL);   // 连续拨动会不断重置，只在停稳后触发
+    ClampScroll();
+    RefreshHoverView();       // 布局变了：下标含义跟着变，文字与卡片重算
+    InvalidateRect(g_hwnd, NULL, FALSE);
+    g_cfgDirty = TRUE;        // 缩放是连续操作：落盘交给心跳防抖，别每格滚轮都写文件
+    RefreshSettings();        // 设置页开着时“格子大小”读数跟着走
+    return TRUE;
 }
 
 // 设置页即时生效：改一项落一项，对话框不关闭
@@ -4543,23 +4553,17 @@ static void HandleSettingsCommand(HWND h, int id, int code)
     case IDS_THEME_DARK:
     case IDS_THEME_LIGHT:
         SetThemePreset(id == IDS_THEME_DARK ? THEME_DARK : THEME_LIGHT);
-        InvalidateRect(h, NULL, FALSE);   // 对话框底色跟着换
-        InvalidateDlgChildren(h);         // 胶囊选中态 / 文字色
         break;
     case IDS_THEME_CUSTOM: {
         // 设置页非模态：取色框以设置页为 owner（模态于它），关掉后设置页仍在
         ShowAppearanceDialog(h);
-        InvalidateRect(h, NULL, FALSE);
-        InvalidateDlgChildren(h);
         break;
     }
     case IDS_PIN:
         TogglePin();
-        InvalidateRect(GetDlgItem(h, IDS_PIN), NULL, FALSE);
         break;
     case IDS_AUTOSTART:
         ToggleAutostart();
-        InvalidateRect(GetDlgItem(h, IDS_AUTOSTART), NULL, FALSE);
         break;
     case IDS_GRIDLINES:
         g_gridLines = !g_gridLines;
@@ -4578,13 +4582,9 @@ static void HandleSettingsCommand(HWND h, int id, int code)
         break;
     }
     case IDS_CELL_DEC:
-    case IDS_CELL_INC: {
-        int before = g_cellBase;
-        ApplyCellBase(g_cellBase + (id == IDS_CELL_INC ? 4 : -4));   // 与 Ctrl+滚轮同一步长
-        if (g_cellBase == before) break;
-        SaveConfig();                            // ApplyCellBase 只置脏位，面板关掉前不落盘
+    case IDS_CELL_INC:
+        if (ApplyCellBase(id == IDS_CELL_INC)) SaveConfig();   // 按钮单次提交，滚轮连续输入由心跳保存
         break;
-    }
     case IDS_DOCK_OFF: case IDS_DOCK_TOP: case IDS_DOCK_LEFT: case IDS_DOCK_RIGHT:
     case IDS_DOCK_BOTTOM:
         g_dock = id - IDS_DOCK_OFF;
@@ -4936,19 +4936,6 @@ static void CloseSettings(void)
 {
     if (g_set.hwnd && IsWindow(g_set.hwnd))
         DestroyWindow(g_set.hwnd);     // WM_DESTROY 里清句柄
-}
-
-// 外部（标题栏钉子/托盘等）改了状态：让设置页的开关跟着刷新
-static void RefreshSettings(void)
-{
-    if (g_set.hwnd && IsWindow(g_set.hwnd)) {
-        // 读数不会自己跟着变量走：外观框里改完不透明度，页上的数字得同步
-        StepValue(g_set.hwnd, IDS_OPACITY_VAL, g_opacity);
-        StepValue(g_set.hwnd, IDS_CELL_VAL, g_cellBase);
-        StepLimits(g_set.hwnd);       // 尺寸可能被 Ctrl+滚轮顶到边界，按钮可用态跟着变
-        InvalidateRect(g_set.hwnd, NULL, FALSE);
-        InvalidateDlgChildren(g_set.hwnd);
-    }
 }
 
 // ---------------------------------------------------------------- 外观设置
@@ -5661,8 +5648,9 @@ static BOOL HookWheel(MSLLHOOKSTRUCT *p)
     if (!PtInRect(&r, p->pt)) return FALSE;
     POINT c = p->pt;
     ScreenToClient(g_hwnd, &c);
-    int d = (short)HIWORD(p->mouseData);
-    PostMessageW(g_hwnd, WM_APP_WHEEL, (WPARAM)(short)d, MAKELPARAM(c.x, c.y));
+    // 与 WM_MOUSEWHEEL 共用 wParam 布局。按发生时的 Ctrl 状态处理排队中的滚轮事件。
+    WORD keys = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? MK_CONTROL : 0;
+    PostMessageW(g_hwnd, WM_APP_WHEEL, MAKEWPARAM(keys, HIWORD(p->mouseData)), MAKELPARAM(c.x, c.y));
     return TRUE;
 }
 
@@ -6221,11 +6209,12 @@ static void OnRButtonUp(LPARAM l)
 // 切组语义不明：只滚不切，到头停住
 static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    int d = (m == WM_APP_WHEEL) ? (int)(short)w : (int)GET_WHEEL_DELTA_WPARAM(w);
+    int d = GET_WHEEL_DELTA_WPARAM(w);
+    if (!d) return;
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
     if (m != WM_APP_WHEEL) ScreenToClient(h, &p);   // WM_MOUSEWHEEL 的 lParam 是屏幕坐标
-    if (GetAsyncKeyState(VK_CONTROL) & 0x8000) {
-        ApplyCellBase(g_cellBase + (d > 0 ? 4 : -4));
+    if (LOWORD(w) & MK_CONTROL) {
+        ApplyCellBase(d > 0);
         return;
     }
     if (InSidebar(p)) {

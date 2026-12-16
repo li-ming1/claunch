@@ -84,6 +84,30 @@ int main(void)
     Chk(er != 0, "WM_ERASEBKGND 没声称擦过背景（每帧闪一下系统底色）");
 
     DeleteFileW(g_ini);
+    // 滚轮消息保留产生时的 Ctrl 标志。处理前松开 Ctrl 也得执行缩放。
+    g_cellBase = 96;
+    g_cfgDirty = FALSE;
+    WndProc(w, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, WHEEL_DELTA), 0);
+    Chk(g_cellBase == 100 && g_cfgDirty, "Ctrl+滚轮没有按消息中的修饰键缩放并延迟保存");
+    Chk(GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES, "滚轮缩放提前写了配置");
+    HandleSettingsCommand(w, IDS_CELL_DEC, BN_CLICKED);
+    Chk(g_cellBase == 96 && !g_cfgDirty && GetFileAttributesW(g_ini) != INVALID_FILE_ATTRIBUTES,
+        "设置页与滚轮步长不同或按钮未即时保存");
+    DeleteFileW(g_ini);
+    g_cellBase = CELL_BASE_MIN;
+    HandleSettingsCommand(w, IDS_CELL_DEC, BN_CLICKED);
+    Chk(g_cellBase == CELL_BASE_MIN && !g_cfgDirty && GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES,
+        "到达下限后继续缩小仍写配置");
+    g_cellBase = CELL_BASE_MAX - 1;
+    WndProc(w, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, WHEEL_DELTA), 0);
+    Chk(g_cellBase == CELL_BASE_MAX && g_cfgDirty, "滚轮缩放未夹到上限");
+    WndProc(w, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, -WHEEL_DELTA), 0);
+    Chk(g_cellBase == CELL_BASE_MAX - 4, "反向滚轮步长与正向不一致");
+    WndProc(w, WM_APP_WHEEL, MAKEWPARAM(MK_CONTROL, WHEEL_DELTA), 0);
+    Chk(g_cellBase == CELL_BASE_MAX, "转发滚轮与原生滚轮的消息布局不一致");
+    WndProc(w, WM_APP_WHEEL, MAKEWPARAM(MK_CONTROL, 0), 0);
+    Chk(g_cellBase == CELL_BASE_MAX, "零增量改变了格子大小");
+    DeleteFileW(g_ini);
     RemoveDirectoryW(L"wmt");
     DestroyWindow(w);
     if (g_fail) { puts("== 有失败项 =="); return 1; }

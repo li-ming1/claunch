@@ -67,7 +67,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems DeleteGroup` |
 | 16 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
 | 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath` |
-| 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette` |
+| 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig PaletteField kPalKeys PresetPalette` |
 | 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem` |
 | 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ClampToWorkArea` |
 | 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyDwmTheme MixColor PaletteDerive` |
@@ -77,9 +77,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 25 | 标题栏按钮图形 | L4 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
 | 26 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏、网格和悬停卡片 | `PaintWindow PaintSidebar PaintTitle PaintGrid` |
 | 27 | 对话框 | L5 | 通用控件上下文与系统选色和文件选择 | `DlgCtxOf PickColor BrowseForFile` |
-| 28 | 设置页 | L5 | 非模态设置页：创建、自绘、命令分派 | `CreateSettingsPage HandleSettingsCommand DrawSettingsItem` |
+| 28 | 设置页 | L5 | 非模态设置页：创建、自绘、命令分派 | `CreateSettingsPage HandleSettingsCommand DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings` |
 | 29 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors` |
-| 30 | 对话框：分发 | L5 | 模态消息循环、分派和设置页生命周期 | `DlgProc RunModal RunDialog ShowSettingsDialog RefreshSettings CloseSettings` |
+| 30 | 对话框：分发 | L5 | 模态消息循环、分派和设置页生命周期 | `DlgProc RunModal RunDialog ShowSettingsDialog CloseSettings` |
 | 31 | 外观设置 | L5 | 自定义主题：表驱动颜色的录入 + 不透明度 | `ShowAppearanceDialog SetThemePreset` |
 | 32 | 开机自启 | L5 | HKCU Run 键是唯一事实源 | `QueryAutostart SetAutostart ToggleAutostart` |
 | 33 | 托盘 | L5 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon MakeTrayIcon` |
@@ -104,8 +104,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 
 | 状态 | 所有者 | 派生/收尾 |
 |---|---|---|
-| `g_pal` / `g_theme` / `g_opacity` / `g_gridLines` | 配置 | `ApplyTheme()` 重建 GDI + 重绘；`SaveConfig()` 落盘 |
-| `g_cellBase` / `g_cell` / `g_cols` / `g_gapR` | 布局 | `ApplyCellBase()` → `UpdateCell()`；图标尺寸变了发 `TIMER_ICONS` |
+| `g_pal` / `g_theme` / `g_opacity` / `g_gridLines` | 设置页 / 外观设置 | `CommitSettings()` 更新主题、保存并刷新控件，网格线开关只触发保存和绘制 |
+| `g_cellBase` / `g_cell` / `g_cols` / `g_gapR` | 布局 | `ApplyCellBase()` 统一按钮和滚轮的步长与边界，`UpdateCell()` 重排，`TIMER_ICONS` 延迟重载图标 |
 | `g_scroll` / `g_scrollTo` / `g_grpScroll` | 布局 | `ClampScroll()` / `ClampGrpScroll()`；缓动由 `TIMER_SCROLL` |
 | `g_viewIdx` / `g_viewN` / `g_viewEnd` / `g_viewValid` | 布局 | 条目/分组/过滤变更后 `ViewDirty()`，读取走 `ViewCount/ItemAtView` |
 | `g_items[].icon` / `ownIcon` / `iconTried` | 图标 | `EnsureIcon()` 按需加载，`DropIcon()` 失效 |
@@ -154,7 +154,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 8. `g_*` 逐一核对声明段和唯一登记。`s_*` 只能由声明段的函数访问。
 9. 契约名存在性：按大小写核实标识符，公开函数必须定义在契约登记段。
 10. 设置页四路同步：`CreateSettingsPage` 建的每个自绘控件必须在
-    `HandleSettingsCommand` 里有 `case`，反之亦然（漏了就是白按钮）。
+    `HandleSettingsCommand` 里有 `case`，反之亦然。`RefreshStepValues` 同步初始读数与后续更新。
+    `ApplyCellBase` 处理按钮和滚轮共用的尺寸变化。钩子与原生滚轮都按事件中的 Ctrl 状态处理。
 11. 撤销快照读写同构：`UndoPush` 写进去的字段宽度序列必须与 `UndoPop`
     读回来的一一对应，且算长表达式与写入序列**双向**包含对方用到的宽度（宽度由
     `SZ_* ((int)sizeof(...))` 从 `Item`/`Group` 派生，改字段尺寸不会再三处错位）。

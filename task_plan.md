@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R123 约束编号和登记范围已核对。收敛设置页与滚轮共享规则，按段间依赖复核分层。
+R124 设置规则已收敛。沿跨段调用复核分层与相互依赖。
 
 ## Current Phase
 Phase 3
