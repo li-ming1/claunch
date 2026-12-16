@@ -63,6 +63,10 @@ $canaries = @(
     @{ N = '19b 一个决策一个号'; M = 'append'; F = 'docs/DECISIONS.md'; V = '## ADR-012 · 金丝雀的重复号';            E = '出现了 2 次' }
     @{ N = '20 唤醒单一收尾';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { ShowWindow(g_hwnd, SW_SHOW); }'; E = '自己写面板显示' }
     @{ N = '20b 唤醒前置';      M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { WakePrune(); }'; E = '唤醒前置' }
+    @{ N = '21 重复文档编号'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '36b. 模态期'; Rep = '36. 模态期'; E = '文档不变量重号' }
+    @{ N = '21 重复检查编号'; M = 'append'; F = 'docs/invariants.ps1'; V = '# 36 重复检查'; E = '脚本不变量重号' }
+    @{ N = '21 清单条目越界'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '99. 放错章节'; E = '不变量条目位于第 4 节之外' }
+    @{ N = '21 子判据编号不符'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '36b. 模态期'; Rep = '36c. 模态期'; E = '写了不变量 36c' }
     @{ N = '21 清单与实现同步'; M = 'append';  F = 'docs/invariants.ps1'; V = '# 99 只在脚本里存在、文档里没有';       E = '已实现但没写进' }
     @{ N = '22 术语表与代码';   M = 'append';  F = 'docs/GLOSSARY.md'; V = '| 金丝雀 | `CanaryNoSuchId` | 无 | — |';  E = 'GLOSSARY 里的标识符' }
     @{ N = '23 窗口几何单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(RECT *r) { (void)FitRectToWorkArea(&(*r), 0, 0, 0, 0); }'; E = '用指针形参' }
@@ -100,7 +104,7 @@ $canaries = @(
 @{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
 @{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
 @{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }
-@{ N = '36 模态互斥'; M = 'replace'; F = 'claunch.c'; Find = '    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);'; Rep = ''; E = 'RunModal 不再成对禁/放另一扇窗' }
+@{ N = '36b 模态互斥'; M = 'replace'; F = 'claunch.c'; Find = '    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);'; Rep = ''; E = 'RunModal 不再成对禁/放另一扇窗' }
 @{ N = '37 贴边刷胶囊'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshSettings();      // 设置页开着时五枚「贴边唤出」胶囊跟着走'; Rep = ''; E = 'SettleDocked 改 g_dock 后未刷新设置页胶囊' }
 @{ N = '38 模态框收边'; M = 'replace'; F = 'claunch.c'; Find = '        RECT fit = FitRectToWorkArea(wa, x, y, w, h);'; Rep = '        RECT fit = { x, y, x + w, y + h };'; E = 'CreateCenteredPopup 没把居中后的框收进工作区（面板贴边时框会出屏）' }
 @{ N = '39 标题菜重做不被嵌'; M = 'replace'; F = 'claunch.c'; Find = ('    if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");' + "`r`n" + '    if (g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);'); Rep = '        if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");'; E = 'ShowTitleMenu 的撤销/重做不再同级独立判断' }
@@ -173,6 +177,7 @@ $canaries = @(
 # 连“有没有雷”都没人问。这里连“第二种头部写法”一起报——两种口径就是两份真相。
 . (Join-Path $PSScriptRoot 'invnums.ps1')
 $invSet = Get-InvariantNumbers -Path $inv
+if ($invSet.Duplicates) { throw "脚本不变量重号 $($invSet.Duplicates -join ',')" }
 foreach ($a in $invSet.Aliens) {
     Write-Host "FAIL: 不变量头部用了第二种写法（只认行首 # NN 标题）：$a"
     exit 1
@@ -189,6 +194,10 @@ foreach ($n in $implNums) {
 
 $unknown = @($Only | Where-Object { $_ -notin $mineNums })
 if ($unknown) { throw "-Only 未知 canary: $($unknown -join ',')" }
+# 主编号包含其子判据。显式选择带后缀的编号时仅执行该项。
+if ($Only) {
+    $Only = @($mineNums | Where-Object { $_ -in $Only -or ($_ -replace '[a-z]$', '') -in $Only })
+}
 # 同一轮只由父进程保存完整失败清单，其他分片和并行任务各自独立。
 function Write-CanaryFailure([string[]]$Lines) {
     $log = Join-Path $root "tmp/canary-$PID.log"

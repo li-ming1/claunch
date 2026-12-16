@@ -522,13 +522,26 @@ if (!$sp) {
 #    单向不够：只在本文件加一条检查却不写进文档，后来者读文档就不知道有这条约束；
 #    文档写了却没实现就是假承诺。不变量 17 曾被追加到文件末尾、列表断成 1..16，
 #    就是这么漏的——一批绿字面下藏着一个没人知道的约束。
-$docNums = @([regex]::Matches((Get-Content 'docs/ARCHITECTURE.md' -Raw), '(?m)^(\d{1,2})\. ') |
-             ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+# 先验证原始编号，再按主编号匹配有子判据的文档。扩展手册不参与计数。
+$chapter = [regex]::Match($arch, '(?ms)^## 4\. .*?(?=^## |\z)')
+$docIds = foreach ($entry in [regex]::Matches($arch, '(?m)^(\d+[a-z]?)\. ')) {
+    $id = $entry.Groups[1].Value
+    if ($entry.Index -lt $chapter.Index -or $entry.Index -ge $chapter.Index + $chapter.Length) {
+        $fail += "不变量条目位于第 4 节之外 $id"
+    }
+    $id
+}
+foreach ($dup in ($docIds | Group-Object | Where-Object Count -gt 1)) {
+    $fail += "文档不变量重号 $($dup.Name)"
+}
 . (Join-Path $PSScriptRoot 'invnums.ps1')
-# 编号解析只有一处（docs/invnums.ps1）：R102 里两份解析器各写一条正则，59/60 一起漏掉、
-# 两边都报绿。这里顺带查“第二种头部写法”——接受两种写法就等于两份口径。
 $invSet = Get-InvariantNumbers -Path $PSCommandPath
-$implNums = @($invSet.Nums | ForEach-Object { [int]($_ -replace '[a-z]$', '') } | Sort-Object -Unique)
+foreach ($dup in $invSet.Duplicates) { $fail += "脚本不变量重号 $dup" }
+# 子判据可以与主项合写，显式列出的后缀必须与实现一致。
+$docNums = @($docIds)
+$implNums = @($invSet.Nums | ForEach-Object {
+    if ($_ -in $docNums) { $_ } else { $_ -replace '[a-z]$', '' }
+} | Sort-Object -Unique)
 foreach ($a in $invSet.Aliens) {
     $fail += "不变量头部用了第二种写法（只认行首 # NN 标题）：$a"
 }
@@ -877,7 +890,7 @@ if ($src -notmatch 'if \(HotkeyRisky\(mods, vk\)\)') {
 if ($src -notmatch 'HotkeyOk\(mm, vv\) && !HotkeyRisky\(mm, vv\)') {
     $fail += '读 ini 不再拒危险组合（手改配置或旧版本写的组合照旧生效）'
 }
-# 36 模态期两扇窗双向互斥：主面板与设置页可以同时在屏上，而属性/外观/热键这三个
+# 36b 模态期两扇窗双向互斥：主面板与设置页可以同时在屏上，而属性/外观/热键这三个
 #    模态框都只遮住自己的 owner。不遮另一扇时，它照样能点（外观框开着还能去设置页
 #    换主题），而两个框落地时写的是整份字段（外观框写全 17 个颜色 + 不透明度），
 #    于是刚改的就被盖回去，全程一声不响。两条断言：模态建窗只能走 RunModal（新盖的
@@ -985,7 +998,7 @@ foreach ($k in $viewSites.Keys) {
         $fail += "$k 视图变了却没走 RefreshHoverView（悬停文字停在旧条目名上）"
     }
 }
-# 45 的另一半：数据变更（增/删/换/互换）走 SyncAndSave——它体内就是这两样加落盘。
+# 同一条规则还要求数据变更（增/删/换/互换）走 SyncAndSave——它体内就是这两样加落盘。
 # 只 SaveConfig 就等于只存盘不收尾：删掉的可能正是悬停格，屏幕上还画着死条目、
 # 标题写着它的名字，而回车启动的是顺移上来的下一个
 if ((Get-Body SyncAndSave) -notmatch 'RefreshGroupView\(\);\s*SaveConfig\(\);') {
@@ -1020,7 +1033,7 @@ foreach ($k in 'DropApply', 'PasteItem', 'SwapSlots') {
         $fail += "$k 落位前没压撤销栈（Ctrl+Z 会残留补位空格或默认组）"
     }
 }
-# 46 的另一半：分组名只有一个写入口（GroupSetName），空名晃成「未命名」就在那一道。
+# 同一条规则还要求分组名只有一个写入口（GroupSetName），空名晃成「未命名」就在那一道。
 #    写两处就等着两边各滞一套兜底（重命名把页签清空过一次）；快照恢复的 memcpy
 #    是唯一例外：它恢复的是曾经合法的名字，不该再被“修正”
 $gnWrites = [regex]::Matches($src, 'wcpy\(g_groups\[[^\]]*\]\.name')

@@ -10,13 +10,13 @@
 function Get-InvariantNumbers {
     param([Parameter(Mandatory)][string]$Path)
     $t = Get-Content $Path -Raw
-    $nums = @([regex]::Matches($t, '(?m)^\s*#\s*(\d{1,2}[a-z]?)\s') |
-              ForEach-Object { $_.Groups[1].Value } |
-              Sort-Object -Unique)
+    $nums = @([regex]::Matches($t, '(?m)^[ \t]*#[ \t]*(\d+[a-z]?)[ \t]+') |
+              ForEach-Object { $_.Groups[1].Value })
+    $duplicates = @($nums | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name)
     # 只认“头部”形态：`不变量` 后面紧跟编号和冒号/破折号。散文里的「不变量 17 曾被追加…」
     # 编号后是空格加汉字，不算——否则整份文件都是误报，守卫会被关掉，那才是真的没人看。
-    $aliens = @([regex]::Matches($t, '(?m)^\s*#[^\r\n]{0,40}?不变量\s*\d{1,2}[a-z]?\s*[：:]') |
+    $aliens = @([regex]::Matches($t, '(?m)^\s*#[^\r\n]{0,40}?不变量\s*\d+[a-z]?\s*[：:]') |
                 ForEach-Object { $_.Value.Trim() } |
                 Sort-Object -Unique)
-    [pscustomobject]@{ Nums = $nums; Aliens = $aliens }
+    [pscustomobject]@{ Nums = $nums; Aliens = $aliens; Duplicates = $duplicates }
 }
