@@ -14,11 +14,12 @@
 
 // 只替换 Shell 回执和图标生成的失败点，使用真实绘图和窗口消息处理路径。
 static BOOL rejectAdd, rejectUpdate, rejectCreate;
-static int iconAttempts, tipAttempts, traySize = 16;
+static int iconAttempts, tipAttempts, addAttempts, traySize = 16;
 static NOTIFYICONDATAW accepted;
 static BOOL NotifyStub(DWORD action, NOTIFYICONDATAW *data)
 {
     if (action == NIM_ADD) {
+        addAttempts++;
         if (rejectAdd) return FALSE;
         accepted = *data;
     }
@@ -93,9 +94,27 @@ static void CheckUpdates(void)
     TrayAdd();
     HICON original = accepted.hIcon;
     Chk(original && accepted.hWnd == host && TrayAvailable(), "未创建托盘图标");
+    // Explorer 重启后 Shell 中的图标消失，本地句柄仍可复用，TaskbarCreated 必须重新注册。
+    accepted.hIcon = NULL;
+    g_msgTaskbarCreated = WM_APP + 77;
+    int addsBeforeRestart = addAttempts;
+    WndProc(host, g_msgTaskbarCreated, 0, 0);
+    Chk(addAttempts == addsBeforeRestart + 1 && accepted.hIcon == original && TrayAvailable(),
+        "TaskbarCreated 后没有重新注册原有图标");
     rejectAdd = TRUE;
     TrayAdd();
     Chk(iconAttempts == 2 && accepted.hIcon == original, "重复注册没有回退至修改现有图标");
+    // Shell 暂时不可用时保留本地句柄，下一条广播仍可重试，关闭按钮也不误变成退出。
+    accepted.hIcon = NULL;
+    rejectUpdate = TRUE;
+    WndProc(host, g_msgTaskbarCreated, 0, 0);
+    Chk(addAttempts == addsBeforeRestart + 3 && TrayAvailable() && !accepted.hIcon,
+        "托盘注册失败时错误地丢弃了本地句柄");
+    rejectAdd = FALSE;
+    rejectUpdate = FALSE;
+    WndProc(host, g_msgTaskbarCreated, 0, 0);
+    Chk(addAttempts == addsBeforeRestart + 4 && accepted.hIcon == original && TrayAvailable(),
+        "托盘注册失败后没有在下一次广播恢复");
     iconAttempts = tipAttempts = 0;
     for (int i = 0; i < CCH_GROUP_NAME - 1; i++) g_groups[0].name[i] = L'组';
     g_groups[0].name[CCH_GROUP_NAME - 1] = 0;

@@ -7,7 +7,7 @@
 R137–R141 可靠性与新手体验。从拖放、托盘、显示器、搜索和首次使用流程入手，最后在交付版上执行变异与门禁。
 
 ## Current Phase
-Phase 7
+Phase 8
 
 ## Phases
 
@@ -40,11 +40,11 @@ Phase 7
 
 ### Phase 7: R138 托盘恢复
 - 通过窗口消息和可控的 Shell 回执复现任务栏重建及重试。
-- **Status:** in_progress
+- **Status:** complete
 
 ### Phase 8: R139 显示器与 DPI
 - 验证真实可用工作区和模拟跨屏的窗口边界、缩放。
-- **Status:** pending
+- **Status:** in_progress
 
 ### Phase 9: R140 搜索与上手体验
 - 用键盘、分组和拖放入口验证退出搜索的滚位，减少首次添加和查找的步骤。

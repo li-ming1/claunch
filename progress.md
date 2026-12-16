@@ -62,3 +62,4 @@
 
 - R137 使用已有 oleprobe、dropprobe，R138–R140 使用窗口、布局、搜索和真机探针。文档与计划已备份至 tmp/r137-initial。
 - R137 文件和 PIDL 两种来源的 4 个断言先失败，去掉移动回执后 oleprobe、dropprobe 通过。
+- R138 traytiptest 新增 TaskbarCreated、重复注册、Shell 暂时拒绝和恢复断言，探针通过。

@@ -95,4 +95,7 @@
 
 ## R137–R141
 
+- R138 当前 TrayAdd 在 TaskbarCreated 后复用本地图标并重试，失败时不清除本地可用状态。
+
+
 - IDropTarget 目前在来源仅允许移动时仍回报 MOVE。启动器只保存路径，Shell 项可能同时提供文件或 PIDL，允许集统一选择复制或链接。
