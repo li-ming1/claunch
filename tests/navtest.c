@@ -86,6 +86,34 @@ int wmain(void)
     Walk(VK_NEXT, 1, "PageDown 后不可见");
     Walk(VK_HOME, 1, "Home 后不可见");
 
+    // 初次方向键只建立高亮。翻页保留自己的跳转语义。
+    const WPARAM arrows[] = { VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN };
+    for (int i = 0; i < ACNT(arrows); i++) {
+        g_hoverCell = -1;
+        g_hoverGroup = 0;
+        g_hoverBtn = 1;
+        OnKeyDown(arrows[i]);
+        Chk(g_hoverCell == 0 && g_hoverGroup == -1 && !g_hoverBtn, "初次方向键未选中首格", g_hoverCell);
+    }
+    g_hoverCell = -1;
+    OnKeyDown(VK_NEXT);
+    Chk(g_hoverCell == g_slots && HoverVisible(), "无悬停时 PageDown 应跳一屏", g_hoverCell);
+
+    // 清空只留格位。尾部空格既不能撑高滚动范围，也不能让键盘高亮落到屏幕外。
+    for (int keep = 0; keep <= 1; keep++) {
+        Fill(keep);
+        while (g_nItems < MAX_ITEMS) AddItemRaw(L"", L"", 0, NULL, NULL);
+        g_scroll = g_scrollTo = 0;
+        g_hoverCell = 0;
+        OnKeyDown(VK_END);
+        Chk(g_hoverCell == g_slots - 1 && HoverVisible(), "End 选中了无法完整显示的尾部空格", g_hoverCell);
+        OnKeyDown(VK_RIGHT);
+        Chk(g_hoverCell == g_slots - 1 && HoverVisible(), "方向键越过末个可见空格", g_hoverCell);
+        OnKeyDown(VK_HOME);
+        OnKeyDown(VK_NEXT);
+        Chk(g_hoverCell == g_slots - 1 && HoverVisible(), "PageDown 选中了不可见空格", g_hoverCell);
+    }
+
     printf(g_fail ? "== 失败 %d 项 ==\n" : "== 全部通过 ==\n", g_fail);
     fflush(stdout);
     return g_fail ? 1 : 0;

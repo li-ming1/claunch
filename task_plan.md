@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R131 完成。收敛键盘导航的两个刷新路径，核对架构和全套门禁。
+R132 完成。核对视图索引的跨段读取、延迟预算和全套门禁。
 
 ## Current Phase
 Phase 3

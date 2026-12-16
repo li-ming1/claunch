@@ -1156,6 +1156,37 @@ static BOOL ScrollCellIntoView(int vi)
     return g_scroll != g_scrollTo || g_scrollTo != oldT;
 }
 
+// 键盘可选范围包括内容和当前能看见的空格。末尾半行可以被鼠标命中，
+// 只有滚动终点能完整显示它时，键盘才可以把高亮移过去。
+static int NavigationTarget(WPARAM key, int current)
+{
+    int count = ViewCount();
+    if (!count) return -1;
+    int visLast = SlotLimit() - 1;
+    int reachable = ScrollMax() / RowPitch() * g_cols + g_slots - 1;
+    if (visLast > reachable) visLast = reachable;
+    if (visLast >= count) visLast = count - 1;
+    int last = g_viewEnd - 1;
+    if (last < visLast) last = visLast;
+
+    BOOL fresh = current < 0 || current >= count;
+    if (fresh) current = 0;
+    int next;
+    switch (key) {
+    case VK_HOME:  return 0;
+    case VK_END:   return last;
+    case VK_PRIOR: return current > g_slots ? current - g_slots : 0;
+    case VK_NEXT:  return current + g_slots < last ? current + g_slots : last;
+    case VK_LEFT:  next = current - 1;      break;
+    case VK_RIGHT: next = current + 1;      break;
+    case VK_UP:    next = current - g_cols; break;
+    case VK_DOWN:  next = current + g_cols; break;
+    default: return -1;
+    }
+    if (fresh) return 0;   // 首次方向键只建立高亮
+    return next >= 0 && next <= last ? next : -1;
+}
+
 // 侧栏分组列表的虚拟内容高度（行高 + 上下留白）：滚动钳制与滚动条
 // 几何必须共用同一算式，否则 thumb 与钳制对不上
 static int SidebarContentH(void)
@@ -6289,55 +6320,15 @@ static void OnKeyDown(WPARAM w)
         }
         return;
     }
-    int n = ViewCount();                            // 方向键：移动悬停高亮（与鼠标悬停同一套状态/重绘）
-    if (n <= 0) return;
-    int oh = g_hoverCell;                           // 旧悬停：无悬停时是 -1，重绘要按它撤高亮
-    BOOL fresh = (oh < 0 || oh >= n);                // 还没有悬停（热键唤出时鼠标常常在别处）
-    int c = oh;
-    if (fresh) c = 0;                               // 悬停失效时从第一格起
-    // 键盘悬停末界：内容末格与当前滚动下的可视末格取大者。滚动范围不再为
-    // 尾部空格延伸，键盘也不能停到既无内容又滚不到的空格上
-    int visLast = SlotLimit() - 1;                  // 当前滚动下屏幕末格（内容坐标）
-    if (visLast > n - 1) visLast = n - 1;
-    int contentLast = (g_viewEnd ? g_viewEnd : n) - 1;
-    int navMax = contentLast > visLast ? contentLast : visLast;
-    // Home/End/PageUp/PageDown：跳到首末格或翻整页（顺带把目标行滚进
-    // 可视区——键盘导航没有"光标带着视图走"就等于跳丢）
-    if (w == VK_HOME || w == VK_END || w == VK_PRIOR || w == VK_NEXT) {
-        int page = g_slots;                         // 翻页步长＝一屏格数（g_slots 已按整行取整）
-        int nc = c;
-        if (w == VK_HOME)             nc = 0;
-        else if (w == VK_END)         nc = n - 1;
-        else if (w == VK_PRIOR)       nc = c - page;
-        else                          nc = c + page;
-        if (nc < 0) nc = 0;
-        if (nc > navMax) nc = navMax;
-        int og = g_hoverGroup;
-        BOOL moved = ScrollCellIntoView(nc);
-        g_hoverCell = nc; g_hoverGroup = -1; g_hoverBtn = 0;
-        RefreshHoverSpots(c, og, UpdateHoverText());
-        if (moved) InvalidateRect(g_hwnd, NULL, FALSE);   // 滚动量变了才整窗重绘
-        return;
-    }
-    int nc = c;
-    switch (w) {
-    case VK_LEFT:  nc = c - 1;      break;
-    case VK_RIGHT: nc = c + 1;      break;
-    case VK_UP:    nc = c - g_cols; break;
-    case VK_DOWN:  nc = c + g_cols; break;
-    default: return;
-    }
-    // 无悬停时这一下只负责把高亮建起来，不再多走一格：否则左/上会算成 -1 撞上
-    // 越界返回（按了没反应），右/下还会跳过第 0 格，回车（启动悬停格）永远没目标
-    if (fresh) nc = 0;
-    if (nc < 0 || nc > navMax) return;
-    int og = g_hoverGroup;
-    g_hoverCell = nc; g_hoverGroup = -1; g_hoverBtn = 0;
-    // 与 Home/End/翻页同一句：光标带着视图走。漏了这句时，条目超过一屏后
-    // 按 ↓ 能把高亮推到屏幕外——看不见高亮在动，回车却启动一个看不见的条目
-    BOOL moved = ScrollCellIntoView(nc);
-    RefreshHoverSpots(oh, og, UpdateHoverText());
-    if (moved) InvalidateRect(g_hwnd, NULL, FALSE);   // 滚动量变了才整窗重绘
+    int target = NavigationTarget(w, g_hoverCell);
+    if (target < 0) return;
+    int oldCell = g_hoverCell, oldGroup = g_hoverGroup;
+    g_hoverCell = target;
+    g_hoverGroup = -1;
+    g_hoverBtn = 0;
+    BOOL moved = ScrollCellIntoView(target);
+    RefreshHoverSpots(oldCell, oldGroup, UpdateHoverText());
+    if (moved) InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
 // 可打印字符 → 搜索过滤（退格删字符，Esc 清空）。主窗 IME 已断开，

@@ -55,7 +55,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW`、`wScanI4 ClampGroup HotkeyRisky` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
-| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank RealCount SlotLimit ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank RealCount SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L3 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons`、`CanvasBegin CanvasEnd` |
@@ -335,11 +335,9 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     指针到头），这一项就从菜单里消失了——同一时刻格子弹的菜单里它还在。两项各自独立
     判断。另一条：同一张弹出菜单里两个条目不许争同一个助记符（`格子属性(&R)` 与
     `重做(&R)` 撞了，后者永远选不到）。
-40. 键盘得能从零起步。热键唤出时鼠标常常不在面板上，`g_hoverCell` 是 -1；方向键分支
-    原来把 `c=-1` 归一成 0 后立刻 `nc=c-1=-1` 撞上越界返回——左/上按了没反应，右/下
-    还跳过第 0 格，而回车只启动悬停格，于是整块键盘用不了（同一段里的 Home/End/翻页
-    却能建立悬停，所以这是不一致而不是设计）。无悬停时方向键先建立高亮、不多走一格，
-    这个落点必须写在越界返回**之前**；旧悬停值要单独存一份，否则重绘时撤不掉高亮。
+40. `NavigationTarget` 计算方向键与翻页键的落点。无悬停时方向键先建立首格高亮。
+    末尾空格只允许选到滚动后能完整显示的范围。八个导航键在 `OnKeyDown` 中共用
+    跟随滚动、高亮和标题刷新。`navtest` 覆盖跨屏、无悬停、全空与部分空的视图。
 41. 启动要去抖，而且只去“同一格”。键盘自动重复 30ms 一发，而面板要等新进程抢焦点
     （或鼠标移出自动隐藏）才收起：实测按住回车 400ms 把同一格开了 4 次。`LaunchView`
     对“同一格 + 600ms”忽略后续命令；**换格不去抖**，否则“方向键选下一个再回车”这种

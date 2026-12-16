@@ -116,7 +116,8 @@ $canaries = @(
 @{ N = '38 模态框收边'; M = 'replace'; F = 'claunch.c'; Find = '        RECT fit = FitRectToWorkArea(wa, x, y, w, h);'; Rep = '        RECT fit = { x, y, x + w, y + h };'; E = 'CreateCenteredPopup 没把居中后的框收进工作区（面板贴边时框会出屏）' }
 @{ N = '39 标题菜重做不被嵌'; M = 'replace'; F = 'claunch.c'; Find = ('    if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");' + "`r`n" + '    if (g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);'); Rep = '        if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");'; E = 'ShowTitleMenu 的撤销/重做不再同级独立判断' }
 @{ N = '39b 菜单助记符不撞'; M = 'replace'; F = 'claunch.c'; Find = 'L"格子属性(&P)..."'; Rep = 'L"格子属性(&R)..."'; E = '格子菜单助记符重复' }
-@{ N = '40 箭头从零起步'; M = 'replace'; F = 'claunch.c'; Find = ('    if (fresh) nc = 0;' + "`r`n" + '    if (nc < 0 || nc > navMax) return;'); Rep = ('    if (nc < 0 || nc > navMax) return;' + "`r`n" + '    if (fresh) nc = 0;'); E = '方向键分支不再把“无悬停”落成第 0 格' }
+@{ N = '40 箭头从零起步'; M = 'replace'; F = 'claunch.c'; Find = 'if (fresh) return 0;'; Rep = 'if (fresh) return -1;'; E = '初次方向键未选中首格'; P = 'navtest' }
+@{ N = '40 导航缺少滚动'; M = 'replace'; F = 'claunch.c'; Find = 'BOOL moved = ScrollCellIntoView(target);'; Rep = 'BOOL moved = FALSE;'; E = '键盘导航必须共用一次 ScrollCellIntoView' }
 @{ N = '41 同格启动去抖'; M = 'replace'; F = 'claunch.c'; Find = '    if (vi == lastVi && now - lastAt < 600) return;'; Rep = ''; E = 'LaunchView 没有同一格的启动去抖' }
 @{ N = '42 空名字退路径'; M = 'replace'; F = 'claunch.c'; Find = '    if (!out[0]) {'; Rep = '    if (0) {'; E = 'NameFromPath 缺“空名字退回路径”的兜底' }
 @{ N = '43 条目文字入口兜底名'; M = 'replace'; F = 'claunch.c'; Find = '    if (!it->name[0] && it->path[0]) NameFromPath'; Rep = '    if (0) NameFromPath'; E = 'ItemSetText 没有“有路径却没名字就取路径名”的兜底' }
