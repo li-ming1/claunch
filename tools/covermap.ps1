@@ -9,27 +9,11 @@
 # 它不撒谎的方式：
 #   · 零引用 = 测试语料（tests/*.c、tests/*.ps1）里没有 `名字(` 这种出现。
 #     这不是「没测」——消息处理器只能经 PostMessage 走到，名字不在探针里出现照样被 e2e 覆盖。
-#   · 零引用 = 这个窗口从来没有一条断言提过它。和不变量 59 对窗口类的判断同一个口径。
-#   · 体积用花括号计数近似（不解析字符串/字符字面量里的花括号），只用来排序，不做门槛。
 param([int]$Top = 0)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-. (Join-Path $PSScriptRoot '..\docs\invnums.ps1')
-
-$src = Get-Content claunch.c -Raw
-$fns = @(Get-SourceFunctions -Src $src)
-
-# 花括号计数取函数体长度（近似）：从定义处往后数，回到 0 深度即函数尾
-function Get-BodyLines($s, $start) {
-    $depth = 0; $i = $start
-    while ($i -lt $s.Length) {
-        $c = $s[$i]
-        if ($c -eq '{') { $depth++ }
-        elseif ($c -eq '}') { $depth--; if ($depth -eq 0) { break } }
-        $i++
-    }
-    (($s.Substring($start, [Math]::Min($i - $start, $s.Length - $start)) -split "`n").Count)
-}
+. (Join-Path $PSScriptRoot '..\docs\source.ps1')
+$fns = (Get-SourceIndex (Get-Content claunch.c -Raw)).Functions.Values
 
 $corpus = @()
 foreach ($f in @(Get-ChildItem tests -File -Filter *.c) + @(Get-ChildItem tests -File -Filter *.ps1)) {
@@ -44,7 +28,7 @@ $rows = foreach ($f in $fns) {
     # 名字只在「定义处」出现不算被提到：数整个语料里 `名字(` 的次数
     $n = ([regex]::Matches($corpusText, '\b' + [regex]::Escape($f.Name) + '\s*\(')).Count
     $s = ([regex]::Matches($shapeText, '\b' + [regex]::Escape($f.Name) + '\b')).Count
-    [pscustomobject]@{ Fn = $f.Name; Line = $f.Line; Refs = $n; Shape = $s; Lines = (Get-BodyLines $src $f.Index) }
+    [pscustomobject]@{ Fn = $f.Name; Line = $f.Line; Refs = $n; Shape = $s; Lines = $f.Lines }
 }
 
 $zero = @($rows | Where-Object { $_.Refs -eq 0 } | Sort-Object Lines -Descending)
@@ -59,7 +43,5 @@ foreach ($r in $sorted) {
     Write-Host ("{0,6}  {1,5}  {2,5}  {3}" -f $r.Lines, $r.Line, $r.Shape, $r.Fn)
 }
 Write-Host ''
-Write-Host '零引用 ≠ 没测：消息处理器只能经 PostMessage 走到。零引用 = 没有一条断言提过它。'
-Write-Host '形状 >0 = 有不变量/雷点过它的名，但那只证明有人读过，不证明它被跑过。'
-Write-Host ''
-Write-Host '零引用 ≠ 没测：消息处理器只能经 PostMessage 走到。零引用 = 没有一条断言提过它。'
+Write-Host '零引用只代表测试文本未提到函数名。窗口消息也能间接覆盖处理函数。'
+Write-Host '形状列统计不变量和 canary 提及次数。'

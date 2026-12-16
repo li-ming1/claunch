@@ -1,5 +1,4 @@
 ﻿# 3 语句序列重复检测：找出「同一小段逻辑复制到多处」的地方。
-# 用法：pwsh -File tmp/seqdup.ps1   （在仓库根跑）
 # 重复逻辑探测器（给重构/并行 agent 用的发现工具，不是门禁）
 #
 #   pwsh -File docs\seqdup.ps1        # 在仓库根跑
@@ -12,24 +11,13 @@
 # 它只找「候选」：每个命中都要用 Deletion Test 再过一遍——抽出来的东西是不是真
 # 在封装复杂性。判据在 docs/ARCHITECTURE.md 与 docs/DECISIONS.md。
 $ErrorActionPreference = 'Stop'
-$src = Get-Content claunch.c -Raw
+. (Join-Path $PSScriptRoot 'source.ps1')
+$src = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../claunch.c') -Raw
+$bodies = (Get-SourceIndex $src).Functions.Values
 
-# 1) 抽函数体（顶层 static 函数，花括号配平）
-$fns = [regex]::Matches($src, '(?m)^static\s+[A-Za-z_][\w\s\*]*?\b(\w+)\s*\([^;]*?\)\s*\{')
-$bodies = @()
-foreach ($m in $fns) {
-    $i = $m.Index + $m.Length - 1; $d = 0
-    for ($j = $i; $j -lt $src.Length; $j++) {
-        if ($src[$j] -eq '{') { $d++ }
-        elseif ($src[$j] -eq '}') { $d--; if ($d -eq 0) { break } }
-    }
-    $bodies += [pscustomobject]@{ name = $m.Groups[1].Value; body = $src.Substring($i, $j - $i + 1) }
-}
-
-# 2) 归一：去注释、压空白；然后按 ; { } 切成语句序列
 $seq = @{}
 foreach ($b in $bodies) {
-    $t = $b.body -replace '(?s)/\*.*?\*/', '' -replace '//[^\r\n]*', '' -replace '\s+', ' '
+    $t = $b.Body -replace '\s+', ' '
     $stmts = @([regex]::Split($t, '(?<=[;{}])') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 3 })
     for ($k = 0; $k + 3 -le $stmts.Count; $k++) {
         $key = ($stmts[$k..($k + 2)] -join ' ')

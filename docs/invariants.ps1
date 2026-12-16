@@ -11,12 +11,6 @@
 # 新增规范的姿势：先写断言让它红，再改代码让它绿。断言必须能指出「哪个名字、
 # 哪个文件」，否则下一个人只会看到一条无信息量的失败。
 #
-# 取函数体时一律以 `\r?\n\}` 收尾。R77 教训：唯一一条没有收尾符的写法
-# （'(?s)static void OnSize...*?ClampScroll();...'）平时看着没问题，等到辖区外侧
-# 出现同样的语句，`.*?` 就滑到那边去，断言在「绿」的状态下什么都不检查了。
-# 列首的 `}` 只有函数结尾与文件作用域的 `};`（五处初始化表），都在 0 缩进，
-# 所以「首个列首 }」就是函数边界——但只有带上那个收尾符才成立。
-
 param(
     [string]$Exe = "claunch.exe",
     [switch]$SkipBinary
@@ -27,43 +21,18 @@ $fail = @()
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
 $src = Get-Content claunch.c -Raw
-# 「什么算一个函数」只有一个解析处（docs/invnums.ps1）。R112 把它提到最前面：
-# 不变量 12（第 ~175 行）与 tools/covermap.ps1 都得用它，两处各写一条正则就重演 R102。
-. (Join-Path $PSScriptRoot 'invnums.ps1')
+. (Join-Path $PSScriptRoot 'source.ps1')
+$index = Get-SourceIndex $src
+$functions = $index.Functions
 
-# 56 摘取式自己得先命中。下面每一条检查都是「Match($src, '(?s)static …`{`(.*?)`}') 拿到函数体，
-#    再对函数体做 `-notmatch`」。而**函数改了名，Match 就失败 → 组是空字符串 → 空字符串
-#    不匹配任何东西 → 每一条 `-notmatch` 都通过**。于是不变量从「检查」变成「装饰」，
-#    而且全绿。这比任何产品缺陷都贵：它是其他所有结论的地基。
-#    所以这里拿本文件自己审一遍：所有 (?s) 摘取式必须能在当前源码里命中。
-#    注释里的反例（形如 `OnSize...*?ClampScroll()`）用 `...` 标出来，跳过。
-$selfAudited = 0
-$selfPat = "'(\(\?s\)(?!###)[^']*)'"        # 必须带捕获组：少了它就是拿空串去 Match，永远命中
-foreach ($lit in [regex]::Matches((Get-Content $MyInvocation.MyCommand.Path -Raw), $selfPat) |
-                  ForEach-Object { $_.Groups[1].Value }) {
-    # 捕获组为空 = 自审正则本身写错了（曾经就少写过括号，于是拿 "" 去 Match，永远绿）
-    if (-not $lit -or $lit -notmatch '^\(\?s\)') {
-        Write-Host "FAIL: 自审摘到的字面量不对（$($selfPat) 少了捕获组？）：「$lit」"
-        $fail += '自审正则写错'
-        continue
-    }
-    if ($lit -match '\.\.\.|…') { continue }   # 注释里举的反例（省略号是 ASCII 三点或中文…）
-    $selfAudited++
-    # 只查“命不命中”。曾想再加一条“花括号成对 = 拿到的是完整函数体”，实测造不出它的牙：
-    # 在函数体开头插一个顶格 } 会把主体截成 0/0（平得对），而其他断言（必须含 X）已经会红。
-    # 证明不了会炸的门禁不放进来。
-    $hit = $false
-    try { $hit = [regex]::Match($src, $lit).Success } catch { $hit = $false }
-    if (-not $hit) {
-        # 立刻说：后面若因空字符串继续跑，异常提前掀桌也不会把这句吞掉
-        Write-Host "FAIL: 摘取式在 claunch.c 里没命中（那条不变量在空转，改了名就同步这里）: $lit"
-        $fail += "摘取式没命中: $lit"
-    }
+# 56 每次取函数体均要求命中唯一定义，禁止把缺失当空串继续匹配。
+function Get-Body([string]$name) {
+    if (!$functions.ContainsKey($name)) { throw "摘取式没命中: 函数 $name 缺失或已改名" }
+    return $functions[$name].Body
 }
-if ($selfAudited -lt 30) {
-    Write-Host "FAIL: 只自审出 $selfAudited 条摘取式（本文件被改坏，或自审正则本身失效）"
-    $fail += '自审正则失效'
-}
+
+# 72 直接调用必须无环，跨段契约只能解决定义顺序。
+foreach ($cycle in Get-CallCycles $functions) { $fail += "调用环: $cycle" }
 
 # 59 每个注册的窗口类，测试里至少被提到一次。
 # 零引用不一定漏测（可能直接用类名），但零引用一定是这个窗口没人碰过：R97 就是靠人数
@@ -167,7 +136,7 @@ if ($selfCalls -ne 1) {
 $capSites = @()
 # 容量形参（int cch/cap）由签名自己发现——新加一个带缓冲的函数，检查自动跟上来
 $capFns = @{}
-foreach ($f in Get-SourceFunctions -Src $src) {
+foreach ($f in $functions.Values) {
     $parts = $f.Params -split ','
     for ($i = 0; $i -lt $parts.Count; $i++) {
         if ($parts[$i] -match '\bint\s+(cch|cap)\b') { $capFns[$f.Name] = $i }
@@ -218,8 +187,8 @@ if (($tu -join ',') -ne 'claunch.asm,claunch.c') {
 $arch = Get-Content docs/ARCHITECTURE.md -Raw
 $wantSec = [regex]::Matches($arch, '(?m)^\| \d+ \| ([^|]+?) \| L\d') |
            ForEach-Object { $_.Groups[1].Value.Trim() }
-$gotSec  = [regex]::Matches($src, '(?m)^// -{4,} (.+?)\s*$') |
-           ForEach-Object { $_.Groups[1].Value }
+$secHdr = $index.Sections
+$gotSec = @($secHdr | ForEach-Object { $_.Groups[1].Value })
 if ($wantSec.Count -ne $gotSec.Count) {
     $fail += "分段数量: 代码 $($gotSec.Count) 段 / 文档 $($wantSec.Count) 段"
 }
@@ -232,7 +201,6 @@ for ($i = 0; $i -lt [Math]::Min($wantSec.Count, $gotSec.Count); $i++) {
 # 6b 空段：段头下得真住东西。一段只剩一行注释就跟着下一个段头，说明它在某次
 #    拆分里被“搬空”了——剩下的名字会把人（和 agent）引到错的地方找函数。
 #    三者取一：段头连同空壳删掉，或者把内容搬回来
-$secHdr = [regex]::Matches($src, '(?m)^// -{4,} (.+?)\s*$')
 for ($i = 0; $i -lt $secHdr.Count; $i++) {
     $from = $secHdr[$i].Index + $secHdr[$i].Length
     $to   = if ($i + 1 -lt $secHdr.Count) { $secHdr[$i + 1].Index } else { $src.Length }
@@ -296,76 +264,61 @@ if ($missing.Count) { $fail += "契约名在代码里找不到: $($missing -join
 #    而编译器不报。两个方向都查：建了没处理、处理了没建。
 #    动态 id（`IDS_DOCK_OFF + i`）由下面的循环展开成五个 id；DLG_CANCEL 是对话框
 #    自己的「关闭」，走通用命令处理，不算设置项，两边都不计。
-$mk = $src.IndexOf("static void CreateSettingsPage(HWND h)")
-$hm = $src.IndexOf("static void HandleSettingsCommand(HWND h, int id, int code)")
-$he = $src.IndexOf("// ---------------------------------------------------------------- 对话框：消息处理")
-if ($mk -lt 0 -or $hm -lt 0 -or $he -lt $hm) {
-    $fail += "设置页函数找不到（CreateSettingsPage / HandleSettingsCommand 改名？）"
+$mk = Get-Body CreateSettingsPage
+$hm = Get-Body HandleSettingsCommand
+$built = @([regex]::Matches($mk,
+             'SettingsBtn\([^;\r\n]*?,\s*(IDS_[A-Z0-9_]+)\s*\)') |
+           ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+# 五枚贴边胶囊是循环建的（`IDS_DOCK_OFF + i`），正则只能看到基址，手工展开
+if ($mk -match 'IDS_DOCK_OFF \+ i') {
+    $built += @('IDS_DOCK_OFF', 'IDS_DOCK_TOP', 'IDS_DOCK_LEFT',
+                'IDS_DOCK_RIGHT', 'IDS_DOCK_BOTTOM')
+    $built = @($built | Sort-Object -Unique)
+}
+$done  = @([regex]::Matches($hm,
+             'case\s+(IDS_[A-Z0-9_]+)\s*:') |
+           ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+if (-not $built.Count -or -not $done.Count) {
+    $fail += "设置页扫描不到控件 id（建 $($built.Count) 个 / 处理 $($done.Count) 个）"
 } else {
-    $mkEnd = $src.IndexOf("static void InvalidateDlgChildren", $mk)
-    if ($mkEnd -lt 0) { $mkEnd = $hm }
-    $built = @([regex]::Matches($src.Substring($mk, $mkEnd - $mk),
-                 'SettingsBtn\([^;\r\n]*?,\s*(IDS_[A-Z0-9_]+)\s*\)') |
-               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-    # 五枚贴边胶囊是循环建的（`IDS_DOCK_OFF + i`），正则只能看到基址，手工展开
-    if ($src.Substring($mk, $mkEnd - $mk) -match 'IDS_DOCK_OFF \+ i') {
-        $built += @('IDS_DOCK_OFF', 'IDS_DOCK_TOP', 'IDS_DOCK_LEFT',
-                    'IDS_DOCK_RIGHT', 'IDS_DOCK_BOTTOM')
-        $built = @($built | Sort-Object -Unique)
-    }
-    $done  = @([regex]::Matches($src.Substring($hm, $he - $hm),
-                 'case\s+(IDS_[A-Z0-9_]+)\s*:') |
-               ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-    if (-not $built.Count -or -not $done.Count) {
-        $fail += "设置页扫描不到控件 id（建 $($built.Count) 个 / 处理 $($done.Count) 个）"
-    } else {
-        $noh = @($built | Where-Object { $done -notcontains $_ })
-        $nob = @($done  | Where-Object { $built -notcontains $_ })
-        if ($noh.Count) { $fail += "设置页控件建了但没行为（漏 case）: $($noh -join ' ')" }
-        if ($nob.Count) { $fail += "设置页有 case 但控件不存在（陈旧 id）: $($nob -join ' ')" }
-    }
+    $noh = @($built | Where-Object { $done -notcontains $_ })
+    $nob = @($done  | Where-Object { $built -notcontains $_ })
+    if ($noh.Count) { $fail += "设置页控件建了但没行为（漏 case）: $($noh -join ' ')" }
+    if ($nob.Count) { $fail += "设置页有 case 但控件不存在（陈旧 id）: $($nob -join ' ')" }
 }
 
 # 11 撤销快照的读写同构：SnapSave 写进去的字段顺序与宽度，必须与 SnapLoad 读回来
 #    的一一对应。两边都是手写字节流，改一边忘了另一边编译器不报——读短了是静默
 #    截断，读长了是堆越界。宽度名字由 sizeof 派生（SZ_*），这里只比两侧用到的
 #    名字序列（含 memcpy 与指针推进），顺序或宽度不一致当场红。
-$up0 = $src.IndexOf('static BYTE *SnapSave(void)')
-$up1 = $src.IndexOf('static void SnapPush(')
-$up2 = $src.IndexOf('static void SnapLoad(')
-$up3 = $src.IndexOf('static BOOL SnapStep(')
-if ($up0 -lt 0 -or $up1 -lt $up0 -or $up2 -lt $up1 -or $up3 -lt $up2) {
-    $fail += '撤销快照找不到（SnapSave / SnapPush / SnapLoad / SnapStep 改名？）'
+$wb = Get-Body SnapSave
+$rb = Get-Body SnapLoad
+$tok = { param($t) @([regex]::Matches($t, '\bSZ_[A-Z_]+\b|\bMAX_PATH\b') |
+                    ForEach-Object { $_.Value }) }
+$wi = $wb.IndexOf('memcpy'); $ri = $rb.IndexOf('memcpy')
+if ($wi -lt 0 -or $ri -lt 0) {
+    $fail += '撤销快照扫描不到 memcpy（结构变了？）'
 } else {
-    $tok = { param($t) @([regex]::Matches($t, '\bSZ_[A-Z_]+\b|\bMAX_PATH\b') |
-                        ForEach-Object { $_.Value }) }
-    $wb = $src.Substring($up0, $up1 - $up0)
-    $rb = $src.Substring($up2, $up3 - $up2)
-    $wi = $wb.IndexOf('memcpy'); $ri = $rb.IndexOf('memcpy')
-    if ($wi -lt 0 -or $ri -lt 0) {
-        $fail += '撤销快照扫描不到 memcpy（结构变了？）'
-    } else {
-        # 只比 memcpy 之后的宽度名序列（前面的算长表达式是同一个列表的另一遍）
-        $w = & $tok $wb.Substring($wi)
-        $r = & $tok $rb.Substring($ri)
-        if (($w -join ' ') -ne ($r -join ' ')) {
-            $fail += "撤销快照读写不同构：写[$($w -join ' ')] 读[$($r -join ' ')]"
-        }
-        # 算长表达式必须把写进快照的每种宽度都算上，否则分配短一截 = 堆越界
-        $sizeLine = [regex]::Match($wb, 'int size = [^;]+;').Value
-        foreach ($n in @($w | Sort-Object -Unique)) {
-            if ($sizeLine -notmatch "\b$n\b") { $fail += "撤销快照算长表达式漏了 $n（分配会短一截）" }
-        }
-        # 宽度必须是 SZ_* 定义表里的成员：把两端同时改成字面量 4，两侧仍然「同构」，
-        # 但尺寸的真源头从 sizeof 退化成两份抄写——这正是这条不变量要防的东西
-        $szDefs = @([regex]::Matches($src, '(?m)^#define\s+(SZ_[A-Z_]+)\s') | ForEach-Object { $_.Groups[1].Value })
-        foreach ($n in @($w | Sort-Object -Unique)) {
-            if ($szDefs -notcontains $n) { $fail += "撤销快照用了不在 SZ_ 定义表里的宽度 $n" }
-        }
-        # 反方向也要：算长里出现、快照里没写的宽度，说明某一侧悄悄换成了字面量
-        foreach ($n in @((& $tok $sizeLine) | Sort-Object -Unique)) {
-            if ($w -notcontains $n) { $fail += "撤销快照算长含 $n 但没写进快照（或写的时候换了字面量）" }
-        }
+    # 只比 memcpy 之后的宽度名序列（前面的算长表达式是同一个列表的另一遍）
+    $w = & $tok $wb.Substring($wi)
+    $r = & $tok $rb.Substring($ri)
+    if (($w -join ' ') -ne ($r -join ' ')) {
+        $fail += "撤销快照读写不同构：写[$($w -join ' ')] 读[$($r -join ' ')]"
+    }
+    # 算长表达式必须把写进快照的每种宽度都算上，否则分配短一截 = 堆越界
+    $sizeLine = [regex]::Match($wb, 'int size = [^;]+;').Value
+    foreach ($n in @($w | Sort-Object -Unique)) {
+        if ($sizeLine -notmatch "\b$n\b") { $fail += "撤销快照算长表达式漏了 $n（分配会短一截）" }
+    }
+    # 宽度必须是 SZ_* 定义表里的成员：把两端同时改成字面量 4，两侧仍然「同构」，
+    # 但尺寸的真源头从 sizeof 退化成两份抄写——这正是这条不变量要防的东西
+    $szDefs = @([regex]::Matches($src, '(?m)^#define\s+(SZ_[A-Z_]+)\s') | ForEach-Object { $_.Groups[1].Value })
+    foreach ($n in @($w | Sort-Object -Unique)) {
+        if ($szDefs -notcontains $n) { $fail += "撤销快照用了不在 SZ_ 定义表里的宽度 $n" }
+    }
+    # 反方向也要：算长里出现、快照里没写的宽度，说明某一侧悄悄换成了字面量
+    foreach ($n in @((& $tok $sizeLine) | Sort-Object -Unique)) {
+        if ($w -notcontains $n) { $fail += "撤销快照算长含 $n 但没写进快照（或写的时候换了字面量）" }
     }
 }
 
@@ -455,11 +408,11 @@ if ($layStart -lt 0) {
 #    一遍（漏一件就是白底或换行），收进绘制段的 DrawText1。只留两个例外：格子
 #    标签（每格一次 SelectObject 不值得）与设置页“量宽再画提示”（量宽与画字必须
 #    同一字体，DrawText1 用完即还原）。例外处必须紧跟着注释标明
-$dt = [regex]::Match($src, 'static void DrawText1\(')
-if (!$dt.Success) {
+$dt = $functions['DrawText1']
+if (!$dt) {
     $fail += '绘制段找不到 DrawText1（单行文字的唯一入口被删了？）'
 } else {
-    $dtEnd = $src.IndexOf("`n}", $dt.Index)
+    $dtEnd = $dt.End
     if ($src -match '\bDrawCenteredText\s*\(') {
         $fail += '出现 DrawCenteredText：它已被 DrawText1 取代，不许新旧并存'
     }
@@ -478,11 +431,11 @@ if (!$dt.Success) {
 # 17 窗口不透明度单一入口：g_alpha 是唯一所有者，落到窗口只经 ApplyAlpha。
 #    从前六处各写一遍 SetLayeredWindowAttributes，其中两处各自算 AlphaMax()，
 #    于是 OnCreate 把窗口写成满不透明、状态里却是 0 的不一致活了下来
-$aa = [regex]::Match($src, 'static void ApplyAlpha\(')
-if (!$aa.Success) {
+$aa = $functions['ApplyAlpha']
+if (!$aa) {
     $fail += '显示段找不到 ApplyAlpha（窗口不透明度的唯一写入口被删了？）'
 } else {
-    $aaEnd = $src.IndexOf("`n}", $aa.Index)
+    $aaEnd = $aa.End
     foreach ($m in [regex]::Matches($src, 'SetLayeredWindowAttributes\s*\(')) {
         if ($m.Index -ge $aa.Index -and $m.Index -lt $aaEnd) { continue }
         $line = ($src.Substring(0, $m.Index) -split "`n").Count
@@ -533,11 +486,11 @@ foreach ($doc in 'docs/BACKLOG.md', 'docs/ARCHITECTURE.md', 'README.md', 'README
 # 20 面板唤醒单一收尾：带「显示」命令的 `ShowWindow(g_hwnd, ...)` 与 `StartFadeIn()` 都只允许
 #    出现在 `ShowPanel()` 里。四条唤醒路径（热键/贴边/拖放兜底/钩子）曾各写一遍「显示 +
 #    淡入 + 重启心跳」，漏一处就是面板弹出来三秒后自己消失。SW_HIDE 不在此列（隐藏另有出口）。
-$sp = [regex]::Match($src, 'static void ShowPanel\(')
-if (!$sp.Success) {
+$sp = $functions['ShowPanel']
+if (!$sp) {
     $fail += '显示段找不到 ShowPanel（面板唤醒的唯一收尾被删了？）'
 } else {
-    $spEnd = $src.IndexOf("`n}", $sp.Index)
+    $spEnd = $sp.End
     foreach ($m in [regex]::Matches($src, 'ShowWindow\s*\(\s*g_hwnd\s*,\s*(\w+)')) {
         if ($m.Groups[1].Value -eq 'SW_HIDE') { continue }   # 隐藏另有出口（BeginHide/OnDestroy）
         if ($m.Index -ge $sp.Index -and $m.Index -lt $spEnd) { continue }
@@ -687,14 +640,14 @@ foreach ($m in [regex]::Matches($src, 'WCHAR\s+\w+\s*\[[^\]\r\n]*MAX_PATH\s*\+')
 #    只许在 `Notify` 体内被调用；面板可见性判据也只许写在那里。从前每个调用点自己决定
 #    闪在哪，于是设置页（从托盘打开时面板是隐藏的）里点自启、改外观，回执全落在看不见
 #    的标题栏上——「操作有反馈」在界面上等于没有。
-$nm = [regex]::Match($src, 'static void Notify\s*\(\s*const WCHAR \*text\s*\)\s*\{([^}]*)\}')
-if (-not $nm.Success) {
+$nm = $functions['Notify']
+if (-not $nm) {
     $fail += '回执通道 Notify(text) 不见了：面板可见/隐藏的通道判据只剩这一处'
 } else {
-    if ($nm.Groups[1].Value -notmatch 'IsWindowVisible\s*\(\s*g_hwnd\s*\)') {
+    if ($nm.Body -notmatch 'IsWindowVisible\s*\(\s*g_hwnd\s*\)') {
         $fail += 'Notify 里没有面板可见性判据（IsWindowVisible(g_hwnd)）：通道又回到各调用点自己记'
     }
-    $b0 = $nm.Index; $b1 = $nm.Index + $nm.Length
+    $b0 = $nm.Index; $b1 = $nm.End
     foreach ($f in 'FlashMsg', 'TrayBalloon') {
         foreach ($m in [regex]::Matches($src, "\b$f\s*\(")) {
             $line = ($src.Substring(0, $m.Index) -split "`n").Count
@@ -710,11 +663,11 @@ if (-not $nm.Success) {
 #    读必须在 `LBtnHeld` 里（镜像 FALSE 直回，TRUE 时用 GetAsyncKeyState 核对）。
 #    WH_MOUSE_LL 在 UAC 安全桌面收不到事件（本程序自己就有 runas 启动路径），漏掉一次
 #    WM_LBUTTONUP 就把镜像永久钉在 TRUE，贴边/拖放掀出整条链失灵到下一次真点击。
-$lm = [regex]::Match($src, 'static BOOL LBtnHeld\s*\(\s*void\s*\)\s*\{([^}]*)\}')
-if (-not $lm.Success) {
+$lm = $functions['LBtnHeld']
+if (-not $lm) {
     $fail += 'LBtnHeld() 不见了：左键镜像的唯一核对点（漏掉的 WM_LBUTTONUP 得有人发现）'
 } else {
-    $l0 = $lm.Index; $l1 = $lm.Index + $lm.Length
+    $l0 = $lm.Index; $l1 = $lm.End
     foreach ($m in [regex]::Matches($src, '\bs_lbtnDown\b')) {
         $line = ($src.Substring(0, $m.Index) -split "`n").Count
         $ls   = $src.LastIndexOf("`n", [Math]::Max(0, $m.Index - 1)) + 1
@@ -750,10 +703,9 @@ if (-not $km.Success -or $km.Value -notmatch '%7C' -or $km.Value -notmatch '%25'
 $spans = @()
 if ($km.Success) { $spans += ,@($km.Index, ($km.Index + $km.Length)) }   # 表本身就在写 '|'
 foreach ($f in 'SplitField', 'EscField', 'UnescField') {
-    $m = [regex]::Match($src, "\b$f\s*\([^;]*?\)\s*\{")
-    if (-not $m.Success) { $fail += "$f 不见了：转义/切字段的唯一实现点" ; continue }
-    $e = $src.IndexOf("`n}", $m.Index)
-    $spans += ,@($m.Index, ($(if ($e -lt 0) { $src.Length } else { $e })))
+    $fn = $functions[$f]
+    if (!$fn) { $fail += "$f 不见了：转义/切字段的唯一实现点"; continue }
+    $spans += ,@($fn.Index, $fn.End)
 }
 foreach ($m in [regex]::Matches($src, "L'\|'")) {
     $line = ($src.Substring(0, $m.Index) -split "`n").Count
@@ -766,9 +718,7 @@ foreach ($m in [regex]::Matches($src, "L'\|'")) {
     if (-not $in) { $fail += "L$line 别处手写了 '|' 分隔符：切成/拼行只走 SplitField / EscField" }
 }
 foreach ($f in 'EscField', 'UnescField') {
-    $m = [regex]::Match($src, "static [A-Za-z *]+\s+$f\s*\([^)]*\)\s*\{([^}]*)\}")
-    if (-not $m.Success) { continue }
-    if ($m.Groups[1].Value -notmatch '\.code') { $fail += "$f 没拿表里的 .code 做编码/解码：编码/解码各记一遍就补出存得进读不回的坑" }
+    if ((Get-Body $f) -notmatch '\.code') { $fail += "$f 没拿表里的 .code 做编码/解码：编码/解码各记一遍就补出存得进读不回的坑" }
 }
 
 # 28 人工验证清单不得悬空：`docs/MANUAL.md` 里反引号中的标识符必须在代码里真存在，
@@ -876,7 +826,7 @@ if ($src -notmatch 'g_scrollMemo\[g_nGroups\] = 0;') {
 # 33 直启必须带工作目录：`CreateRun` 在调用方没给时回退到目标自己的目录，shell 兜底
 #    也要带上同一个目录。继承我们的 CWD 是静默错结果——自启时 CWD 是 System32，
 #    便携程序会在 System32 里找自己旁边的配置、`cmd /c x.bat` 的相对路径也会落错
-if ($src -notmatch 'static const WCHAR \*DirOf\(') {
+if (!$functions.ContainsKey('DirOf')) {
     $fail += '找不到 DirOf（目标目录的唯一算出点）'
 }
 if ($src -notmatch 'if \(!work\[0\]\) work = DirOf\(exe, dir, ACNT\(dir\)\);') {
@@ -943,26 +893,26 @@ if ($src -notmatch 'HWND other = \(owner == g_hwnd\)' -or
 # 37 拖面板贴边改的是 g_dock 本身，而「贴边唤出」的选中态是绘制出来的（PillOn），
 #    不会跟变量走。设置页开着（它非模态，面板一直能用）时把标题栏拖到屏幕边缘，
 #    磁盘上已是 Dock=1、胶囊还停在旧选中，两套说法维持到下次打开设置页
-$dockBody = [regex]::Match($src, '(?s)static void SettleDocked\(void\)\s*(.*?)\r?\n\}').Groups[1].Value
+$dockBody = Get-Body SettleDocked
 if ($dockBody -notmatch 'RefreshSettings\(\)') {
     $fail += 'SettleDocked 改 g_dock 后未刷新设置页胶囊'
 }
 # 38 模态框按 owner 居中摆：面板贴边停靠又很短时（贴下沿、几条）owner 中心就在屏幕下
 #    三分之一，算出来的框会压到任务栏下面/屏幕外——底下那排按钮点不到。小屏实测右 94px /
 #    下 79px。收边必须过 FitRectToWorkArea（面板自己也是这么收的）
-$popBody = [regex]::Match($src, '(?s)static HWND CreateCenteredPopup\(.*?\r?\n\}').Value
+$popBody = Get-Body CreateCenteredPopup
 if ($popBody -notmatch 'FitRectToWorkArea\(') {
     $fail += 'CreateCenteredPopup 没把居中后的框收进工作区（面板贴边时框会出屏）'
 }
 # 39 标题栏菜单把「重做」嵌在「有撤销」里：撤销到底后 g_undoN==0 而 g_redoN==1，
 #    这一项就没了（同一时刻格子弹的菜单里还有）。两项必须各自独立判断，缩进也得同级——
 #    同一张菜单里两个 &R 还争一个助记符（格子属性/重做），后者永远选不到
-$tmBody = [regex]::Match($src, '(?s)static void ShowTitleMenu\(void\)\s*(.*?)\r?\n\}').Groups[1].Value
+$tmBody = Get-Body ShowTitleMenu
 if ($tmBody -notmatch '(?m)^ {4}if \(g_undoN\) AppendMenuW\(m, MF_STRING, IDM_UNDO' -or
     $tmBody -notmatch '(?m)^ {4}if \(g_redoN\) AppendMenuW\(m, MF_STRING, IDM_REDO') {
     $fail += 'ShowTitleMenu 的撤销/重做不再同级独立判断（撤销到底后菜单里没有重做）'
 }
-$cmBody = [regex]::Match($src, '(?s)static void ShowCellMenu\(int vi\)\s*(.*?)\r?\n\}').Groups[1].Value
+$cmBody = Get-Body ShowCellMenu
 $mnem = [regex]::Matches($cmBody, 'IDM_\w+, L"[^"]*?\(&([A-Za-z])\)') | ForEach-Object { $_.Groups[1].Value.ToUpper() }
 $dup = $mnem | Group-Object | Where-Object { $_.Count -gt 1 }
 if ($dup) {
@@ -972,7 +922,7 @@ if ($dup) {
 #    后立刻 nc=c-1=-1 撞上越界返回：左/上按了没反应，右/下还跳过第 0 格，而回车只启动
 #    悬停格——键盘完全没法从零起步（同一段里的 Home/End/翻页却能，所以这是不一致，
 #    不是设计）。断言只认顺序：「无悬停只建立不多走」那份赋值必须在越界返回之前
-$kbBody = [regex]::Match($src, '(?s)static void OnKeyDown\(WPARAM w\)\s*(.*?)\r?\n\}').Groups[1].Value
+$kbBody = Get-Body OnKeyDown
 $iFresh = $kbBody.IndexOf('if (fresh) nc = 0;')
 $iBound = $kbBody.IndexOf('if (nc < 0 || nc > navMax) return;')
 if ($iFresh -lt 0 -or $iBound -lt 0 -or $iFresh -gt $iBound) {
@@ -981,7 +931,7 @@ if ($iFresh -lt 0 -or $iBound -lt 0 -or $iFresh -gt $iBound) {
 # 41 键盘自动重复 30ms 一发，而面板要等新进程抢焦点（或移出自动隐藏）才收起：实测按住
 #    回车 400ms 把同一格开了 4 次。LaunchView 必须对“同一格 + 600ms”去抖；换格不受
 #    限制，否则“方向键选下一个再回车”这种正常连操会被逮住
-$lvBody = [regex]::Match($src, '(?s)static void LaunchView\(int vi\)\s*(.*?)\r?\n\}').Groups[1].Value
+$lvBody = Get-Body LaunchView
 if ($lvBody -notmatch 'vi == lastVi' -or $lvBody -notmatch 'lastVi = vi' -or
     $lvBody -notmatch 'lastAt = now') {
     $fail += 'LaunchView 没有同一格的启动去抖（按住回车/数字键会把同一个程序开两遍）'
@@ -990,7 +940,7 @@ if ($lvBody -notmatch 'vi == lastVi' -or $lvBody -notmatch 'lastVi = vi' -or
 #    （"C:\a\"）的项目，名字段为空——面板上就是一格没字的砖，图标还在、
 #    悬停文字变成“ · 常用”。兜底必须写在 NameFromPath 里（唯一取名处），
 #    不许分叉到各调用方去各自补
-$nfBody = [regex]::Match($src, '(?s)static void NameFromPath\(const WCHAR \*path, WCHAR \*out, int cch\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$nfBody = Get-Body NameFromPath
 if ($nfBody -notmatch 'if \(!out\[0\]\) \{' -or $nfBody -notmatch 'out\[--m\] = 0') {
     $fail += 'NameFromPath 缺“空名字退回路径”的兜底（盘根/尾随分隔符会变成无名格子）'
 }
@@ -998,18 +948,18 @@ if ($nfBody -notmatch 'if \(!out\[0\]\) \{' -or $nfBody -notmatch 'out\[--m\] = 
 #    的路径是好的、名字却空，仍然是一格没字的砖。条目文字只有一个入口 ItemSetText
 #    （新建/换目标/粘贴/ini 读入四处都过它），兜底要落在那里——不许各调用方各自补。
 #    分组名同理：G0= 空一个，页签就看不见，点了也不知在哪页
-$istBody = [regex]::Match($src, '(?s)static void ItemSetText\(Item \*it.*?\r?\n\}').Value
+$istBody = Get-Body ItemSetText
 if ($istBody -notmatch 'if \(!it->name\[0\] && it->path\[0\]\) NameFromPath') {
     $fail += 'ItemSetText 没有“有路径却没名字就取路径名”的兜底（手改配置 N= 留空会成无名格子）'
 }
-$gsnBody = [regex]::Match($src, '(?s)static void GroupSetName\(int gi, const WCHAR \*name\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$gsnBody = Get-Body GroupSetName
 if ($gsnBody -notmatch 'L"未命名"') {
     $fail += 'GroupSetName 允许空分组名（G0= 留空就是一个看不见的页签）'
 }
 # 44 滚位备忘录 g_scrollMemo 按分组号存“这一组上次看到哪”。删组那条路已经搬了
 #    memo（R？的注释写着“否则剩下的组全继承邻组的滚动位置”），拖动排序却只搬
 #    g_groups——同一个坑的另一半：排完序两组就互换了滚动位置，切组时跳到别人的位置
-$mgBody = [regex]::Match($src, '(?s)static void MoveGroup\(int from, int to\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$mgBody = Get-Body MoveGroup
 if ($mgBody -notmatch 'g_scrollMemo\[from\]' -or $mgBody -notmatch 'g_scrollMemo\[to\] = memo') {
     $fail += 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo（拖动排序后两组互换滚动位置）'
 }
@@ -1018,20 +968,19 @@ if ($mgBody -notmatch 'g_scrollMemo\[from\]' -or $mgBody -notmatch 'g_scrollMemo
 #    曾有多处只刷了卡片：滚轮滚走内容后，标题一直停在旧条目名上，回车启动的是新
 #    条目。收敛到 RefreshHoverView（内部 UpdateHoverText + RefreshCard），四处视图
 #    变更点全部只许走它
-$rhvBody = [regex]::Match($src, '(?s)static void RefreshHoverView\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$rhvBody = Get-Body RefreshHoverView
 if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'RefreshCard\(\)') {
     $fail += 'RefreshHoverView 没有同时重算悬停文字与卡片（两样必须一起刷）'
 }
 $viewSites = @{
-    'ApplyCellBase' = '(?s)static void ApplyCellBase\(int v\)\s*\{(.*?)\r?\n\}'
-    'DeleteGroup'   = '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}'
-    'TIMER_SCROLL'  = '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if'
-    '回顶'           = '(?s)if \(g_scroll \|\| g_scrollTo\) \{(.*?)\r?\n            \}'
-    'OnLButtonUp'   = '(?s)static BOOL OnLButtonUp\(void\)\s*\{(.*?)\r?\n\}'
-    'DropFinish'    = '(?s)static void DropFinish\(HWND h, const DropCtx \*c\)\s*\{(.*?)\r?\n\}'
+    'TIMER_SCROLL' = [regex]::Match((Get-Body OnTimer), '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if').Groups[1].Value
+    '回顶' = [regex]::Match((Get-Body OnLButtonDown), '(?s)if \(g_scroll \|\| g_scrollTo\) \{(.*?)\r?\n            \}').Groups[1].Value
+}
+foreach ($name in 'ApplyCellBase', 'DeleteGroup', 'OnLButtonUp', 'DropFinish') {
+    $viewSites[$name] = Get-Body $name
 }
 foreach ($k in $viewSites.Keys) {
-    $body = [regex]::Match($src, $viewSites[$k]).Groups[1].Value
+    $body = $viewSites[$k]
     if ($body -notmatch 'RefreshHoverView\(\)') {
         $fail += "$k 视图变了却没走 RefreshHoverView（悬停文字停在旧条目名上）"
     }
@@ -1039,11 +988,11 @@ foreach ($k in $viewSites.Keys) {
 # 45 的另一半：数据变更（增/删/换/互换）走 SyncAndSave——它体内就是这两样加落盘。
 # 只 SaveConfig 就等于只存盘不收尾：删掉的可能正是悬停格，屏幕上还画着死条目、
 # 标题写着它的名字，而回车启动的是顺移上来的下一个
-$ssBody = [regex]::Match($src, '(?s)static void SyncAndSave\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$ssBody = Get-Body SyncAndSave
 if ($ssBody -notmatch 'UpdateHoverText\(\)' -or $ssBody -notmatch 'RefreshCard\(\)') {
     $fail += 'SyncAndSave 没有同时重算悬停文字与卡片（数据变更的统一收尾缺一半）'
 }
-$sweepBody = [regex]::Match($src, '(?s)static void SweepCmd\(void\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$sweepBody = Get-Body SweepCmd
 if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAndSave\(\)') {
     $fail += 'SweepCmd 清了失效项却不收尾（屏幕留着死条目、悬停文字写着它）'
 }
@@ -1052,29 +1001,18 @@ if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAnd
 #    的是“撤销把上一个也撤了”），Ctrl+Y 同理。条目/分组的入口逐个点名：漏压栈 = 一次
 #    数据改动没有退路，不是少个便利功能。视图变更（滚动/缩放/主题/贴边）不在此表：
 #    它们不在快照里，压了反而多出一层空撤销
-$undoSites = @{
-    'InsertSlotAt'       = '(?s)static void InsertSlotAt\(int vi\)\s*\{(.*?)\r?\n\}'
-    'ClearSlotAt'        = '(?s)static void ClearSlotAt\(int vi\)\s*\{(.*?)\r?\n\}'
-    'DeleteSlotAt'       = '(?s)static void DeleteSlotAt\(int vi\)\s*\{(.*?)\r?\n\}'
-    'PruneInvalidItems'  = '(?s)static BOOL PruneInvalidItems\(void\)\s*\{(.*?)\r?\n\}'
-    'PasteItemAt'        = '(?s)static void PasteItemAt\(int ii, const ClipItem \*ci\)\s*\{(.*?)\r?\n\}'
-    'MoveGroup'          = '(?s)static void MoveGroup\(int from, int to\)\s*\{(.*?)\r?\n\}'
-    'NewGroup'           = '(?s)static void NewGroup\(void\)\s*\{(.*?)\r?\n\}'
-    'DeleteGroup'        = '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}'
-    'HandleDroppedFiles' = '(?s)static int HandleDroppedFiles\(HWND h, HDROP hd, POINT p, UINT nf\)\s*\{(.*?)\r?\n\}'
-    'ShowCellMenu'       = '(?s)static void ShowCellMenu\(int vi\)\s*\{(.*?)\r?\n\}'
-    'ShowGroupMenu'      = '(?s)static void ShowGroupMenu\(int gi\)\s*\{(.*?)\r?\n\}'
-    'OnLButtonUp'        = '(?s)static BOOL OnLButtonUp\(void\)\s*\{(.*?)\r?\n\}'
-}
-foreach ($k in $undoSites.Keys) {
-    $body = [regex]::Match($src, $undoSites[$k]).Groups[1].Value
+$undoSites = @('InsertSlotAt', 'ClearSlotAt', 'DeleteSlotAt', 'PruneInvalidItems', 'PasteItemAt',
+               'MoveGroup', 'NewGroup', 'DeleteGroup', 'HandleDroppedFiles', 'ShowCellMenu',
+               'ShowGroupMenu', 'OnLButtonUp')
+foreach ($k in $undoSites) {
+    $body = Get-Body $k
     # 落位核心在 DropApply 里按条懒压栈（整批一条都不收就不占撤销层），所以调 DropApply
     # 也算——但它自己必须真的压，否则这里就成了空转（下面是它的一句对账）
     if ($body -notmatch 'UndoPush\(\)' -and $body -notmatch 'DropApply\(') {
         $fail += "$k 改了快照里的状态却没压撤销栈（Ctrl+Z 会越过它去撤上一次）"
     }
 }
-$dropApplyBody = [regex]::Match($src, '(?s)static BOOL DropApply\(DropCtx \*c(.*?)\r?\n\}').Groups[1].Value
+$dropApplyBody = Get-Body DropApply
 if ($dropApplyBody -notmatch 'UndoPush\(\)') {
     $fail += 'DropApply 落位前没压撤销栈（Ctrl+Z 会越过整批拖放去撤上一次）'
 }
@@ -1090,7 +1028,7 @@ if ($gnWrites.Count -ne 1 -or $gsnBody -notmatch 'wcpy\(g_groups\[gi\]\.name') {
 #    滚到底、删到只剩两组，侧栏每行都画在窗口上方（看着像分组全没了），点空白还会命中
 #    原先看不见的那一行。写 g_grpScroll 的地方逐个点名：白名单外的写入点直接报出来，
 #    新路径得自己记得钳
-$dgBody = [regex]::Match($src, '(?s)static void DeleteGroup\(int i\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$dgBody = Get-Body DeleteGroup
 if ($dgBody -notmatch 'ClampGrpScroll\(\)') {
     $fail += 'DeleteGroup 没钳侧栏滚动（删组后侧栏停在越界位：列表画到窗上方、点空白命中隐藏组）'
 }
@@ -1098,7 +1036,7 @@ if ($dgBody -notmatch 'ClampGrpScroll\(\)') {
 #    `.*?` 没有封在函数体内，于是它会一直往后猬，猬到后面另一个函数的同名成对调用上。
 #    R77 给 OnDpiChanged 加了同一对之后，这条就变成了「删掉 OnSize 的收钳也还是绿的」。
 #    现在按函数体取，和 53 同一个形状。)
-$osBody = [regex]::Match($src, '(?s)static void OnSize\(HWND h, LPARAM l\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$osBody = Get-Body OnSize
 if ($osBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
     $fail += 'OnSize 不再同时钳两个滚动区（窗口一变高，侧栏就停在越界位）'
 }
@@ -1131,7 +1069,7 @@ $igWrites = [regex]::Matches($src, 'g_items\[[^\]]+\]\.group\s*=[^=]')
 if ($igWrites.Count -ne 1) {
     $fail += "条目换组有 $($igWrites.Count) 处裸写，应只走 ItemSetGroup（它顺手作废视图缓存）"
 }
-$isgBody = [regex]::Match($src, '(?s)static void ItemSetGroup\(int ii, int group\)\s*\{(.*?)\r?\n\}').Groups[1].Value
+$isgBody = Get-Body ItemSetGroup
 if ($isgBody -notmatch 'ViewDirty\(\)') {
     $fail += 'ItemSetGroup 改了归属却没作废视图缓存（视图停在旧成员表上）'
 }
@@ -1141,11 +1079,11 @@ if ($isgBody -notmatch 'ViewDirty\(\)') {
 #    热键捕获框是例外（tabNav=FALSE）：它自己吃 WM_KEYDOWN，所以 Esc 必须自己处理。
 #    这两处都不是我们自己写的逻辑，一旦被“简化”掉，回车/Esc 就静默失效——
 #    画面门禁第 4 条从真实对话框上验这一条（tests/pixels.ps1）
-$rmBody = [regex]::Match($src, '(?s)static HWND RunModal\((.*?)\r?\n\}').Groups[1].Value
+$rmBody = Get-Body RunModal
 if ($rmBody -notmatch 'if \(!tabNav \|\| !IsDialogMessageW\(dlg, &msg\)\)') {
     $fail += 'RunModal 没把 IsDialogMessage 接上（模态框的 Tab/回车/Esc 全没了）'
 }
-$capBody = [regex]::Match($src, '(?s)static LRESULT CALLBACK CapProc\((.*?)\r?\n\}').Groups[1].Value
+$capBody = Get-Body CapProc
 if ($capBody -notmatch 'vk == VK_ESCAPE') {
     $fail += '热键捕获框没有 Esc 分支（按 Esc 出不去，只剩标题栏 X）'
 }
@@ -1163,7 +1101,7 @@ if ($src -notmatch 'EM_SETLIMITTEXT, \(WPARAM\)\(c->f\[i\]\.cch - 1\)') {
 }
 
 # 51 只有原子保存成功才能清除脏位。写入、刷盘和替换失败都归同一条重试路径。
-$saveBody = [regex]::Match($src, '(?s)static void SaveConfig\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$saveBody = Get-Body SaveConfig
 if ($saveBody -notmatch 'if \(!TrySaveConfig\(\)\)\s*\{\s*CfgSaveFailed\(\);\s*return;\s*\}') {
     $fail += 'SaveConfig 保存失败没有走 CfgSaveFailed'
 }
@@ -1171,7 +1109,7 @@ if ([regex]::Matches($src, '(?m)^\s*(?!static\b)[^/\r\n]*\bg_cfgDirty\s*=\s*FALS
     $saveBody -notmatch 'g_cfgDirty = FALSE') {
     $fail += '仅 SaveConfig 成功后可以清除脏位'
 }
-$csfBody = [regex]::Match($src, '(?s)static void CfgSaveFailed\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$csfBody = Get-Body CfgSaveFailed
 if ($csfBody -notmatch 'g_cfgDirty = TRUE' -or $csfBody -notmatch 'Notify\(') {
     $fail += 'CfgSaveFailed 没有同时做到「置脏重试」与「告诉用户」'
 }
@@ -1180,18 +1118,18 @@ if ($csfBody -notmatch 'g_cfgDirty = TRUE' -or $csfBody -notmatch 'Notify\(') {
 #    用户分不清是满了还是坏了。粘贴那条还无条件回一句「已粘贴」——满格时给没发生的
 #    事盖章（与 R35 的空剪贴板、假的 COPY 回执同一个毛病）。所以三处都要有解释，
 #    且回执必须看返回值。装载路径不在此列：它装不下时另有 .bak 兜底
-$insBody = [regex]::Match($src, '(?s)static void InsertSlotAt\(int vi\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$insBody = Get-Body InsertSlotAt
 if ($insBody -notmatch 'NotifyItemsFull\(\)') {
     $fail += 'InsertSlotAt 到顶时静默返回（「在此插入格子」没反应也不说为什么）'
 }
-$pinBody = [regex]::Match($src, '(?s)static BOOL PasteItemNew\(const ClipItem \*ci\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$pinBody = Get-Body PasteItemNew
 if ($pinBody -notmatch 'NotifyItemsFull\(\)' -or $pinBody -notmatch 'return FALSE') {
     $fail += 'PasteItemNew 没把「满格」告诉调用方（会报粘贴成功而实际什么也没发生）'
 }
 if ($src -notmatch 'if \(ok\) NotifyFmt\(L"已粘贴') {
     $fail += 'Ctrl+V 的回执不再看返回值（回到了无条件「已粘贴」）'
 }
-$ngBody = [regex]::Match($src, '(?s)static void NewGroup\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$ngBody = Get-Body NewGroup
 if ($ngBody -notmatch 'NotifyFmt\(') {
     $fail += 'NewGroup 到顶时静默返回（新建分组没反应也不说为什么）'
 }
@@ -1201,7 +1139,7 @@ if ($ngBody -notmatch 'NotifyFmt\(') {
 #    一半跟着变」。而它在这台机器上**测不了**：只有一块 96dpi 显示器，且
 #    WM_DPICHANGED 的 lParam 是进程内 RECT 指针，跨进程塞不进去（塞了就是野指针）。
 #    所以这里是形状门禁：五个动作一个都不允许少。
-$dpiBody = [regex]::Match($src, '(?s)static void OnDpiChanged\(HWND h, WPARAM w, LPARAM l\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$dpiBody = Get-Body OnDpiChanged
 if ($dpiBody -notmatch 'ScaleMetrics\(\);') { $fail += 'OnDpiChanged 不重算度量（标题栏/格宽/侧栏行高停在旧 DPI 上）' }
 if ($dpiBody -notmatch 'MakeFontsAndBrushes\(\);') { $fail += 'OnDpiChanged 不重建字体画刷（字号与边框停在旧 DPI 上）' }
 if ($dpiBody -notmatch 'UpdateCell\(\);') { $fail += 'OnDpiChanged 不重算栅格（列数/格宽用旧间距）' }
@@ -1217,11 +1155,11 @@ if ($dpiBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
 #    b) ItemSetGroup() 把条目挪出当前组（删组重编号 / 拖去别组）后视图变短，滚动上限
 #       跟着变小，而旧滚位没人收：整屏空白，要自己滚回去才看得见东西。
 #    这两条是同一个规矩的两次露头：换内容或换几何 → 重算派生。
-$ucBody = [regex]::Match($src, '(?s)static void UpdateCell\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$ucBody = Get-Body UpdateCell
 if ($ucBody -notmatch 'g_scroll = g_scroll / RowPitch\(\) \* RowPitch\(\);|AlignScrolls\(\);') {
     $fail += 'UpdateCell 不对齐滚动位（换行高后顶行被切一半，鼠标一路错位一行）'
 }
-$isgBody = [regex]::Match($src, '(?s)static void ItemSetGroup\(int ii, int group\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$isgBody = Get-Body ItemSetGroup
 if ($isgBody -notmatch 'ViewDirty\(\);\s*\r?\n(?:\s*//.*\r?\n)*\s*ClampScroll\(\);') {
     $fail += 'ItemSetGroup 不收钳滚动位（条目被挪走后整屏空白）'
 }
@@ -1254,18 +1192,18 @@ foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..\tests') -Filter *.ps1 
 #    当前值、缓动目标、切组备忘（撤销快照里存的也是备忘）。R78 只对齐了当前值，
 #    结果是“拉宽→切组”把旧行距的值恢复回来，首行被切一半且永久错位。
 #    所以口径只能有一个实现（AlignScrolls），两个入口都必须走它，它自己必须覆盖三份。
-$asBody = [regex]::Match($src, '(?s)static void AlignScrolls\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$asBody = Get-Body AlignScrolls
 if ($asBody -notmatch 'g_scrollMemo\[') {
     $fail += 'AlignScrolls 没对齐切组备忘（拉宽后切组/撤销会把旧行距的滚位恢复回来）'
 }
 if ($asBody -notmatch 'g_scrollTo') {
     $fail += 'AlignScrolls 没对齐缓动目标（缓动结束会停在半行）'
 }
-$ucBody = [regex]::Match($src, '(?s)static void UpdateCell\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$ucBody = Get-Body UpdateCell
 if ($ucBody -notmatch 'AlignScrolls\(\);') {
     $fail += 'UpdateCell 没走 AlignScrolls（行距变了只对当前滚位不碰备忘）'
 }
-$urBody = [regex]::Match($src, '(?s)static void SnapLoad\(const BYTE \*r\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
+$urBody = Get-Body SnapLoad
 if ($urBody -notmatch 'AlignScrolls\(\);\s*\r?\n\s*ClampScroll\(\);') {
     $fail += 'SnapLoad 没在恢复备忘前对齐行距（撤销一次就栽回半行滚位）'
 }
@@ -1273,14 +1211,11 @@ if ($urBody -notmatch 'AlignScrolls\(\);\s*\r?\n\s*ClampScroll\(\);') {
 # 67 探针不许自带产品副本。libtest/rdlinetest/nametest 曾经各自抄了一份 wcpy/RdLine/NameFromPath
 #    来测——于是产品改了、探针照样绿（R104 真在 RdLine 里找到一处：超长行整行变成空字符串）。
 #    规矩：没有 include 产品文件的探针，不得定义与产品同名的 static 函数。
-$prodNames = [regex]::Matches($src, '(?m)^static [A-Za-z_][\w \*]*?\b([A-Za-z_]\w*)\s*\(') |
-    ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 foreach ($tf in Get-ChildItem (Join-Path $root 'tests\*.c')) {
     $tt = [IO.File]::ReadAllText($tf.FullName)
     if ($tt -match '#include\s+"\.\./claunch\.c"') { continue }
-    $own = [regex]::Matches($tt, '(?m)^static [A-Za-z_][\w \*]*?\b([A-Za-z_]\w*)\s*\(') |
-        ForEach-Object { $_.Groups[1].Value }
-    $dup = @($own | Where-Object { $prodNames -contains $_ })
+    $own = (Get-SourceIndex $tt).Functions.Keys
+    $dup = @($own | Where-Object { $functions.ContainsKey($_) })
     if ($dup.Count -gt 0) {
         $fail += "$($tf.Name) 没 include 产品却自带产品实现（测的是副本）：$($dup -join ', ')"
     }

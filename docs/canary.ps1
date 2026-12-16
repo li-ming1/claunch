@@ -204,6 +204,10 @@ $canaries = @(
 @{ N = '54 换组不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = "只是派生的第二样是滚位`r`n    ClampScroll();"; Rep = '只是派生的第二样是滚位（雷）'; E = 'ItemSetGroup 不收钳滚动位' }
 @{ N = '55 移动鼠标不等空闲'; M = 'replace'; F = 'tests/pixels.ps1'; Find = '    Wait-UserIdle'; Rep = ''; E = '会移动物理鼠标却不等用户空闲' }
 # 56 的雷：把函数改个名。以前这会让 Match 失败→函数体变空串→所有 -notmatch 全过→全绿
+@{ N = '72 单行环路'; M = 'replace'; F = 'claunch.c'; Find = 'static int AlphaMax(void) { return'; Rep = 'static int AlphaMax(void) { StepFade(); return'; E = '调用环' }
+@{ N = '72 直接递归'; M = 'replace'; F = 'claunch.c'; Find = 'static int AlphaMax(void) { return'; Rep = 'static int AlphaMax(void) { AlphaMax(); return'; E = '调用环' }
+@{ N = '72 跨段循环'; M = 'replace'; F = 'claunch.c'; Find = '    if (!g_hwnd) return;'; Rep = '    SyncAndSave(); if (!g_hwnd) return;'; E = '调用环' }
+@{ N = '72 指针返回值'; M = 'replace'; F = 'claunch.c'; Find = '    BYTE *base = (BYTE *)HeapAlloc('; Rep = '    SnapSave(); BYTE *base = (BYTE *)HeapAlloc('; E = '调用环' }
 @{ N = '56 函数改名后摘取式空转'; M = 'replace'; F = 'claunch.c'; Find = 'static void UpdateCell(void)'; Rep = 'static void UpdateCellX(void)'; E = '摘取式没命中' }
 # 57 的雷：AlignScrolls 不再对切组备忘递归对齐——R78 只修了当前滚位，拉宽后切组首行依旧被切
 @{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }

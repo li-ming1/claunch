@@ -20,19 +20,3 @@ function Get-InvariantNumbers {
                 Sort-Object -Unique)
     [pscustomobject]@{ Nums = $nums; Aliens = $aliens }
 }
-
-# 「什么算一个函数」的唯一解析处。R112：覆盖图（tools/covermap.ps1）与不变量 12 各自
-# 写一条正则就会重演 R102 的两份口径——覆盖图说“这个函数没人测”、不变量说“这个函数的
-# 容量参数没检查”，两边却认的是不同的集合。一条正则，两个用户，存这里。
-# 只收 `static` 定义（`^static …(` ）：非 static 的只有 wWinMain 与 DllGetClassObject 类入口。
-function Get-SourceFunctions {
-    param([Parameter(Mandatory)][string]$Src)
-    foreach ($m in [regex]::Matches($Src, '(?m)^static\s+[^;{(]*?\b(\w+)\s*\(([^)]*)\)\s*\{')) {
-        [pscustomobject]@{
-            Name   = $m.Groups[1].Value
-            Params = $m.Groups[2].Value
-            Index  = $m.Index
-            Line   = ($Src.Substring(0, $m.Index) -split "`n").Count
-        }
-    }
-}
