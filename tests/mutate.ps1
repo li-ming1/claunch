@@ -149,26 +149,42 @@ function Edit-Mutation([string]$Text, [string]$Find, [string]$Replacement) {
     return $result
 }
 
+function Build-Mutation {
+    $build = & pwsh -NoProfile -File (Join-Path $work 'build.ps1') 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "编译失败`n$build" }
+}
+
+function Invoke-MutationTest([string]$TestName) {
+    if ($TestName -like 'probes*') {
+        $which = if ($TestName.Contains(':')) { $TestName.Split(':')[1] } else { 'seqtest' }
+        $out = & pwsh -NoProfile -File (Join-Path $work 'tests/run.ps1') -Only $which 2>&1 | Out-String
+    } else {
+        $out = & pwsh -NoProfile -File (Join-Path $work "tests/$TestName.ps1") 2>&1 | Out-String
+    }
+    [pscustomobject]@{ Code = $LASTEXITCODE; Output = $out }
+}
+
 $bad = 0
 $work = New-TestCopy $root
 try {
     $sourcePath = Join-Path $work 'claunch.c'
     $src = [IO.File]::ReadAllText($sourcePath)
+    # 各类测试只需在同一个原版上跑一次。已有断言失败不能算变异命中。
+    Build-Mutation
+    foreach ($testName in $selected.T | Sort-Object -Unique) {
+        $baseline = Invoke-MutationTest $testName
+        if ($baseline.Code -ne 0) { throw "$testName 基线失败，退出码 $($baseline.Code)`n$($baseline.Output)" }
+    }
     foreach ($m in $selected) {
         Write-Host "== $($m.N) =="
         try {
             $new = Edit-Mutation $src $m.Find $m.Rep
             if ($m.ContainsKey('Find2')) { $new = Edit-Mutation $new $m.Find2 $m.Rep2 }
             [IO.File]::WriteAllText($sourcePath, $new, $utf8)
-            $build = & pwsh -NoProfile -File (Join-Path $work 'build.ps1') 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) { throw "变异后编译失败`n$build" }
-            if ($m.T -like 'probes*') {
-                $which = if ($m.T.Contains(':')) { $m.T.Split(':')[1] } else { 'seqtest' }
-                $out = & pwsh -NoProfile -File (Join-Path $work 'tests/run.ps1') -Only $which 2>&1 | Out-String
-            } else {
-                $out = & pwsh -NoProfile -File (Join-Path $work "tests/$($m.T).ps1") 2>&1 | Out-String
-            }
-            $rc = $LASTEXITCODE
+            Build-Mutation
+            $result = Invoke-MutationTest $m.T
+            $rc = $result.Code
+            $out = $result.Output
             $hits = @($out -split '\r?\n' | Where-Object { $_ -match '^FAIL' })
             if ($m.Why) {
                 if ($rc -ne 0) { throw "等价变异意外失败，退出码 $rc`n$out" }

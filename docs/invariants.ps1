@@ -1320,6 +1320,13 @@ $mutationSource = [IO.File]::ReadAllText((Join-Path $root 'tests/mutate.ps1'))
 if ($mutationSource -notmatch '\$sourcePath = Join-Path \$work ''claunch\.c''' -or $mutationSource -match 'WriteAllText\(\(Join-Path \$root') {
     $fail += '行为变异必须写副本里的 claunch.c'
 }
+if ($mutationSource -notmatch 'if \(\$baseline\.Code -ne 0\) \{ throw') {
+    $fail += '行为变异必须验证基线'
+}
+$canarySource = [IO.File]::ReadAllText((Join-Path $root 'docs/canary.ps1'))
+if ($canarySource -notmatch '(?m)^\s*if \(\$baseline\.Count\) \{' -or $canarySource -notmatch '\$baseline = @\(Get-CheckFailures') {
+    $fail += '架构变异必须验证基线'
+}
 if ($mutationSource -notmatch 'if \(\$LASTEXITCODE -ne 0\) \{ throw' -or $mutationSource -notmatch '\$rc -eq 1 -and \$m.E') {
     $fail += '行为变异必须检查编译结果和预期断言'
 }

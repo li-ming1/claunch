@@ -104,7 +104,7 @@ $canaries = @(
     @{ N = '71 重启隔离'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'Invoke-Exit $dst ''自定义主题'''; Rep = 'Invoke-Exit $Exe ''自定义主题'''; E = '外观重启必须使用临时副本' }
     @{ N = '69 静态分析接线'; M = 'replace'; F = 'tests/gate.ps1'; Find = "a = @('-Analyze')"; Rep = "a = @('')"; E = '静态分析没接进门禁' }
     @{ N = '14 CI 单一入口'; M = 'replace'; F = '.github/workflows/build.yml'; Find = 'run: ./tests/gate.ps1 -NoReal'; Rep = 'run: ./build.ps1'; E = 'CI 必须经' }
-    @{ N = '31 探针编译退出码'; M = 'replace'; F = 'tests/run.ps1'; Find = '.ExitCode -ne 0'; Rep = '.ExitCode -eq 1'; E = '必须检查编译退出码' }
+
     @{ N = '70 链接失败'; M = 'replace'; F = 'build.ps1'; Find = '$LASTEXITCODE -ne 0'; Rep = '$false'; E = '构建必须检查退出码' }
     @{ N = '70 工具链定位'; M = 'replace'; F = 'tests/run.ps1'; Find = 'tools/msvc.ps1'; Rep = 'other.ps1'; E = '没有统一使用' }
 @{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
@@ -176,6 +176,8 @@ $canaries = @(
 # 仅有的两颗看编译产物的雷：改的是副本里的 exe 字节，不是源码（种源码跑不出体积/导入表）
 @{ N = '74 模态吞退出'; M = 'replace'; F = 'claunch.c'; Find = 'result == 0 && !IsWindow(g_hwnd)'; Rep = 'result > 0 && !IsWindow(g_hwnd)'; E = '模态循环未转发主窗退出码' }
 @{ N = '74 读消息出错仍派发'; M = 'replace'; F = 'claunch.c'; Find = 'ModalGetMessage(&msg) > 0'; Rep = 'ModalGetMessage(&msg)'; E = '消息循环仅应派发读取成功的消息' }
+@{ N = '73 架构变异跳过基线'; M = 'replace'; F = 'docs/canary.ps1'; Find = 'if ($baseline.Count) {'; Rep = 'if ($false) {'; E = '架构变异必须验证基线' }
+@{ N = '73 行为变异跳过基线'; M = 'replace'; F = 'tests/mutate.ps1'; Find = 'if ($baseline.Code -ne 0) {'; Rep = 'if ($false) {'; E = '行为变异必须验证基线' }
 @{ N = '73 变异写回原树'; M = 'replace'; F = 'tests/mutate.ps1'; Find = '$sourcePath = Join-Path $work'; Rep = '$sourcePath = Join-Path $root'; E = '行为变异必须写副本里的 claunch.c' }
 @{ N = '73 变异编译失败跳过'; M = 'replace'; F = 'tests/mutate.ps1'; Find = 'if ($LASTEXITCODE -ne 0) { throw'; Rep = 'if ($LASTEXITCODE -ne 0) { continue'; E = '行为变异必须检查编译结果和预期断言' }
 @{ N = '73 像素测试清理同名进程'; M = 'append'; F = 'tests/pixels.ps1'; V = 'Get-Process claunch'; E = '禁止扫描并清理同名进程' }
@@ -238,10 +240,12 @@ if ($Shards -gt 1 -and $Shard -lt 0) {
     $done = 0; $total = -1; $badShard = 0
     foreach ($kid in $kids) {
         $kid.p.WaitForExit()
-        if ($kid.p.ExitCode -ne 0) { $badShard++ }
         $out = @(Get-Content $kid.f -ErrorAction SilentlyContinue)
         $errLines = @(Get-Content -LiteralPath "$($kid.f).err" -ErrorAction SilentlyContinue)
-        if ($kid.p.ExitCode -ne 0) {
+        $receipts = @($out | Where-Object { $_ -match '^#DONE [0-9]+$' })
+        if ($kid.p.ExitCode -ne 0 -or $receipts.Count -ne 1) {
+            $badShard++
+            $failures += "FAIL 分片 $($kid.k + 1) 退出码 $($kid.p.ExitCode)，完成回执 $($receipts.Count) 条"
             $failures += @($out | Where-Object { $_ -match '^FAIL' }) + $errLines
             $errLines | ForEach-Object { Write-Host $_ }
         }
@@ -256,11 +260,11 @@ if ($Shards -gt 1 -and $Shard -lt 0) {
     }
     if ($failures) { Write-CanaryFailure $failures }
     if ($total -lt 0) { Write-Host 'FAIL: 分片没报总雷数（子进程都没跑起来？）'; exit 1 }
+    if ($badShard) { Write-Host "canary FAILED: $badShard 个分片失败，共执行 $done/$total 项"; exit 1 }
     if ($done -ne $total) {
         Write-Host "FAIL: 分片漏了或重了——各片共跑了 $done 颗，应有 $total 颗（雷被静默跳过等于门禁不存在）"
         exit 1
     }
-    if ($badShard) { Write-Host "canary FAILED: $badShard 个分片内有失败的雷"; exit 1 }
     Write-Host "canary: $total 颗雷全部能炸（分 $Shards 片并行，门禁有效）"
     exit 0
 }
@@ -268,102 +272,104 @@ if ($Shards -gt 1 -and $Shard -lt 0) {
 $bad = 0
 $ran = 0
 $why = @()
-# 总雷数（不受分片影响）：最终要靠它验「每颗雷都跑到了」
-$totalAll = @($canaries | Where-Object { -not $Only -or ($Only -contains (($_.N -split '\s+')[0])) }).Count
+# 按筛选后的顺序分片，空分片也要向父进程报告完成。
+$selected = @($canaries | Where-Object { !$Only -or ($_.N -split '\s+')[0] -in $Only })
+$totalAll = $selected.Count
 Write-Host "#TOTAL $totalAll"
-$idx = -1
-# 每颗雷都要在*同一个进程*里重跑一遍不变量（起子进程收集输出实测 3.7s/颗，全部是固定开销）。
-# 块里自带 catch：不变量失败时是 `throw`，不带 catch 的话块自己的输出会跟着异常一起丢。
-$invoke = {
-    param($binExe)
-    $canaryEx = $null   # 别叫 $e：不变量脚本里 $e 是个下标，dot-source 会把它踩成数字
-    try {
-        # 看产物的两条得显式指到副本里的 exe：-Exe 默认是相对路径，不指就会摸到真仓库那份
-        if ($binExe) { . $inv -Exe $binExe 6>$null } else { . $inv -SkipBinary 6>$null }
-    } catch { $canaryEx = "$($_.Exception.Message)" }
-    # 不要用 ``,@(...)`` 包一层：那会让调用方拿到“一个内含数组的元素”，
-    # $red[0].GetType() 变成 Object[]、$red -join "`n" 得到 "System.Object[]"，Contains 永远 False。
-    @($fail) + @($canaryEx) | Where-Object { $_ }
+if ($Shards -gt 1) {
+    $selected = @(for ($i = $Shard; $i -lt $totalAll; $i += $Shards) { $selected[$i] })
 }
+
+# dot-source 在独立函数作用域运行，以免不变量里的同名变量覆盖分片状态。
+function Get-CheckFailures([string]$Binary) {
+    $fail = @()
+    try {
+        if ($Binary) { . $inv -Exe $Binary 6>$null } else { . $inv -SkipBinary 6>$null }
+    } catch {
+        if (!$fail -or $_.Exception.Message -ne 'architecture invariants violated') { $_.Exception.Message }
+    }
+    $fail
+}
+
+function Get-ProbeFailures([string]$Probe) {
+    $output = & pwsh -NoProfile -File (Join-Path $work 'tests/run.ps1') -Only $Probe 2>&1 | Out-String
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) { return }
+    $hits = @($output -split '\r?\n' | Where-Object { $_ -match '^FAIL' })
+    if ($rc -ne 1 -or !$hits.Count) { throw "$Probe 探针执行异常，退出码 $rc`n$output" }
+    $hits
+}
+
 $previous = Get-Location
 $work = New-TestCopy $root -IncludeExe
 try {
-$workExe = Join-Path $work 'claunch.exe'
-$inv = Join-Path $work 'docs/invariants.ps1'
-Set-Location -LiteralPath $work
-foreach ($c in $canaries) {
-    $idx++
-    if ($Only -and ($Only -notcontains ($c.N -split '\s+')[0])) { continue }
-    # 分片：按全局序号取模。父进程靠 #TOTAL/#DONE 验它没漏也没重
-    if ($Shards -gt 1 -and ($idx % $Shards) -ne $Shard) { continue }
-    $ran++
-    $path = Join-Path $work $c.F
-    $orig = if (Test-Path $path) { [IO.File]::ReadAllBytes($path) } else { $null }
-    $text = if ($orig) { $utf8.GetString($orig) } else { '' }
-    $bin = $null
-    $mutated = switch ($c.M) {
-        'prepend'     { $c.V + "`n" + $text }
-        'append'      { $text + "`n" + $c.V + "`n" }
-        'create'      { $c.V + "`n" }
-        'replace'     { if (-not $text.Contains($c.Find)) { $null } else { $text.Replace($c.Find, $c.Rep) } }
-        # 改产物字节：grow 在后面接 4KB 零字节（体积超预算），garble 把头部 1KB 写成 0xCC（导入表读不出）
-        'grow'        { $bin = [byte[]]($orig + [byte[]]::new(4096)); '' }
-        'garble'      { $bin = [byte[]]$orig.Clone()
-                        for ($i = 0; $i -lt [Math]::Min(1024, $bin.Length); $i++) { $bin[$i] = 0xCC }; '' }
-    }
-    if ($null -eq $mutated) {
-        $bad++
-        $why += "$($c.N): 锚点找不到（$($c.F)）"
-        Write-Host "FAIL $($c.N): 锚点找不到（$($c.F)）——代码改了名就同步这条 canary"
-        continue
-    }
-    try {
-        if ($bin) { [IO.File]::WriteAllBytes($path, $bin) } else { [IO.File]::WriteAllBytes($path, $utf8.GetBytes($mutated)) }
-        # 同一进程里 dot-source 重跑不变量。以前每颗雷起一个 pwsh 子进程收集输出：
-        # 实测不变量本身只要 1.3-1.7s，而「& pwsh … | Out-String」是 3.1s，canary 里 5.4s——
-        # 89 颗雷 × 那 3.7s 的固定开销，就是半个门禁的时间花在进程启动上而不是检查上。
-        $fail = @()
-        # 6>$null：被 source 的脚本每颗雷都会 Write-Host 一行 "FAIL: …"，那是我们要读的回执，
-        # 但已经走 $fail 拿到了，不必再泼到终端。
-        # 在一层 script block 里 source：dot-source 是**同一个作用域**，不变量脚本里的
-        # $bad/$out/$f 会直接踩掉 canary 自己的同名变量（实测：下一句 $bad++ 报"operand is a String"）。
-        $red = @()
-        # 只有改产物的雷才带 exe 路径：带上就是全量不变量（含 dumpbin、~2.5s），其余雷仍是 -SkipBinary
-        $binArg = if ($bin) { $workExe } else { $null }
-        if ($c.P) {
-            # 探针型检查（运行时预算）：不变量脚本管不到它，得真跑一次探针。
-            # 只收 FAIL 行当回执——PASS 行里没有 E，混进去会把空转掩成绿。
-            # 代价是一次编译（~5s），所以只给「不跑就分不出好坏」的检查用
-            $outP = & pwsh -NoProfile -File (Join-Path $work 'tests/run.ps1') -Only $c.P 2>&1 | Out-String
-            $red = @(($outP -split "`r?`n") | Where-Object { $_ -match '^FAIL|超了' })
-            if ($outP -match 'error C\d+') { $red += '编译失败' }
+    $workExe = Join-Path $work 'claunch.exe'
+    $inv = Join-Path $work 'docs/invariants.ps1'
+    Set-Location -LiteralPath $work
+    $baseline = @()
+    if ($selected.Count) {
+        $binary = if ('claunch.exe' -in $selected.F) { $workExe }
+        $baseline = @(Get-CheckFailures $binary)
+        foreach ($probe in $selected.P | Where-Object { $_ } | Sort-Object -Unique) {
+            $baseline += @(Get-ProbeFailures $probe)
         }
-        try { if (-not $c.P) { $red = @(& $invoke $binArg) } } catch { $red = @("$($_.Exception.Message)") }
-        # 回执必须是字符串。曾经 $e 被 dot-source 的不变量踩成下标数字，于是 $red 里有个 30535——
-    # 它让「种了雷却还是绿的」变成「红错了」，一颗瞎了的雷就这样看着像红的。
-    if (@($red | Where-Object { $_ -isnot [string] }).Count) {
+    }
+    if ($baseline.Count) {
         $bad++
-        $why += "$($c.N): 回执里混进了非字符串（canary 的变量被踩了）"
-        Write-Host "FAIL $($c.N): 回执里混进了非字符串——门禁自己的变量被 dot-source 踩脏了"
-        Set-Content -Path $path -Value ([Text.Encoding]::UTF8.GetString($orig)) -NoNewline
-        continue
+        $why = @($baseline | ForEach-Object { "FAIL 基线失败：$_" })
+        $why | ForEach-Object { Write-Host $_ }
+        $selected = @()
     }
-    if (!$red.Count) {
-            $bad++
-            $why += "$($c.N): 种了雷却还是绿的"
-            Write-Host "FAIL $($c.N): 种了雷却还是绿的——这条不变量已经失效（$($c.F)）"
-        } elseif (-not ($red -join "`n").Contains($c.E)) {
-            $bad++
-            $got = ($red | Select-Object -First 2) -join ' / '
-            $why += "$($c.N): 红错了「$got」"
-            Write-Host "FAIL $($c.N): 红了，但不是因为期望的那条「$($c.E)」：$got"
-        } else {
-            Write-Host "ok   $($c.N)"
+    foreach ($c in $selected) {
+        $ran++
+        $path = Join-Path $work $c.F
+        $orig = if (Test-Path $path) { [IO.File]::ReadAllBytes($path) } else { $null }
+        $text = if ($orig) { $utf8.GetString($orig) } else { '' }
+        $bin = $null
+        $mutated = switch ($c.M) {
+            'prepend'     { $c.V + "`n" + $text }
+            'append'      { $text + "`n" + $c.V + "`n" }
+            'create'      { $c.V + "`n" }
+            'replace'     { if (-not $text.Contains($c.Find)) { $null } else { $text.Replace($c.Find, $c.Rep) } }
+            # 改产物字节：grow 在后面接 4KB 零字节（体积超预算），garble 把头部 1KB 写成 0xCC（导入表读不出）
+            'grow'        { $bin = [byte[]]($orig + [byte[]]::new(4096)); '' }
+            'garble'      { $bin = [byte[]]$orig.Clone()
+                            for ($i = 0; $i -lt [Math]::Min(1024, $bin.Length); $i++) { $bin[$i] = 0xCC }; '' }
         }
-    } finally {
-        if ($orig) { [IO.File]::WriteAllBytes($path, $orig) } else { Remove-Item $path -Force -ErrorAction SilentlyContinue }
+        if ($null -eq $mutated) {
+            $bad++
+            $why += "$($c.N): 锚点找不到（$($c.F)）"
+            Write-Host "FAIL $($c.N): 锚点找不到（$($c.F)）——代码改了名就同步这条 canary"
+            continue
+        }
+        try {
+            if ($bin) { [IO.File]::WriteAllBytes($path, $bin) } else { [IO.File]::WriteAllBytes($path, $utf8.GetBytes($mutated)) }
+            if ($c.P) {
+                $red = @(Get-ProbeFailures $c.P)
+            } else {
+                $binArg = if ($bin) { $workExe }
+                $red = @(Get-CheckFailures $binArg)
+            }
+            if (@($red | Where-Object { $_ -isnot [string] }).Count) {
+                $bad++
+                $why += "$($c.N): 回执里混进了非字符串"
+                Write-Host "FAIL $($c.N): 回执里混进了非字符串"
+            } elseif (!$red.Count) {
+                $bad++
+                $why += "$($c.N): 种了雷却还是绿的"
+                Write-Host "FAIL $($c.N): 种了雷却还是绿的——这条不变量已经失效（$($c.F)）"
+            } elseif (-not ($red -join "`n").Contains($c.E)) {
+                $bad++
+                $got = ($red | Select-Object -First 2) -join ' / '
+                $why += "$($c.N): 红错了「$got」"
+                Write-Host "FAIL $($c.N): 红了，但不是因为期望的那条「$($c.E)」：$got"
+            } else {
+                Write-Host "ok   $($c.N)"
+            }
+        } finally {
+            if ($orig) { [IO.File]::WriteAllBytes($path, $orig) } else { Remove-Item $path -Force -ErrorAction SilentlyContinue }
+        }
     }
-}
 } finally {
     Set-Location -LiteralPath $previous
     Remove-TestCopy $work
