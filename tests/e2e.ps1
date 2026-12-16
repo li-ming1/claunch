@@ -16,7 +16,7 @@ $created = $false
 $probe = [System.Threading.Mutex]::new($false, 'claunch_single_instance', [ref]$created)
 $probe.Dispose()
 if (-not $created) { throw '同会话已有 claunch 在跑（同名互斥体已被占用），先退出它再测' }
-# 别和 docs/canary.ps1 并行跑：两者都读写仓库根的 claunch.exe（canary 会反复重编并埋雷）
+
 
 # 按进程 id + 类名找窗口：不用 FindWindowW——PS 把 $null 传成空串而不是 NULL，
 # 会变成「找标题为空的窗口」而永远不着（窗口标题是 APPNAME）
@@ -154,14 +154,27 @@ New-Item -ItemType Directory $dir | Out-Null
 $dst = Join-Path $dir 'claunch.exe'
 $ini = Join-Path $dir 'claunch.ini'
 # 按小节取值：`[Main] Cell=48`（边长）与 `[Theme] Cell=FF0000`（格子色）同名，不带小节读必错
-$SecOf = {
-    param($f, $sec, $k)
-    if (-not (Test-Path $f)) { return $null }
-    $m = [regex]::Match([IO.File]::ReadAllText($f, [Text.Encoding]::UTF8), "(?ms)^\[$sec\]\r?\n(.*?)(?=^\[|\z)")
-    if (-not $m.Success) { return $null }
-    $n = [regex]::Match($m.Groups[1].Value, "(?m)^$k=(.*?)\r?$")
-    if ($n.Success) { $n.Groups[1].Value } else { $null }
+function Read-IniValue([string]$section, [string]$key) {
+    if (!(Test-Path -LiteralPath $ini)) { return $null }
+    $text = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
+    $block = [regex]::Match($text, "(?ms)^\[$section\]\r?\n(.*?)(?=^\[|\z)")
+    $entry = [regex]::Match($block.Groups[1].Value, "(?m)^$key=(.*?)\r?$")
+    if ($entry.Success) { return $entry.Groups[1].Value }
 }
+
+function Read-IniNumber([string]$section, [string]$key) {
+    $value = Read-IniValue $section $key
+    if ($value -match '^-?\d+$') { return [int]$value }
+}
+
+function Wait-IniNumber([string]$section, [string]$key, [int]$want) {
+    for ($i = 0; $i -lt 24; $i++) {
+        if ((Read-IniNumber $section $key) -eq $want) { return $true }
+        Start-Sleep -Milliseconds 50
+    }
+    return $false
+}
+
 Copy-Item $Exe $dst
 $fail = @()
 # 「没量到」：与「绿」「红」并列的第三种结局。光标恰好在面板里时自动移出收起不参与，
@@ -323,10 +336,9 @@ try {
     ) -join "`r`n"
     [IO.File]::WriteAllText($ini, $blank + "`r`n", [Text.UTF8Encoding]::new($true))
     $null = Invoke-Exit $dst '空字段'
-    $b2 = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
-    $g0 = [regex]::Match($b2, '(?m)^G0=(.*)$').Groups[1].Value
-    if (-not $g0.Trim()) { $fail += '空分组名原样存回去了：那是一个看不见的页签' }
-    if ($b2 -notmatch '(?m)^I0=cmd\|') {
+    $g0 = Read-IniValue Groups G0
+    if ([string]::IsNullOrWhiteSpace($g0)) { $fail += '空分组名原样存回去了：那是一个看不见的页签' }
+    if ((Read-IniValue Items I0) -notmatch '^cmd\|') {
         $fail += '空名字的条目没有从路径取名（仍然是一格没字的砖）'
     }
 
@@ -437,7 +449,7 @@ try {
             $landed = $false
             for ($i = 0; $i -lt 20 -and -not $landed; $i++) {
                 Start-Sleep -Milliseconds 200
-                $landed = ([IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8) -match 'Preset=light')
+                $landed = (Read-IniValue Theme Preset) -eq 'light'
             }
             if (-not $landed) {
                 $fail += '只读配置：失败解除后 4 秒内改动没自己落盘（置脏重试是断的，给用户的改动就这么丢了）'
@@ -738,7 +750,7 @@ try {
                     $hit = $false
                     for ($i = 0; $i -lt 30 -and -not $hit; $i++) {
                         Start-Sleep -Milliseconds 100
-                        $hit = (Test-Path $ini) -and ([IO.File]::ReadAllText($ini).Contains("Preset=$want"))
+                        $hit = (Read-IniValue Theme Preset) -ceq $want
                     }
                     if (-not $hit) {
                         $fail += "设置页控件($want)：点了胶囊，配置里没出现 Preset=$want（按钮没接上命令，或没落盘）"
@@ -748,7 +760,7 @@ try {
                 }
                 [void][W]::PostMessageW($wc, 0x0111, [IntPtr]1010, [IntPtr]::Zero)      # IDM_EXIT
                 if (-not $pc.WaitForExit(6000)) { $fail += "设置页控件($want)：退出卡住"; break }
-                if (-not [IO.File]::ReadAllText($ini).Contains("Preset=$want")) {
+                if ((Read-IniValue Theme Preset) -cne $want) {
                     $fail += "设置页控件($want)：退出重写配置时把主题改回了别的值（读回来没生效）"
                 }
             } finally {
@@ -756,11 +768,7 @@ try {
             }
         }
     }
-    # ---- 场景 16：数值行的边界语义（「碰上下限不写盘」从来没被执行过）------------
-    # 场景 15 只按过主题胶囊。±行各自带着一条手写规矩：
-    #   if (v == g_opacity) break;            // 碰上下限：不写盘、不闪结果
-    # 边界写盘错了平常见不到——普通点一次也是对的，要到顶了才发现它每点一下都在重写 ini。
-    # 所以证物是 **mtime**，不是值：值不变不等于没写盘。
+    # ---- 场景 16：数值行的边界与步长，外观设置的整体提交与重启 ----
     # 控件 id 不是猜的：先把设置页的子窗口连 id 列出来核对（3020..3024 = 不贴边/上/左/右/下，
     # 3040/3042 = 不透明度 ∓，3043/3045 = 格子 ∓）。第一版按猜的 id 点，点到的是「贴下沿」。
     Remove-Item $ini -Force -ErrorAction SilentlyContinue
@@ -777,17 +785,6 @@ try {
             # 点下去是 PostMessage，处理要等消息泵。固定 sleep 在门禁里就是「有时绿」——
             # 本轮第一版用 140ms，在负载下一半的点击都还没被派发。所以一律轮询到「值到了」。
             $themeOk = $false          # ⑥ 真跑到并验证完了才为真；没跑到就得报红，不能静静跳过
-            $Raw = {
-                param($k)
-                if (-not (Test-Path $ini)) { return $null }
-                $m = [regex]::Match([IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8), "(?m)^$k=(-?\d+)\r?$")
-                if ($m.Success) { [int]$m.Groups[1].Value } else { $null }
-            }
-            $Until = {
-                param($k, $want)
-                for ($i = 0; $i -lt 24; $i++) { if ((& $Raw $k) -eq $want) { return $true }; Start-Sleep -Milliseconds 50 }
-                return $false
-            }
             $Click = {
                 param($dlg, $id)
                 $c = [W]::GetDlgItem($dlg, $id)
@@ -805,13 +802,13 @@ try {
             else {
                 # ① 先减后加：默认就是上限 100，加号在边界上正确地不写盘，于是“点了没反应”
                 #    与“没接上命令”分不开。先减一次才有可观察的落点。
-                $a0 = & $Raw 'Alpha'
+                $a0 = Read-IniNumber Theme Alpha
                 if (-not (& $Click $df 3040)) { $fail += '数值行：设置页上没有不透明度减号（3040）' }   # IDS_OPACITY_DEC
                 else {
-                    $a1 = & $Raw 'Alpha'
+                    $a1 = Read-IniNumber Theme Alpha
                     for ($i = 0; $i -lt 24 -and (($null -eq $a1) -or ($null -ne $a0 -and $a1 -eq $a0)); $i++) {
                         Start-Sleep -Milliseconds 50
-                        $a1 = & $Raw 'Alpha'
+                        $a1 = Read-IniNumber Theme Alpha
                     }
                     if ($null -eq $a1) { $fail += '不透明度：点了减号，配置里还是没有 Alpha（没落盘）' }
                     elseif ($a1 -lt 30 -or $a1 -ge 100) { $fail += "不透明度：减一次后是 $a1，不在 [30,100)" }
@@ -820,8 +817,8 @@ try {
                         $want = [Math]::Min(100, $a1 + 5)
                         # 必须等它**变成**新值：`$Get` 只在首次非空时返回，写盘还没落地时
                         # 读到的就是旧值 95——本轮第一版就是这么假的：滚动现学。
-                        [void](& $Until 'Alpha' $want)
-                        $a2 = & $Raw 'Alpha'
+                        [void](Wait-IniNumber Theme Alpha $want)
+                        $a2 = Read-IniNumber Theme Alpha
                         if ($a2 -ne $want) { $fail += "不透明度 ±：$a1 → $a2，加一次该是 $want" }
                     }
                 }
@@ -830,9 +827,9 @@ try {
                 #    它永远绿：`if (v == g_opacity) break;` 那条防御根本不可达——RefreshSettings
                 #    在边界上直接把按钮禁了，BM_CLICK 打不动禁用窗口。真正执行的规矩是
                 #    `EnableWindow(INC, g_opacity < OPACITY_MAX)`，断言必须架在它上面。
-                for ($i = 0; $i -lt 20 -and (& $Raw 'Alpha') -ne 100; $i++) { [void](& $Click $df 3042) }
-                if ((& $Raw 'Alpha') -ne 100) {
-                    $fail += "不透明度：点 20 次加号到不了 100（现 $(& $Raw 'Alpha')）"
+                for ($i = 0; $i -lt 20 -and (Read-IniNumber Theme Alpha) -ne 100; $i++) { [void](& $Click $df 3042) }
+                if ((Read-IniNumber Theme Alpha) -ne 100) {
+                    $fail += "不透明度：点 20 次加号到不了 100（现 $(Read-IniNumber Theme Alpha)）"
                 } else {
                     $inc = [W]::GetDlgItem($df, 3042); $dec = [W]::GetDlgItem($df, 3040)
                     if ([W]::IsWindowEnabled($inc)) {
@@ -843,55 +840,51 @@ try {
                     }
                     # 减一下回到 95：两个按钮都该恢复可点
                     [void](& $Click $df 3040)
-                    [void](& $Until 'Alpha' 95)
+                    [void](Wait-IniNumber Theme Alpha 95)
                     if (-not [W]::IsWindowEnabled($inc) -or -not [W]::IsWindowEnabled($dec)) {
                         $fail += '不透明度：从 100 减到 95 后±按钮没恢复可点（灰了不再亮）'
                     }
                 }
                 # ③ 开关行：翻一次真的变（两个方向都点，只点一边的话「永远写 1」也能骗过）
-                $g0 = & $Raw 'GridLines'
+                $g0 = Read-IniNumber Theme GridLines
                 if (-not (& $Click $df 3012)) { $fail += '数值行：设置页上没有格子线条开关（3012）' }   # IDS_GRIDLINES
                 elseif ($null -eq $g0) {
-                    if (-not (& $Until 'GridLines' 1)) { $fail += "格子线条：打开后配置里没有 GridLines=1（$(& $Raw 'GridLines')）" }
+                    if (-not (Wait-IniNumber Theme GridLines 1)) { $fail += "格子线条：打开后配置里没有 GridLines=1（$(Read-IniNumber Theme GridLines)）" }
                     [void](& $Click $df 3012)
-                    if (-not (& $Until 'GridLines' 0)) { $fail += '格子线条：再点一次没有翻回 0（开关只写不翻？）' }
+                    if (-not (Wait-IniNumber Theme GridLines 0)) { $fail += '格子线条：再点一次没有翻回 0（开关只写不翻？）' }
                 } else {
-                    [void](& $Until 'GridLines' (1 - $g0))
-                    if ((& $Raw 'GridLines') -ne (1 - $g0)) { $fail += "格子线条：$g0 → $(& $Raw 'GridLines')，没有翻转" }
+                    [void](Wait-IniNumber Theme GridLines (1 - $g0))
+                    if ((Read-IniNumber Theme GridLines) -ne (1 - $g0)) { $fail += "格子线条：$g0 → $(Read-IniNumber Theme GridLines)，没有翻转" }
                     [void](& $Click $df 3012)
-                    [void](& $Until 'GridLines' $g0)
+                    [void](Wait-IniNumber Theme GridLines $g0)
                 }
                 # ④ 格子 ± 的步长必须互逆。
                 #    坑在「回执值刚好等于种子」：$solo 里写的就是 Cell=48，而 48 正好是
                 #    “减一步再加一步”的终点。若只等 48，读到的可能是**种子本身**（减号那次
                 #    还没落盘），于是下一步的期望值就错了一格。所以每步都等一个**当下不可能
                 #    存在**的值：先等 44（证明减号落地），再等 48（证明加号落地）。
-                $c0 = & $Raw 'Cell'
+                $c0 = Read-IniNumber Main Cell
                 if ($null -eq $c0) { $fail += '格子大小：种子配置里没有 Cell，无从测步长' }
                 elseif (-not (& $Click $df 3043)) { $fail += '数值行：设置页上没有格子减号（3043）' }   # IDS_CELL_DEC
-                elseif (-not (& $Until 'Cell' ($c0 - 4))) {
-                    $fail += "格子减号：$c0 减一次后是 $(& $Raw 'Cell')，该是 $($c0 - 4)"
+                elseif (-not (Wait-IniNumber Main Cell ($c0 - 4))) {
+                    $fail += "格子减号：$c0 减一次后是 $(Read-IniNumber Main Cell)，该是 $($c0 - 4)"
                 }
                 elseif (-not (& $Click $df 3045)) { $fail += '数值行：设置页上没有格子加号（3045）' }
-                elseif (-not (& $Until 'Cell' $c0)) {
-                    $fail += "格子 ±：减到 $($c0 - 4) 再加一次得 $(& $Raw 'Cell')，该回到 $c0（步长不对称）"
+                elseif (-not (Wait-IniNumber Main Cell $c0)) {
+                    $fail += "格子 ±：减到 $($c0 - 4) 再加一次得 $(Read-IniNumber Main Cell)，该回到 $c0（步长不对称）"
                 }
                 # ⑤ 贴边胶囊：3 = 贴右沿（不是 4——4 是贴下沿，第一版就点错了那颗）
                 if (-not (& $Click $df 3023)) { $fail += '数值行：设置页上没有贴右沿（3023）' }          # IDS_DOCK_RIGHT
-                elseif (-not (& $Until 'Dock' 3)) { $fail += "贴边：点贴右沿后 Dock=$(& $Raw 'Dock')，该是 3" }
+                elseif (-not (Wait-IniNumber Main Dock 3)) { $fail += "贴边：点贴右沿后 Dock=$(Read-IniNumber Main Dock)，该是 3" }
                 elseif (-not (& $Click $df 3020)) { $fail += '数值行：设置页上没有不贴边（3020）' }      # IDS_DOCK_OFF
-                elseif (-not (& $Until 'Dock' 0)) { $fail += "贴边：点回不贴边后 Dock=$(& $Raw 'Dock')，该是 0" }
+                elseif (-not (Wait-IniNumber Main Dock 0)) { $fail += "贴边：点回不贴边后 Dock=$(Read-IniNumber Main Dock)，该是 0" }
 
                 # ⑥ 颜色与透明度...：外观对话框是**唯一**没被碰过的窗口，它也是整单接受/整单拒绝
                 #    的唯一实现处。
                 #    必须按小节读：`[Main] Cell=48`（边长）与 `[Theme] Cell=FF0000`（格子色）同名！
-                $Sec = {
-                    param($sec, $k)
-                    & $SecOf $ini $sec $k
-                }
-                $p0 = & $Sec 'Theme' 'Preset'
-                $cc0 = & $Sec 'Theme' 'Cell'
-                $sz0 = & $Sec 'Main' 'Cell'
+                $p0 = Read-IniValue 'Theme' 'Preset'
+                $cc0 = Read-IniValue 'Theme' 'Cell'
+                $sz0 = Read-IniValue 'Main' 'Cell'
                 $Appear = {
                     if (-not (& $Click $df 3003)) { return [IntPtr]::Zero }      # IDS_THEME_CUSTOM
                     $ap = [IntPtr]::Zero
@@ -909,11 +902,11 @@ try {
                     [void][W]::PostMessageW([W]::GetDlgItem($ap, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # IDOK
                     for ($i = 0; $i -lt 30 -and [W]::IsWindow($ap); $i++) { Start-Sleep -Milliseconds 100 }
                     if ([W]::IsWindow($ap)) { $fail += '外观设置：填了非法颜色点确定，对话框没关（RunModal 没退出）' }
-                    elseif ((& $Sec 'Theme' 'Preset') -ne $p0) {
-                        $fail += "外观设置：非法颜色被接受了一半——Preset 从 $p0 变成 $(& $Sec 'Theme' 'Preset')"
+                    elseif ((Read-IniValue 'Theme' 'Preset') -ne $p0) {
+                        $fail += "外观设置：非法颜色被接受了一半——Preset 从 $p0 变成 $(Read-IniValue 'Theme' 'Preset')"
                     }
-                    elseif ((& $Sec 'Theme' 'Cell') -ne $cc0) {
-                        $fail += "外观设置：非法颜色被写进去了——格子色从 $cc0 变成 $(& $Sec 'Theme' 'Cell')"
+                    elseif ((Read-IniValue 'Theme' 'Cell') -ne $cc0) {
+                        $fail += "外观设置：非法颜色被写进去了——格子色从 $cc0 变成 $(Read-IniValue 'Theme' 'Cell')"
                     }
                     # 合法输入 → 主题变自定义、格子色落盘、不透明度跟着走，而**边长不能被动**
                     $ap = & $Appear
@@ -923,18 +916,18 @@ try {
                         [W]::SetText([W]::GetDlgItem($ap, 1007), '90')          # 不透明度
                         [void][W]::PostMessageW([W]::GetDlgItem($ap, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
                         for ($i = 0; $i -lt 40 -and [W]::IsWindow($ap); $i++) { Start-Sleep -Milliseconds 100 }
-                        for ($i = 0; $i -lt 30 -and (& $Sec 'Theme' 'Preset') -ne 'custom'; $i++) { Start-Sleep -Milliseconds 100 }
-                        if ((& $Sec 'Theme' 'Preset') -ne 'custom') {
-                            $fail += "外观设置：改了格子色，Preset 还是 $(& $Sec 'Theme' 'Preset')（该是 custom）"
+                        for ($i = 0; $i -lt 30 -and (Read-IniValue 'Theme' 'Preset') -ne 'custom'; $i++) { Start-Sleep -Milliseconds 100 }
+                        if ((Read-IniValue 'Theme' 'Preset') -ne 'custom') {
+                            $fail += "外观设置：改了格子色，Preset 还是 $(Read-IniValue 'Theme' 'Preset')（该是 custom）"
                         }
-                        elseif ((& $Sec 'Theme' 'Cell') -ne 'FF0000') {
-                            $fail += "外观设置：格子色写成了 $(& $Sec 'Theme' 'Cell')，该是 FF0000"
+                        elseif ((Read-IniValue 'Theme' 'Cell') -ne 'FF0000') {
+                            $fail += "外观设置：格子色写成了 $(Read-IniValue 'Theme' 'Cell')，该是 FF0000"
                         }
-                        elseif ((& $Sec 'Theme' 'Alpha') -ne '90') {
-                            $fail += "外观设置：不透明度写成了 $(& $Sec 'Theme' 'Alpha')，该是 90"
+                        elseif ((Read-IniValue 'Theme' 'Alpha') -ne '90') {
+                            $fail += "外观设置：不透明度写成了 $(Read-IniValue 'Theme' 'Alpha')，该是 90"
                         }
-                        elseif ((& $Sec 'Main' 'Cell') -ne $sz0) {
-                            $fail += "外观设置：边长被主题色顶掉了——[Main] Cell 从 $sz0 变成 $(& $Sec 'Main' 'Cell')（同名键撞车）"
+                        elseif ((Read-IniValue 'Main' 'Cell') -ne $sz0) {
+                            $fail += "外观设置：边长被主题色顶掉了——[Main] Cell 从 $sz0 变成 $(Read-IniValue 'Main' 'Cell')（同名键撞车）"
                         }
                         # 不透明度越界 → 整单拒绝（ClampOpacity 唯一调用点就在这）
                         $ap = & $Appear
@@ -944,11 +937,11 @@ try {
                             [void][W]::PostMessageW([W]::GetDlgItem($ap, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
                             for ($i = 0; $i -lt 30 -and [W]::IsWindow($ap); $i++) { Start-Sleep -Milliseconds 100 }
                             Start-Sleep -Milliseconds 300
-                            if ((& $Sec 'Theme' 'Alpha') -ne '90') {
-                                $fail += "外观设置：不透明度填 200 被接受了——盘上 Alpha=$(& $Sec 'Theme' 'Alpha')（该仍为 90）"
+                            if ((Read-IniValue 'Theme' 'Alpha') -ne '90') {
+                                $fail += "外观设置：不透明度填 200 被接受了——盘上 Alpha=$(Read-IniValue 'Theme' 'Alpha')（该仍为 90）"
                             }
-                            elseif ((& $Sec 'Theme' 'Cell') -ne 'FF0000') {
-                                $fail += "外观设置：同一趟被拒的单里其余项却变了——格子色从 FF0000 变成 $(& $Sec 'Theme' 'Cell')"
+                            elseif ((Read-IniValue 'Theme' 'Cell') -ne 'FF0000') {
+                                $fail += "外观设置：同一趟被拒的单里其余项却变了——格子色从 FF0000 变成 $(Read-IniValue 'Theme' 'Cell')"
                             }
                             $themeOk = $true
                         }
@@ -963,19 +956,22 @@ try {
             if (-not $themeOk) {
                 $fail += '外观设置：自定义主题那段没跑到（⑥ 的前置没满足），重启存活与同名键撞车都未验证'
             } else {
-                $p1 = & $SecOf $ini 'Theme' 'Preset'
-                $c1x = & $SecOf $ini 'Theme' 'Cell'
-                $s1 = & $SecOf $ini 'Main' 'Cell'
+                $p1 = Read-IniValue 'Theme' 'Preset'
+                $c1x = Read-IniValue 'Theme' 'Cell'
+                $s1 = Read-IniValue 'Main' 'Cell'
                 if ($p1 -ne 'custom') { $fail += "自定义主题：⑥ 说设成了 custom，盘上却是 $p1" }
                 elseif ($c1x -ne 'FF0000') { $fail += "自定义主题：⑥ 说格子色是 FF0000，盘上却是 $c1x" }
                 else {
-                    $pf2 = Start-Process -FilePath $Exe -ArgumentList @("-cfg", $ini) -WorkingDirectory $dir -PassThru
-                    Start-Sleep -Milliseconds 900
-                    [void][W]::PostMessageW([W]::Find([uint32]$pf2.Id, 'ClaunchLauncherWnd'), 0x0111, [IntPtr]1010, [IntPtr]::Zero)
-                    if (-not $pf2.WaitForExit(6000)) { $pf2.Kill(); $fail += '自定义主题：重启后退出卡住' }
-                    $p2 = & $SecOf $ini 'Theme' 'Preset'
-                    $c2x = & $SecOf $ini 'Theme' 'Cell'
-                    $s2 = & $SecOf $ini 'Main' 'Cell'
+                    # 插入可观测的标记，只有产品重写这份 ini 才会消失。
+                    $marker = '# e2e restart marker'
+                    [IO.File]::AppendAllText($ini, "$marker`r`n")
+                    $null = Invoke-Exit $dst '自定义主题'
+                    if ([IO.File]::ReadAllText($ini).Contains($marker)) {
+                        $fail += '自定义主题：重启后没有重写临时配置'
+                    }
+                    $p2 = Read-IniValue 'Theme' 'Preset'
+                    $c2x = Read-IniValue 'Theme' 'Cell'
+                    $s2 = Read-IniValue 'Main' 'Cell'
                     if ($p2 -ne 'custom') { $fail += "自定义主题：重启一次就丢了——Preset 从 custom 变回 $p2" }
                     elseif ($c2x -ne 'FF0000') { $fail += "自定义主题：重启后格子色从 FF0000 变成 $c2x" }
                     elseif ($s2 -ne $s1) { $fail += "重启后 [Main] Cell 从 $s1 变成 $s2（两个 Cell 撞车）" }
@@ -991,5 +987,8 @@ try {
 }
 
 if ($fail) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-if ($undet) { $undet | ForEach-Object { Write-Host "未测量：$_" -ForegroundColor Yellow } }
-Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏 / 热键捕获框能取消且泵不死 / 全局热键切换且被模态吞'
+if ($undet) {
+    $undet | ForEach-Object { Write-Host "未测量：$_" -ForegroundColor Yellow }
+    exit 2
+}
+Write-Host 'e2e green: 转义往返 / 干净退出 / 原子替换 / 坏配置留底 / 断号不漏读 / 键控从零起步且不重复启动 / 空字段不留空 / 唤出延迟在预算内 / 驻留不泄漏 / 只读配置不丢改动 / 第二个实例不起来 / 设置页能开关且不漏 / 热键捕获框能取消且泵不死 / 全局热键切换且被模态吞 / 设置数值与外观重启'

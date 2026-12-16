@@ -73,7 +73,7 @@ $reg = [regex]::Matches($src, 'RegClass\(\s*([A-Z_][A-Z0-9_]*)\s*,')
 if ($reg.Count -eq 0) { $fail += '找不到任何 RegClass 调用（抢取式失效？）' }
 $testText = ''
 foreach ($tf in 'e2e.ps1', 'journey.ps1', 'smoke.ps1', 'cellpix.ps1', 'pixels.ps1') {
-    $p = Join-Path 'tests' $tf
+    $p = Join-Path $root 'tests' $tf
     if (Test-Path $p) { $testText += [IO.File]::ReadAllText($p) }
 }
 foreach ($m in $reg) {
@@ -91,7 +91,7 @@ foreach ($m in $reg) {
 # 这里必须跟着红，否则探针会默默量一块已经不存在的区域。
 $kSide = [regex]::Match($src, 'g_sideW = (\d+)')
 $kTitle = [regex]::Match($src, '#define TITLEBAR_H\s+S_\((\d+)\)')
-$pxText = if (Test-Path 'tests\pixels.ps1') { [IO.File]::ReadAllText('tests\pixels.ps1') } else { '' }
+$pxText = Get-Content -LiteralPath 'tests/pixels.ps1' -Raw
 if (-not $kSide.Success) { $fail += '找不到 g_sideW 初值（抢取式失效？）' }
 elseif ($pxText -notmatch [regex]::Escape("Round($($kSide.Groups[1].Value) * `$kdpi / 96)")) {
     $fail += "pixels.ps1 的侧栏宽度不是从 g_sideW=$($kSide.Groups[1].Value) 派生的"
@@ -121,16 +121,30 @@ if (-not $SkipBinary) {
     if ($sz -gt 100000) { $fail += "size budget exceeded: $sz > 100000" }
 }
 
-# 2 配置读写必须一一对称（单一只为派生状态：曾经写过一个没人读的 Count）。
-#   调色板键现在由 kPalKeys 一张表同时驱动读写，故先并入表里的键再比对。
-$table = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette,') |
-         ForEach-Object { $_.Groups[1].Value }
-$r = @([regex]::Matches($src, 'wcmp_\(key, L"([A-Za-z0-9_]+)"\)') |
-       ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
-$w = @([regex]::Matches($src, 'FmtLine\(out, L"([A-Za-z0-9_]+)=') |
-       ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
-$drift = Compare-Object $r $w
-if ($drift) { $fail += "ini key drift (read vs written): $($drift | Out-String)" }
+# 2 按小节和键名对账。Main.Cell 与 Theme.Cell 同名，wcmp_ 区分大小写。
+# 调色板只在实际使用键表的读写点展开，移除循环也要能发现缺失。
+$paletteRows = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette, (\w+)\),')
+$readKeys = @()
+$writeKeys = @()
+$section = ''
+$tokens = 'wcmp_\((section|key), L"(\w+)"\)|PaletteField\(key\)|FmtLine\(out, L"(?:\[(\w+)\]|(\w+|%s)=)'
+foreach ($token in [regex]::Matches($src, $tokens)) {
+    $parts = $token.Groups
+    if ($parts[1].Value -eq 'section') { $section = $parts[2].Value }
+    elseif ($parts[1].Value -eq 'key') { $readKeys += "$section.$($parts[2].Value)" }
+    elseif ($parts[3].Success) { $section = $parts[3].Value }
+    elseif ($parts[4].Value -eq '%s') {
+        foreach ($row in $paletteRows) { $writeKeys += "$section.$($row.Groups[1].Value)" }
+    } elseif ($parts[4].Success) { $writeKeys += "$section.$($parts[4].Value)" }
+    else {
+        foreach ($row in $paletteRows) { $readKeys += "$section.$($row.Groups[1].Value)" }
+    }
+}
+$drift = Compare-Object $readKeys $writeKeys -CaseSensitive
+if ($drift -or !$readKeys.Count) { $fail += "ini key drift (read vs written): $($drift | Out-String)" }
+foreach ($dup in ($readKeys | Group-Object -CaseSensitive | Where-Object Count -gt 1)) {
+    $fail += "ini key drift: 重复设置 $($dup.Name)"
+}
 
 # 3 禁 CRT 拼装原语：项目自带 wcpy/wcat/wfmt 与有界版本，混用会拖回 CRT 或漏 NUL
 foreach ($bad in '\bmalloc\s*\(', '\bsprintf\s*\(', '\bswprintf\s*\(', '\bstrcpy\s*\(',
@@ -233,8 +247,7 @@ for ($i = 0; $i -lt $secHdr.Count; $i++) {
 #   漏一行 = 这个颜色不落盘，重启就回到预设值——肉眼看代码看不出来
 $palBody = [regex]::Match($src, '(?s)typedef struct \{\s*(.*?)\} Palette;').Groups[1].Value
 $fields  = [regex]::Matches($palBody, 'COLORREF (\w+);') | ForEach-Object { $_.Groups[1].Value }
-$rows    = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette, (\w+)\),') |
-           ForEach-Object { $_.Groups[2].Value }
+$rows = $paletteRows | ForEach-Object { $_.Groups[2].Value }
 foreach ($dup in ($rows | Group-Object | Where-Object Count -gt 1)) {
     $fail += "kPalKeys 重复行: $($dup.Name)"
 }
@@ -888,6 +901,11 @@ if ($src -notmatch 'if \(!b\) \{ Notify\(') {
 #    只会静默变多（几百次唤出后画不出帧、图标变空白），没有哪一步会报错——所以
 #    它只能靠“每轮都跑”的实测守住。删掉那段断言等于把这条约束静默回退成无人看管
 $e2e = Get-Content 'tests/e2e.ps1' -Raw
+# 71 程序按 exe 位置寻找配置，外观重启必须使用临时副本。
+if ($e2e -match '(?im)Start-Process\s+(?:-FilePath\s+)?\$Exe\s+-ArgumentList' -or
+    $e2e -notmatch 'Invoke-Exit \$dst ''自定义主题''') {
+    $fail += '外观重启必须使用临时副本'
+}
 if ($e2e -notmatch 'GetGuiResources\(\$lp\.Handle, 0\)') {
     $fail += 'e2e 不再量 GDI 对象数（驻留泄漏无人看着）'
 }

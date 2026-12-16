@@ -15,10 +15,6 @@
 # `| Select-Object -First 1` 就能在种雷后把进程杀掉，工作区带着一句假话继续演化。
 # 隔离副本 + 只在副本里跑，把「还原」这件事变成根本不存在。
 #
-# 不做 canary 的两条：不变量 1（导入表）与 5（体积预算）看的是编译产物，得先改
-# 源码再重建二进制才谈得上「种雷」，跑一轮要几秒×20，留给 CI 的整链路足够。
-# 它们本身是几十行的直读判定，看一眼就知道会不会失效——但「不做」必须**显式登记**
-# （`$noCanary`），因为未覆盖的不变量和已失效的门禁长得一模一样。
 param([string[]]$Only, [int]$Shard = -1, [int]$Shards = 0)
 
 $ErrorActionPreference = 'Stop'
@@ -101,7 +97,9 @@ Set-Location $work
 #   prepend/append 不用锚点：文件首尾天然唯一，不写正则也不怕锚点改名
 #   replace 用于必须落在结构体/表格里的雷（锚点是那句原文，改了就报 SKIP 提醒同步）
 $canaries = @(
-    @{ N = '2  ini 读写对称';   M = 'create-line'; F = 'claunch.c'; V = '    FmtLine(out, L"CanaryBogus=%d\r\n", 1);';  E = 'ini key drift' }
+    @{ N = '2 同名键漏写'; M = 'replace'; F = 'claunch.c'; Find = '    FmtLine(out, L"Cell=%d\r\n", g_cellBase);'; Rep = ''; E = 'Main.Cell' }
+    @{ N = '2 跨小节写错'; M = 'replace'; F = 'claunch.c'; Find = 'FmtLine(out, L"[Theme]\r\n");'; Rep = 'FmtLine(out, L"[Main]\r\n");'; E = 'ini key drift' }
+    @{ N = '2 大小写'; M = 'replace'; F = 'claunch.c'; Find = 'wcmp_(key, L"Hotkey")'; Rep = 'wcmp_(key, L"HotKey")'; E = 'ini key drift' }
     @{ N = '3  禁 CRT 原语';    M = 'prepend'; F = 'claunch.c'; V = 'void *canary(void) { return malloc(1); }';   E = 'forbidden primitive' }
     @{ N = '3b SelfPath 唯一';  M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { GetModuleFileNameW(0, 0, 0); }'; E = 'GetModuleFileNameW 应只出现在' }
     @{ N = '4  单编译单元';     M = 'create';  F = 'canary_stray_tu.c'; V = 'int canary_stray;';                      E = 'translation units changed' }
@@ -154,8 +152,7 @@ $canaries = @(
     @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item -LiteralPath $exe'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
 
-    # 69 的雷：把 -Analyze 从门禁里拿掉。不变量 69 是形状断言，它自己不会因为代码退化而红，
-    # 只会因为有人把分析器拆下去而红——所以雷打在门禁上（F 指 tests/gate.ps1）
+    @{ N = '71 重启隔离'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'Invoke-Exit $dst ''自定义主题'''; Rep = 'Invoke-Exit $Exe ''自定义主题'''; E = '外观重启必须使用临时副本' }
     @{ N = '69 静态分析接线'; M = 'replace'; F = 'tests/gate.ps1'; Find = "a = @('-Analyze')"; Rep = "a = @('')"; E = '静态分析没接进门禁' }
     @{ N = '14 CI 单一入口'; M = 'replace'; F = '.github/workflows/build.yml'; Find = 'run: ./tests/gate.ps1 -NoReal'; Rep = 'run: ./build.ps1'; E = 'CI 必须经' }
     @{ N = '31 探针编译退出码'; M = 'replace'; F = 'tests/run.ps1'; Find = '.ExitCode -ne 0'; Rep = '.ExitCode -eq 1'; E = '必须检查编译退出码' }
@@ -214,6 +211,9 @@ $canaries = @(
 # 探针型：不带 P 的雷都由不变量脚本给回执；带 P 的真跑一次探针。编号故意不用纯数字——# 它不与任何不变量一一对应（latprobe 量的是运行时预算，不是源码形状），起了数字就会把# `59 没有雷` 那条警告顶掉。
 @{ N = 'P1 交互延迟预算（探针型）'; M = 'replace'; F = 'claunch.c'; Find = "    if (!g_viewValid) ViewRebuild();`r`n    return (vi >= 0"; Rep = "    ViewRebuild();`r`n    return (vi >= 0"; E = '超出预算'; P = 'latprobe' }
 # 67 的雷：把探针里的 include 换回自带副本（R104 之前 libtest/rdlinetest/nametest/fmtfmt 就长这样）
+@{ N = '59 热键捕获窗口'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'ClaunchCapWnd'; Rep = 'OtherCapWnd'; E = '在 tests/ 里一次都没出现' }
+@{ N = '60 侧栏宽度'; M = 'replace'; F = 'tests/pixels.ps1'; Find = 'Round(84 * $kdpi / 96)'; Rep = 'Round(85 * $kdpi / 96)'; E = '侧栏宽' }
+@{ N = '61 物理光标'; M = 'append'; F = 'tests/e2e.ps1'; V = '[W]::SetCursorPos(0, 0)'; E = '在移动物理鼠标' }
 @{ N = '67 探针自带产品副本'; M = 'replace'; F = 'tests/nametest.c'; Find = '#include "../claunch.c"                    // 产品自己的头文件顺序不能被我打乱'; Rep = 'static void NameFromPath(const WCHAR *p, WCHAR *o, int c) { (void)p; (void)o; (void)c; }'; E = '测的是副本' }
 @{ N = '68 ps1 带 BOM'; M = 'create'; F = 'tests/canary_bomless.ps1'; V = 'Write-Host "金丝雀的无 BOM 雷"'; E = '无 BOM 的 .ps1' }
 # 仅有的两颗看编译产物的雷：改的是副本里的 exe 字节，不是源码（种源码跑不出体积/导入表）
@@ -221,21 +221,6 @@ $canaries = @(
 @{ N = '1 导入表与实现同步'; M = 'garble'; F = 'claunch.exe'; V = ''; E = 'import table' }
 )
 
-# 每条不变量都得有一颗雷，否则未覆盖的那几条会安静地腐朽（同样的假绿陷阱）。
-# 以前这里躺着 @('5','1')，理由是「种雷得先改源码再重建二进制，每颗雷几秒，收益极小」——
-# 这正是门禁死掉的标准开端：一条有正当理由的豁免，然后没人回头看。现在改成改副本里的 exe 字节。
-$noCanary = @()
-# 61 / 60 / 59 的断言对象是 `tests/*.ps1` 自己（光标怎么用、区域边界怎么算、哪些窗口类被提到），
-# 雷得住测试文件上改，而 canary 的雷全在 `claunch.c` 里。三颗都手验过会红：
-#   59：从 `tests/` 删掉 `ClaunchCapWnd` 字面量 → “窗口类一次都没出现”；
-#   60：`tests/pixels.ps1` 的 84 改 85 → “侧栏宽度不是从 g_sideW=84 派生的”；
-#   61：给 `tests/e2e.ps1` 加一行 `::SetCursorPos(` → “在移动物理鼠标”。
-# 这是债务不是成就：等 canary 能改测试文件时，这三条得挪回去。
-$noCanary = @('59', '60', '61')
-# 豁免一旦存在就再没人回头看（上面那两条就躺在里面活了好几轮）。所以只要它非空就每轮哔一声。
-if ($noCanary.Count) {
-    Write-Host "注意：$($noCanary.Count) 条不变量没有雷（$($noCanary -join ',')）——豁免就是门禁死掉的开端" -ForegroundColor Yellow
-}
 # 编号解析只有一处（docs/invnums.ps1）：R102 里两份解析器各写一条正则，59/60 一起漏掉，
 # 连“有没有雷”都没人问。这里连“第二种头部写法”一起报——两种口径就是两份真相。
 . (Join-Path $PSScriptRoot 'invnums.ps1')
@@ -247,13 +232,15 @@ foreach ($a in $invSet.Aliens) {
 $implNums = @($invSet.Nums)
 $mineNums = @($canaries | ForEach-Object { ($_.N -split '\s+')[0] } | Sort-Object -Unique)
 foreach ($n in $implNums) {
-    if ($mineNums -notcontains $n -and $noCanary -notcontains $n) {
-        Write-Host "FAIL: 不变量 $n 没有对应的雷（在 canary.ps1 里加一颗，或写进 noCanary 并说明为何跑不了）"
+    if ($mineNums -notcontains $n) {
+        Write-Host "FAIL: 不变量 $n 没有对应的雷（在 canary.ps1 里补上对应变异）"
         exit 1
     }
 }
 # 反向不查：11b/12b 这类子判据的雷名带后缀，与编号一一对齐反而会逼人拆散自然分组
 
+$unknown = @($Only | Where-Object { $_ -notin $mineNums })
+if ($unknown) { throw "-Only 未知 canary: $($unknown -join ',')" }
 $bad = 0
 $ran = 0
 $why = @()
@@ -288,7 +275,6 @@ foreach ($c in $canaries) {
     $mutated = switch ($c.M) {
         'prepend'     { $c.V + "`n" + $text }
         'append'      { $text + "`n" + $c.V + "`n" }
-        'create-line' { "`n" + $c.V + "`n" + $text }
         'create'      { $c.V + "`n" }
         'replace'     { if (-not $text.Contains($c.Find)) { $null } else { $text.Replace($c.Find, $c.Rep) } }
         # 改产物字节：grow 在后面接 4KB 零字节（体积超预算），garble 把头部 1KB 写成 0xCC（导入表读不出）
