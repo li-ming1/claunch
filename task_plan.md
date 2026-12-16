@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R129 完成。验证超出工作区的面板定位和退出配置提交。
+R130 完成。复核菜单退出提交与失败重试，重新扫描架构和重复路径。
 
 ## Current Phase
 Phase 3

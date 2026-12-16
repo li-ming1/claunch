@@ -654,11 +654,13 @@ if (-not (Test-Path $d58Doc)) {
     }
 }
 
-# 23 窗口几何单一来源：`FitRectToWorkArea(RECT wa, x, y, w, h)` 收「想放哪 + 多大」，
-#    返回唯一矩形。它曾是 in/out（收 `&wr`，调用方先自己摆 right/bottom），于是
-#    四条定位路径各自维护一份矩形字段：SettleDocked 要写「先摆右边」的注释，
-#    MoveToPoint 钳制后位置按新矩形走、SetWindowPos 却仍传旧宽高（面板大于工作区
-#    时越界）。回到指针形参就是回到双份维护，故 `&` 实参出现即红。
+# 23 面板定位的四个调用方统一提交位置和宽高，弹窗直接使用矩形计算。
+foreach ($entry in 'MoveToPoint', 'ClampToWorkArea', 'ShowDocked', 'SettleDocked') {
+    $placement = Get-Body $entry
+    if ($placement -notmatch 'PlacePanel\(' -or $placement -match 'SetWindowPos\(') {
+        $fail += "$entry 必须由 PlacePanel 同时提交位置与尺寸"
+    }
+}
 if ($src -notmatch 'static RECT FitRectToWorkArea\s*\(\s*RECT\s+\w+\s*,') {
     $fail += '窗口几何助手 FitRectToWorkArea(RECT wa, x, y, w, h) 不见了（四条定位路径的唯一收进点）'
 }

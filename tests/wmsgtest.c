@@ -63,6 +63,32 @@ int main(void)
             "模态正常关闭却重新投递 WM_QUIT");
     }
 
+    // 光标唤醒跨到小屏时，实际窗口的尺寸和位置都必须在目标工作区内。
+    {
+        POINT pt = { 0, 0 };
+        RECT wa, actual;
+        if (WorkAreaAt(pt, MONITOR_DEFAULTTOPRIMARY, &wa)) {
+            int width = wa.right - wa.left, height = wa.bottom - wa.top;
+            HWND panel = CreateWindowExW(0, L"STATIC", L"panel", WS_POPUP,
+                                         0, 0, width + 120, height + 80, NULL, NULL, NULL, NULL);
+            Chk(panel != NULL, "创建工作区定位测试窗口失败");
+            if (panel) {
+                g_hwnd = panel;
+                pt.x = wa.right - 1;
+                pt.y = wa.bottom - 1;
+                MoveToPoint(pt);
+                Chk(GetWindowRect(panel, &actual) && actual.left == wa.left && actual.top == wa.top &&
+                    actual.right == wa.right && actual.bottom == wa.bottom, "光标唤醒超大面板仍越出工作区");
+                SetWindowPos(panel, NULL, 0, 0, 240, 180, SWP_NOZORDER | SWP_NOACTIVATE);
+                MoveToPoint(pt);
+                Chk(GetWindowRect(panel, &actual) && actual.left == wa.right - 240 && actual.top == wa.bottom - 180 &&
+                    actual.right == wa.right && actual.bottom == wa.bottom, "右下角唤醒改变了普通面板尺寸或位置");
+                g_hwnd = w;
+                DestroyWindow(panel);
+            }
+        } else Chk(FALSE, "读取工作区失败");
+    }
+
     // 1) 鼠标离开：悬停态必须清干净，否则卡片与标题栏按钮停在最后一格
     g_hoverCell = 2;
     g_hoverBtn = 3;

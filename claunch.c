@@ -2977,6 +2977,15 @@ static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h)
     return wr;
 }
 
+// 四条面板定位路径同时应用收缩后的尺寸与位置。贴边偏移按同一矩形计算。
+static RECT PlacePanel(RECT wa, int x, int y, int w, int h)
+{
+    RECT wr = FitRectToWorkArea(wa, x, y, w, h);
+    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    return wr;
+}
+
 static void ClampToWorkArea(void)
 {
     RECT cur;
@@ -2987,10 +2996,7 @@ static void ClampToWorkArea(void)
     POINT c = { (cur.left + cur.right) / 2, (cur.top + cur.bottom) / 2 };
     RECT wa;
     if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
-    RECT wr = FitRectToWorkArea(wa, cur.left, cur.top,
-                                cur.right - cur.left, cur.bottom - cur.top);
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top,
-                 wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    PlacePanel(wa, cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top);
 }
 
 static void MoveToPoint(POINT pt)
@@ -3001,8 +3007,7 @@ static void MoveToPoint(POINT pt)
     GetWindowRect(g_hwnd, &cur);
     int w = cur.right - cur.left, h = cur.bottom - cur.top;
     // 以光标为中心，再收进该显示器工作区（拖到边上时被推回可视区内）
-    RECT wr = FitRectToWorkArea(wa, pt.x - w / 2, pt.y - h / 2, w, h);
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    PlacePanel(wa, pt.x - w / 2, pt.y - h / 2, w, h);
 }
 
 // ---------------------------------------------------------------- 显示/隐藏
@@ -3113,9 +3118,7 @@ static void ShowDocked(POINT pt)
         x = wa.right - w;
         y = off >= 0 ? wa.top + off : wa.top + (wa.bottom - wa.top - h) / 2;
     }
-    RECT wr = FitRectToWorkArea(wa, x, y, w, h);   // 兜底：面板不小于工作区时收进来
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+    PlacePanel(wa, x, y, w, h);
     ShowPanel(SW_SHOWNOACTIVATE, FALSE);   // 不用 SHOWNA：Win+D 最小化后它拉不回来
 }
 
@@ -3239,9 +3242,7 @@ static void SettleDocked(void)
     else if (g_dock == DOCK_BOTTOM) y = wa.bottom - h;
     else if (g_dock == DOCK_LEFT)   x = wa.left;
     else                            x = wa.right - w;
-    RECT wr = FitRectToWorkArea(wa, x, y, w, h);   // 兜底：松手点太偏/面板超大时收进工作区
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT wr = PlacePanel(wa, x, y, w, h);
     BOOL hor = (g_dock == DOCK_TOP || g_dock == DOCK_BOTTOM);
     int pos = hor ? wr.left - wa.left : wr.top - wa.top;
     if (pos != g_dockPos || g_dock != od) {

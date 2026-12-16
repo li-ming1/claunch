@@ -74,6 +74,7 @@ $canaries = @(
     @{ N = '21 子判据编号不符'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '36b. 模态期'; Rep = '36c. 模态期'; E = '写了不变量 36c' }
     @{ N = '21 清单与实现同步'; M = 'append';  F = 'docs/invariants.ps1'; V = '# 99 只在脚本里存在、文档里没有';       E = '已实现但没写进' }
     @{ N = '22 术语表与代码';   M = 'append';  F = 'docs/GLOSSARY.md'; V = '| 金丝雀 | `CanaryNoSuchId` | 无 | — |';  E = 'GLOSSARY 里的标识符' }
+    @{ N = '23 光标唤醒绕过矩形提交'; M = 'replace'; F = 'claunch.c'; Find = 'PlacePanel(wa, pt.x - w / 2, pt.y - h / 2, w, h)'; Rep = 'SetWindowPos(g_hwnd, NULL, pt.x, pt.y, w, h, SWP_NOZORDER)'; E = 'MoveToPoint 必须由 PlacePanel 同时提交位置与尺寸' }
     @{ N = '23 窗口几何单一来源'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(RECT *r) { (void)FitRectToWorkArea(&(*r), 0, 0, 0, 0); }'; E = '用指针形参' }
     @{ N = '24 命令行容量单一来源'; M = 'replace'; F = 'claunch.c'; Find = 'cmd[CMD_MAX]'; Rep = 'cmd[MAX_PATH + 208]'; E = '手算命令行容量' }
     @{ N = '24a CMD_MAX 从字段派生'; M = 'replace'; F = 'claunch.c'; Find = 'ACNT(((Item *)0)->args) + 8)'; Rep = '192 + 8)'; E = '没从 Item.args 的字段声明派生' }

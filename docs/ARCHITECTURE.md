@@ -67,7 +67,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 18 | 配置 I/O | L2 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath`、`SetDefaultRect` |
 | 19 | 配置 | L4 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig PaletteField kPalKeys PresetPalette`、`RgbToHex ParseHexColor` |
 | 20 | 剪贴板 | L4 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem`、`ItemToClip` |
-| 21 | 窗口定位 | L2 | 工作区、矩形约束与前台激活 | `ForceForeground WorkAreaAt FitRectToWorkArea ClampToWorkArea MoveToPoint` |
+| 21 | 窗口定位 | L2 | 工作区、矩形约束与前台激活 | `ForceForeground WorkAreaAt FitRectToWorkArea PlacePanel ClampToWorkArea MoveToPoint` |
 | 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel`、`ShowDocked CloseToTray TrimWS SettleDocked` |
 | 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyAlpha ApplyDwmTheme MixColor PaletteDerive` |
 | 24 | 悬停文字 | L3 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
@@ -212,11 +212,10 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 22. 术语表与代码同步：`docs/GLOSSARY.md` 反引号里的标识符必须在代码里真实存在。
     术语表的价值是「概念 → 唯一标识符」；写个不存在的名字就成了幻觉，反而引着后来者
     去造一个平行的新实现（正是它要治的病）。
-23. 窗口几何单一来源：`FitRectToWorkArea(RECT wa, x, y, w, h)` 收「想放哪 + 多大」、
-    返回唯一矩形，不收指针形参（`&wr` 即红）。in/out 形状要调用方在函数之外自己摆
-    `right/bottom`，四条定位路径就成了双份维护：`MoveToPoint` 钳制后位置走了新矩形、
-    `SetWindowPos` 仍传旧宽高（面板大于工作区时越界），`SettleDocked` 得写注释解释
-    为什么要先摆右边。调用方只回答「放哪、多大」，收进工作区的算法就只在一处。
+23. `FitRectToWorkArea` 按工作区缩小并平移矩形，弹窗创建和面板定位共用计算。
+    `PlacePanel` 把矩形的位置与尺寸一起交给 `SetWindowPos`，将结果交还贴边偏移计算。
+    光标唤醒、工作区变动、贴边唤醒、松手停靠四条路径均走此入口。`wmsgtest` 读取
+    隐藏窗口的实际边界，验证比工作区大的面板和普通面板的右下角定位。
 24. 命令行容量单一来源：`CreateProcessW` 的 `lpCommandLine`、`HKCU Run` 里登记的启动串、
     以及 `explorer /select` 的参数，缓冲宽一律写 `CMD_MAX`——它由 `Item.path` / `Item.args`
     的**字段声明**派生（`ACNT(((Item *)0)->…)`）。此前四处各写一个手算值
