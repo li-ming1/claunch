@@ -6,7 +6,23 @@
 #define UNICODE
 #define _UNICODE
 #define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#define WIN32_LEAN_AND_MEAN
+#define _CRT_SECURE_NO_WARNINGS
+#define COBJMACROS
+#include <windows.h>
+
+// 在原子替换边界计数。可拒绝第一次提交，后续仍走真实文件系统。
+static int replaceAttempts;
+static BOOL failFirst;
+static BOOL CountReplace(LPCWSTR src, LPCWSTR dst, DWORD flags)
+{
+    replaceAttempts++;
+    if (failFirst && replaceAttempts == 1) return FALSE;
+    return MoveFileExW(src, dst, flags);
+}
+#define MoveFileExW CountReplace
 #include "../claunch.c"
+#undef MoveFileExW
 #include <stdio.h>
 
 static int g_fail;
@@ -47,6 +63,33 @@ static DWORD Slurp(const WCHAR *p, int slot)
     CloseHandle(f);
     g_buf[slot][got] = 0;
     return got;
+}
+
+// 真实销毁消息走主窗处理，创建时跳过托盘、热键与钩子注册。
+static LRESULT CALLBACK ExitHost(HWND h, UINT msg, WPARAM w, LPARAM l)
+{
+    if (msg == WM_DESTROY) return WndProc(h, msg, w, l);
+    return DefWindowProcW(h, msg, w, l);
+}
+
+static void CheckExit(BOOL close, BOOL transient)
+{
+    DeleteFileW(g_ini);
+    g_hwnd = CreateWindowExW(0, L"CfgExitHost", L"", WS_POPUP, 100, 110, 300, 200,
+                             NULL, NULL, GetModuleHandleW(NULL), NULL);
+    Chk(g_hwnd != NULL, "建退出测试窗口失败");
+    if (!g_hwnd) return;
+    replaceAttempts = 0;
+    failFirst = transient;
+    g_cfgDirty = FALSE;    // 移动主窗并不置脏，退出也必须保存最新矩形。
+    if (close) WndProc(g_hwnd, WM_CLOSE, 0, 0);
+    else WndProc(g_hwnd, WM_COMMAND, IDM_EXIT, 0);
+    MSG quit;
+    Chk(!g_hwnd && PeekMessageW(&quit, NULL, WM_QUIT, WM_QUIT, PM_REMOVE), "正常退出未销毁窗口或投递退出消息");
+    Chk(replaceAttempts == (transient ? 2 : 1), close ? "无托盘关闭提交次数错误" : "菜单退出提交次数错误");
+    DWORD bytes = Slurp(g_ini, 0);
+    Chk(Has(g_buf[0], bytes, "Rect=100 110 300 200") && !g_cfgDirty && !g_cfgWarned,
+        "退出时窗口矩形丢失或临时失败后没有重试成功");
 }
 
 int main(void)
@@ -351,9 +394,17 @@ int main(void)
             "WM_ENDSESSION 没把待落的改动写盘（关机/注销会丢掉最后一次修改）");
     }
 
+    DestroyWindow(w);
+    WNDCLASSW wc = { 0 };
+    wc.lpfnWndProc = ExitHost;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"CfgExitHost";
+    Chk(RegisterClassW(&wc) != 0, "注册退出测试窗口失败");
+    CheckExit(FALSE, FALSE);
+    CheckExit(TRUE, FALSE);
+    CheckExit(FALSE, TRUE);
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
-    DestroyWindow(w);
     printf("%s\n", g_fail ? "== 有失败项 ==" : "== 全部通过 ==");
     fflush(stdout);
     return g_fail ? 1 : 0;

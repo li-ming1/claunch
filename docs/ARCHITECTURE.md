@@ -84,7 +84,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 35 | 开机自启 | L5 | HKCU Run 键是唯一事实源 | `QueryAutostart SetAutostart ToggleAutostart`、`InitAutostart` |
 | 36 | 托盘 | L3 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon MakeTrayIcon`、`UpdateTrayTip` |
 | 37 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `RunHotkeyCapture CapProc` |
-| 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup ExitApp PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand` |
+| 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand` |
 | 39 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint DragIsStill` |
 | 40 | 唤醒快捷键 | L2 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
 | 41 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown`、`OnSize OnNcHitTest OnDpiChanged InternalDragScroll OnMouseLeave OnLButtonDown OnLButtonUp OnCaptureLost OnRButtonUp OnWheel OnChar` |
@@ -399,7 +399,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     截断**——屏幕上看到一个值、存下去是另一个（参数可能被截在引号中间，启动就错）。
     分组新建和改名共用 `CCH_GROUP_NAME`，从组名字段的 WCHAR 个数派生。
 51. 配置落盘失败不可静默（`TrySaveConfig` 的失败统一由 `SaveConfig` 交给 `CfgSaveFailed`）：置脏让心跳
-    重试，并且**只解释一次**。磁盘满、目录只读、安全软件锁住时，不写盘没人知道；
+    重试，并且**只解释一次**。主窗销毁时总是保存最后的窗口矩形，失败时立即再试一次。
+    磁盘满、目录只读、安全软件锁住时，不写盘没人知道；
     用户看到的是「设置都生效了」，重启后全变回去，只会以为这程序记不住东西。
     「只一次」是刻意的：这是个每秒都在重试的失败，说一次是告知，说一万次是把用户
     训练成忽略提示：写成功一次就复位，下次再失败仍会说。`tests/e2e.ps1` 的「只读配置」

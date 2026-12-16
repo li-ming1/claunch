@@ -3132,12 +3132,11 @@ static void BeginHide(BOOL force)
 }
 
 // 关闭按钮 / WM_CLOSE：有托盘图标时只隐藏到托盘，托盘图标不可用才真正退出。
-// 「关掉主窗」只有这一条路径（标题栏叉、WM_CLOSE）；卸载式的退出走 ExitApp
 static void CloseToTray(void)
 {
+    if (!g_trayIcon) { DestroyWindow(g_hwnd); return; }
     SaveConfig();
-    if (g_trayIcon) BeginHide(TRUE);
-    else DestroyWindow(g_hwnd);
+    BeginHide(TRUE);
 }
 
 // 把工作集裁到最小：任务管理器内存回到低位，触碰时按需软调入（CLaunch 同款策略）
@@ -5319,12 +5318,6 @@ static void NewGroup(void)
     SaveConfig();
 }
 
-static void ExitApp(void)
-{
-    SaveConfig();
-    DestroyWindow(g_hwnd);
-}
-
 // 四个菜单弹出前的动作完全一样，收拢一处。用 ForceForeground 而非裸
 // SetForegroundWindow——输入队列没挂反时菜单会秒关，像没反应
 static int PopupAt(HMENU m)
@@ -5353,7 +5346,7 @@ static BOOL RunCommand(UINT id)
     case IDM_THEME_CUSTOM: ShowAppearanceDialog(g_hwnd);            return TRUE;
     case IDM_UNDO:         UndoCmd();                               return TRUE;
     case IDM_REDO:         RedoCmd();                               return TRUE;
-    case IDM_EXIT:         ExitApp();                               return TRUE;
+    case IDM_EXIT:         DestroyWindow(g_hwnd);                   return TRUE;
     default:                                                        return FALSE;
     }
 }
@@ -6863,7 +6856,9 @@ static void OnTimer(HWND h, WPARAM w)
 
 static void OnDestroy(HWND h)
 {
+    // 窗口移动不置脏，销毁时仍须保存最后的矩形。心跳即将停止，失败时再试一次。
     SaveConfig();
+    if (g_cfgDirty) SaveConfig();
     TrayRemove();
     CloseOleDrop(h);
     if (g_hookH) {

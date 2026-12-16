@@ -177,7 +177,7 @@ try {
         }
         if (-not $alive) { $fail += '压力之后前 8 格逐个回车都不启动：面板残在拖拽/菜单状态里' }
 
-        # 正常退出（走 ExitApp → SaveConfig）。句柄计数要在退出前采：进程没了读出来是 0
+        # 正常退出（走 WM_DESTROY → OnDestroy → SaveConfig）。句柄计数要在退出前采：进程没了读出来是 0
         $gdi1 = [S]::GetGuiResources($p.Handle, 0); $usr1 = [S]::GetGuiResources($p.Handle, 1)
         $hnd1 = $p.HandleCount
         [void][S]::PostMessageW($h, 0x0111, [IntPtr]1010, [IntPtr]::Zero)
