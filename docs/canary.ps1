@@ -107,6 +107,9 @@ $canaries = @(
     @{ N = '6b 空段';       M = 'append';  F = 'claunch.c'; V = "`n// ---------------------------------------------------------------- 金丝雀空段"; E = '空段' }
     @{ N = '7  调色板 SSOT';    M = 'replace'; F = 'claunch.c'; Find = '    COLORREF btnPr;    // 按钮按下底'; Rep = "    COLORREF btnPr;    // 按钮按下底`n    COLORREF canaryColor;"; E = 'Palette 字段与 kPalKeys 不一致' }
     @{ N = '8  全局状态登记';   M = 'prepend'; F = 'claunch.c'; V = 'static int g_canaryState;';                      E = '全局状态未登记' }
+    @{ N = '8 声明段'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '| 拼音首字母 | `g_pyMap` |'; Rep = '| 布局 | `g_pyMap` |'; E = 'g_pyMap 声明段不符' }
+    @{ N = '8 私有状态'; M = 'append'; F = 'claunch.c'; V = 'static void Canary(void) { s_dlgHot = 0; }'; E = '段私有状态越界' }
+    @{ N = '9 契约归属'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI SaveConfig`'; E = '契约归属不符' }
     @{ N = '9  契约名存在性';   M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI CanaryContractFn`'; E = '契约名在代码里找不到' }
     @{ N = '10 设置页四路径';   M = 'replace'; F = 'claunch.c'; Find = 'case IDS_THEME_DARK:'; Rep = 'case IDS_THEME_DARKX:'; E = '设置页控件建了但没行为' }
     @{ N = '11 撤销快照同构';   M = 'replace'; F = 'claunch.c'; Find = 'memcpy(w, g_items[i].tip, SZ_ITEM_TIP)'; Rep = 'memcpy(w, g_items[i].tip, SZ_ITEM_ARGS)'; E = '读写不同构' }
@@ -115,7 +118,8 @@ $canaries = @(
     @{ N = '12b memcpy 尺寸字面量'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *a, WCHAR *b) { memcpy(a, b, 48); }'; E = '裸字面量当容量' }
     @{ N = '13 前置声明归位';   M = 'prepend'; F = 'claunch.c'; V = 'static void CanaryForward(void);';               E = '前置声明必须只在' }
     @{ N = '13b 契约段不重复声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void ClampToWorkArea(void);'; Rep = "static void ClampToWorkArea(void);`nstatic void ClampToWorkArea(void);"; E = '跨段契约段重复声明' }
-    @{ N = '13c 契约段不放实现';  M = 'replace'; F = 'claunch.c'; Find = 'static void BeginHide(BOOL force);'; Rep = "static void BeginHide(BOOL force);`nstatic void CanaryBody(void)`n{`n    int x = 0;`n}"; E = '跨段契约段里出现函数体' }
+    @{ N = '13 多余声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void ClampToWorkArea(void);'; Rep = "static void ClampToWorkArea(void);`nstatic void ApplyAlpha(void);"; E = '多余前置声明' }
+    @{ N = '13c 契约段不放实现'; M = 'replace'; F = 'claunch.c'; Find = 'static void SaveConfig(void);'; Rep = "static void SaveConfig(void);`nstatic void CanaryBody(void) { }"; E = '跨段契约段里出现函数体' }
     @{ N = '14 构建开关 SSOT';  M = 'append';  F = 'README.md'; V = 'cl /c claunch.c /link';                          E = '抄了一份编译命令行' }
     @{ N = '15 单行文字入口';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(int dc) { SetBkMode(dc, TRANSPARENT); }'; E = '手写单行文字绘制' }
     @{ N = '16 区域判据';       M = 'prepend'; F = 'claunch.c'; V = 'int canary(POINT pt) { return pt.x < g_sideW; }'; E = '手写区域判据' }

@@ -473,7 +473,6 @@ static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetTe
 static void UndoPush(void);   // MoveGroup 在定义之前用（分组重排也要能 Ctrl+Z）
 static void ClampToWorkArea(void);
 static void MoveToPoint(POINT pt);
-static void BeginHide(BOOL force);
 static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h);   // ShowDocked 在定义之前用
 static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒首绘重建
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
@@ -481,18 +480,15 @@ static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（
 static void ModsName(WCHAR *out, int cch, UINT mods);   // 仅修饰键部分（捕获框预览用）
 static BOOL ApplyHotkey(HWND h);                  // 注册/更换唤醒快捷键（先撤后注）
 static void TrayBalloon(const WCHAR *text);       // 一次性气球提示（定义在托盘区）
-static void HotkeyRetry(void);                    // 热键失效时补注册（定义在 ShowLauncher 前）
 static void SaveConfig(void);
 static void Notify(const WCHAR *text);              // 回执唯一通道：面板可见闪标题栏/隐藏走气球（UndoCmd 在它定义前用）
 static void NotifyFmt(const WCHAR *fmt, ...);        // 同上，要带数字时用（容量上限）
-static int RowPitch(void);                          // UpdateCell 要拿它对齐滚位，定义在后面
 static void AlignScrolls(void);                     // 同上：滚位（含切组备忘）一次性对齐到行边界
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
 static int  Rows(void);
-static int  DefaultGroup(void);
 static int  TargetGroup(void);
 static void UpdateBtnRects(void);
 static BOOL  UpdateHoverText(void);
@@ -500,8 +496,7 @@ static void RefreshCard(void);
 static void RefreshHoverView(void);   // 视图变了：悬停文字与卡片一起重算
 static void ClearFilter(void);    // 撤销恢复时清瞬态过滤（定义在过滤区）
 static void UpdateTrayTip(void);
-static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n);
-static void ShowSettingsDialog(void);         // 设置页：标题栏齿轮与托盘「设置...」共用
+static BOOL RunDialog(HWND owner, const WCHAR *title, const DlgField *f, int n);
 static void CloseSettings(void);              // 主面板收起/退出时一并关设置页
 static void RefreshSettings(void);            // 外部改动状态后刷新设置页控件（缩放/主题落地也走它）
 static void SetThemePreset(int preset);
@@ -511,9 +506,6 @@ static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
 static void ApplyTheme(void);        // 设置落地要重建整套 GDI（定义在资源节）
 
-// 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
-// 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它（定义在条目与分组段）
-static void SyncAndSave(void);
 // 退出：先落盘再销毁主窗（定义在程序入口段，菜单的“退出”是唯一调用方）
 static void ExitApp(void);
 
@@ -1296,68 +1288,6 @@ static int BtnAt(POINT p)
     return 0;
 }
 
-// ---------------------------------------------------------------- 图标
-// 轻量链优先：PrivateExtractIconsW → ExtractIconExW/资源映射 → 注册表关联链，
-// 全部失败才 SHGetFileInfo 兜底——它会拖来 ~15MB 常驻 shell 图标管线，
-// 代价只由轻量链解不出的文件类型（如打包应用关联）承担
-typedef int (WINAPI *PFN_PrivateExtractIconsW)(LPCWSTR, int, int, int,
-                                               HICON *, int *, int, int);
-static PFN_PrivateExtractIconsW pExtractIcons = NULL;
-
-// 从映像文件（exe/dll/ico…）取指定大小/索引的图标；失败返回 NULL
-static HICON IconFromImage(const WCHAR *path, int want, int idx)
-{
-    HICON icons[1] = { 0 };
-    int ids[1] = { 0 };
-    if (pExtractIcons) {
-        if (pExtractIcons(path, idx, want, want, icons, ids, 1, 0) > 0 && icons[0])
-            return icons[0];
-        // 部分程序图标只在特定尺寸档有资源：换标准档位再试（DrawIconEx 绘制时会缩放到位）
-        static const int fb[3] = { 32, 48, 16 };
-        for (int k = 0; k < 3; k++) {
-            icons[0] = NULL;
-            if (pExtractIcons(path, idx, fb[k], fb[k], icons, ids, 1, 0) > 0 && icons[0])
-                return icons[0];
-        }
-    }
-    // 把目标当数据文件映射，遍历它的 RT_GROUP_ICON（存根程序图标 ID 不一定是 1）
-    HMODULE hm = LoadLibraryExW(path, NULL,
-                                LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-    if (hm) {
-        HICON out = NULL;
-        for (DWORD id = 1; id <= 32 && !out; id++) {
-            HRSRC hg = FindResourceW(hm, MAKEINTRESOURCEW(id), RT_GROUP_ICON);
-            if (!hg) continue;
-            HGLOBAL gl = LoadResource(hm, hg);
-            BYTE *dir = gl ? (BYTE *)LockResource(gl) : NULL;
-            if (!dir) continue;
-            WORD pic = (WORD)LookupIconIdFromDirectoryEx(dir, TRUE, want, want, 0);
-            if (!pic) continue;
-            if (!FindResourceW(hm, MAKEINTRESOURCEW(pic), RT_ICON)) continue;
-            out = (HICON)LoadImageW(hm, MAKEINTRESOURCEW(pic), IMAGE_ICON,
-                                    want, want, LR_DEFAULTCOLOR);
-        }
-        FreeLibrary(hm);
-        if (out) return out;
-    }
-    // 再试轻量的 ExtractIconEx（不触发缩略图管道）
-    // 注意：变量名不能叫 small —— Windows 头里有 #define small char
-    HICON big = NULL, sml = NULL;
-    if (ExtractIconExW(path, idx, &big, &sml, 1) && (big || sml)) {
-        // 两个尺寸可能同时提取成功：大的直接用，小的要么缩放成大尺寸
-        // 要么销毁——只 return big 会把 sml 泄漏掉（每次加载一枚）
-        HICON out;
-        if (big) {
-            out = big;
-        } else {
-            out = (HICON)CopyImage(sml, IMAGE_ICON, want, want, LR_DEFAULTCOLOR);
-        }
-        if (sml) DestroyIcon(sml);
-        return out;
-    }
-    return NULL;
-}
-
 // ---------------------------------------------------------------- .lnk 解析
 // 图标和启动都不过 shell。字段缺失不算失败（target/iconLoc 为空即无），越界才拒绝。
 typedef struct {
@@ -1493,6 +1423,138 @@ static BOOL ParseLnk(const WCHAR *path, LnkInfo *li)
     return ok && ParseLnkBuf(buf, n, li);
 }
 
+// ---------------------------------------------------------------- 相对路径
+// 自身 exe 的完整路径。API 在超长时不写结尾 0，这里统一封一下——调用方不必各自记得
+static void SelfPath(WCHAR *out, int cch)
+{
+    GetModuleFileNameW(NULL, out, cch);
+    out[cch - 1] = 0;
+}
+
+// 相对 → 绝对（以 exe 目录为基准）。盘符/UNC/URL/“::”解析名一律原样返回——
+// 相对路径的定义就是“不含冒号且不以 \\ 开头”。返回值可能指向入参也可能指向
+// out：调用方按只读用，不长期持有
+// out/cch：容量由调用方按自己的数组给（wcpy/wcat 同风格），不在这里再写一遍 MAX_PATH
+static const WCHAR *AbsPath(const WCHAR *p, WCHAR *out, int cch)
+{
+    if (!p[0] || !g_exeDir[0]) return p;
+    if (p[0] == L'\\' && p[1] == L'\\') return p;            // UNC
+    for (const WCHAR *q = p; *q; q++)
+        if (*q == L':') return p;                            // 盘符/URL/::{CLSID}
+    // 拼不下就原样返回：截断后的路径可能指向另一个真实存在的文件（静默跑错程序）
+    if (wlen_(g_exeDir) + wlen_(p) >= (SIZE_T)cch) return p;
+    wcpy(out, cch, g_exeDir);
+    wcat(out, cch, p);
+    return out;
+}
+
+// exe 目录下的绝对路径改存相对：整目录（连同 exe）挪到 U 盘/别的机器后条目
+// 依旧有效。前缀不匹配（别的盘/别的目录）原样保留。ini 读入也走这里——
+// 旧配置里同目录的绝对路径在下次落盘时自然迁移成相对
+static void MakeRelative(WCHAR *path)
+{
+    if (!g_exeDir[0]) return;
+    const WCHAR *a = path, *b = g_exeDir;
+    while (*b) {                                             // 前缀比较：忽略大小写（FindTextI 同款）
+        if (LowW(*a) != LowW(*b)) return;
+        a++; b++;
+    }
+    if (!*a) return;                                         // 路径就是 exe 目录本身：不动
+    int n = 0;                                               // 去掉前缀：余下部分原地前移
+    while (a[n]) { path[n] = a[n]; n++; }
+    path[n] = 0;
+}
+
+// 路径存在性检查的安全边界：断连的映射盘（盘符在、网络不通）会让
+// GetFileAttributesW 阻塞数秒，而启动修剪与图标加载都在 UI 线程上——
+// 只对本地盘做存在性检查；UNC/映射盘/未知类型/URL 一律返回 FALSE
+// （跳过），由调用方决定降级策略（修剪=保留条目、图标=走注册表关联链）
+static BOOL PathCheckable(const WCHAR *path)
+{
+    if (path[0] == L'\\' && path[1] == L'\\') return FALSE;   // UNC
+    if (wstr_(path, L"://")) return FALSE;                   // URL（http://、steam://…）
+    if (path[1] != L':') return TRUE;                        // 相对路径：无盘符
+    WCHAR root[4] = { path[0], L':', L'\\', 0 };
+    UINT t = GetDriveTypeW(root);             // 查映射表，不产生文件系统 I/O
+    return t == DRIVE_FIXED || t == DRIVE_REMOVABLE || t == DRIVE_CDROM;
+}
+
+// 扩展名判断：.lnk 检测等处共用（大小写不敏感）
+static BOOL HasExt(const WCHAR *path, const WCHAR *ext)
+{
+    const WCHAR *dot = wrchr_(path, L'.');
+    return dot && SameTextI(dot, ext);
+}
+
+// shell 命名空间解析名（回收站/此电脑等 = "::{CLSID}"）统一判定：
+// 图标状态化（回收站空/满）、无文件位置可去、提权打开无意义
+static BOOL IsVirtualPath(const WCHAR *path)
+{
+    return path[0] == L':' && path[1] == L':';
+}
+
+// ---------------------------------------------------------------- 图标
+// 轻量链优先：PrivateExtractIconsW → ExtractIconExW/资源映射 → 注册表关联链，
+// 全部失败才 SHGetFileInfo 兜底——它会拖来 ~15MB 常驻 shell 图标管线，
+// 代价只由轻量链解不出的文件类型（如打包应用关联）承担
+typedef int (WINAPI *PFN_PrivateExtractIconsW)(LPCWSTR, int, int, int,
+                                               HICON *, int *, int, int);
+static PFN_PrivateExtractIconsW pExtractIcons = NULL;
+
+// 从映像文件（exe/dll/ico…）取指定大小/索引的图标；失败返回 NULL
+static HICON IconFromImage(const WCHAR *path, int want, int idx)
+{
+    HICON icons[1] = { 0 };
+    int ids[1] = { 0 };
+    if (pExtractIcons) {
+        if (pExtractIcons(path, idx, want, want, icons, ids, 1, 0) > 0 && icons[0])
+            return icons[0];
+        // 部分程序图标只在特定尺寸档有资源：换标准档位再试（DrawIconEx 绘制时会缩放到位）
+        static const int fb[3] = { 32, 48, 16 };
+        for (int k = 0; k < 3; k++) {
+            icons[0] = NULL;
+            if (pExtractIcons(path, idx, fb[k], fb[k], icons, ids, 1, 0) > 0 && icons[0])
+                return icons[0];
+        }
+    }
+    // 把目标当数据文件映射，遍历它的 RT_GROUP_ICON（存根程序图标 ID 不一定是 1）
+    HMODULE hm = LoadLibraryExW(path, NULL,
+                                LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (hm) {
+        HICON out = NULL;
+        for (DWORD id = 1; id <= 32 && !out; id++) {
+            HRSRC hg = FindResourceW(hm, MAKEINTRESOURCEW(id), RT_GROUP_ICON);
+            if (!hg) continue;
+            HGLOBAL gl = LoadResource(hm, hg);
+            BYTE *dir = gl ? (BYTE *)LockResource(gl) : NULL;
+            if (!dir) continue;
+            WORD pic = (WORD)LookupIconIdFromDirectoryEx(dir, TRUE, want, want, 0);
+            if (!pic) continue;
+            if (!FindResourceW(hm, MAKEINTRESOURCEW(pic), RT_ICON)) continue;
+            out = (HICON)LoadImageW(hm, MAKEINTRESOURCEW(pic), IMAGE_ICON,
+                                    want, want, LR_DEFAULTCOLOR);
+        }
+        FreeLibrary(hm);
+        if (out) return out;
+    }
+    // 再试轻量的 ExtractIconEx（不触发缩略图管道）
+    // 注意：变量名不能叫 small —— Windows 头里有 #define small char
+    HICON big = NULL, sml = NULL;
+    if (ExtractIconExW(path, idx, &big, &sml, 1) && (big || sml)) {
+        // 两个尺寸可能同时提取成功：大的直接用，小的要么缩放成大尺寸
+        // 要么销毁——只 return big 会把 sml 泄漏掉（每次加载一枚）
+        HICON out;
+        if (big) {
+            out = big;
+        } else {
+            out = (HICON)CopyImage(sml, IMAGE_ICON, want, want, LR_DEFAULTCOLOR);
+        }
+        if (sml) DestroyIcon(sml);
+        return out;
+    }
+    return NULL;
+}
+
 // 图标画布：32bpp 自上而下 DIBSection 当颜色位图。GDI 绘制不动 alpha
 // （还会把触碰处 alpha 清 0），所以 alpha 必须画完后在 CanvasEnd 写；
 // 掩码位图只是占位——32bpp 颜色位图下 CreateIconIndirect 忽略掩码内容
@@ -1560,27 +1622,6 @@ static HICON MakeFolderIcon(int sz)
     FillRect(cv.dc, &body, fb);
     DeleteObject(fb);
     return CanvasEnd(&cv, sz, NULL);
-}
-
-// 路径存在性检查的安全边界：断连的映射盘（盘符在、网络不通）会让
-// GetFileAttributesW 阻塞数秒，而启动修剪与图标加载都在 UI 线程上——
-// 只对本地盘做存在性检查；UNC/映射盘/未知类型/URL 一律返回 FALSE
-// （跳过），由调用方决定降级策略（修剪=保留条目、图标=走注册表关联链）
-static BOOL PathCheckable(const WCHAR *path)
-{
-    if (path[0] == L'\\' && path[1] == L'\\') return FALSE;   // UNC
-    if (wstr_(path, L"://")) return FALSE;                   // URL（http://、steam://…）
-    if (path[1] != L':') return TRUE;                        // 相对路径：无盘符
-    WCHAR root[4] = { path[0], L':', L'\\', 0 };
-    UINT t = GetDriveTypeW(root);             // 查映射表，不产生文件系统 I/O
-    return t == DRIVE_FIXED || t == DRIVE_REMOVABLE || t == DRIVE_CDROM;
-}
-
-// 扩展名判断：.lnk 检测等处共用（大小写不敏感）
-static BOOL HasExt(const WCHAR *path, const WCHAR *ext)
-{
-    const WCHAR *dot = wrchr_(path, L'.');
-    return dot && SameTextI(dot, ext);
 }
 
 // 读注册表 DefaultIcon 值并提取图标。值形如 "路径[,索引]"（负索引 = 资源 ID），
@@ -1677,13 +1718,6 @@ static HICON NamespaceIcon(const WCHAR *path)
     return ok ? fi.hIcon : NULL;               // 32px：绘制时 DrawIconEx 缩到格宽
 }
 
-// shell 命名空间解析名（回收站/此电脑等 = "::{CLSID}"）统一判定：
-// 图标状态化（回收站空/满）、无文件位置可去、提权打开无意义
-static BOOL IsVirtualPath(const WCHAR *path)
-{
-    return path[0] == L':' && path[1] == L':';
-}
-
 // shell 虚拟项图标随状态变化（回收站空/满，与桌面同款状态感知）。
 // 缓存一次就冻结，故唤醒时重取：先取新再换旧，绘制无空窗。
 // 刻意不做心跳刷新——SHGetFileInfo 在 shell 忙时同步阻塞 UI 线程，
@@ -1702,48 +1736,6 @@ static void RefreshVirtualIcons(void)
         for (int v = 0; v < ViewCount(); v++)       // 在当前视图里才需局部重绘
             if (ItemAtView(v) == i) { InvalidateCell(v); break; }
     }
-}
-
-// ---------------------------------------------------------------- 相对路径
-// 自身 exe 的完整路径。API 在超长时不写结尾 0，这里统一封一下——调用方不必各自记得
-static void SelfPath(WCHAR *out, int cch)
-{
-    GetModuleFileNameW(NULL, out, cch);
-    out[cch - 1] = 0;
-}
-
-// 相对 → 绝对（以 exe 目录为基准）。盘符/UNC/URL/“::”解析名一律原样返回——
-// 相对路径的定义就是“不含冒号且不以 \\ 开头”。返回值可能指向入参也可能指向
-// out：调用方按只读用，不长期持有
-// out/cch：容量由调用方按自己的数组给（wcpy/wcat 同风格），不在这里再写一遍 MAX_PATH
-static const WCHAR *AbsPath(const WCHAR *p, WCHAR *out, int cch)
-{
-    if (!p[0] || !g_exeDir[0]) return p;
-    if (p[0] == L'\\' && p[1] == L'\\') return p;            // UNC
-    for (const WCHAR *q = p; *q; q++)
-        if (*q == L':') return p;                            // 盘符/URL/::{CLSID}
-    // 拼不下就原样返回：截断后的路径可能指向另一个真实存在的文件（静默跑错程序）
-    if (wlen_(g_exeDir) + wlen_(p) >= (SIZE_T)cch) return p;
-    wcpy(out, cch, g_exeDir);
-    wcat(out, cch, p);
-    return out;
-}
-
-// exe 目录下的绝对路径改存相对：整目录（连同 exe）挪到 U 盘/别的机器后条目
-// 依旧有效。前缀不匹配（别的盘/别的目录）原样保留。ini 读入也走这里——
-// 旧配置里同目录的绝对路径在下次落盘时自然迁移成相对
-static void MakeRelative(WCHAR *path)
-{
-    if (!g_exeDir[0]) return;
-    const WCHAR *a = path, *b = g_exeDir;
-    while (*b) {                                             // 前缀比较：忽略大小写（FindTextI 同款）
-        if (LowW(*a) != LowW(*b)) return;
-        a++; b++;
-    }
-    if (!*a) return;                                         // 路径就是 exe 目录本身：不动
-    int n = 0;                                               // 去掉前缀：余下部分原地前移
-    while (a[n]) { path[n] = a[n]; n++; }
-    path[n] = 0;
 }
 
 static HICON IconFor(const WCHAR *path, int want)
@@ -2308,7 +2300,7 @@ static void NewGroup(void)
     WCHAR name[48];
     wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
     DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
-    if (!RunDialog(g_hwnd, L"新建分组", f, 1)) return;
+    if (!RunDialog(g_hwnd, L"新建分组", f, ACNT(f))) return;
     if (!name[0]) wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
     UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次
     int ni = AddGroup(name);
@@ -4001,6 +3993,7 @@ static void PaintTitleButtons(HDC dc)
     }
 }
 
+// ---------------------------------------------------------------- 整窗绘制
 static void PaintSidebar(HDC dc, const RECT *clip)
 {
     RECT sr = { 0, 0, g_sideW, g_ch };
@@ -4200,6 +4193,7 @@ static void PaintWindow(HDC dc, const RECT *clip)
     SelectObject(dc, old);
 }
 
+// ---------------------------------------------------------------- 对话框
 // comdlg32 手写延迟加载：“浏览”/“选色”才用到。/DELAYLOAD 要拖 delayimp 与 load
 // config 依赖，自己 LoadLibrary 更干净——导入表上也彻底没有 comdlg32 这一项。
 // 抛回 NULL 就是给调用方的降级信号（按钮置灰），不弹错
@@ -4220,7 +4214,6 @@ static PFN_GetOpenFileNameW GetOpenFileProc(void)
     return (PFN_GetOpenFileNameW)LazyProc(&p, "GetOpenFileNameW");
 }
 
-// ---------------------------------------------------------------- 对话框
 // 字段/输入框容量：RunDialog 的 n 必须 ≤ 它。以前这个 10 在四处各写一遍（两个数组、
 // 拷贝循环的上界），而 g_dlg.n 反倒没夹：谁传个 11 进来，建控件/取值/校验三个循环
 // 都按 11 跑，写穿栈。R111 跑 /analyze 的 C6385 就是这条的自动告警
@@ -4890,9 +4883,8 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
 
 // 属性框/重命名框共用：模态小窗（IsDialogMessage 处理 Tab/方向键），
 // 关闭后由调用方读 g_dlg.ok 决定是否应用。字段值直接写回调用方的缓冲
-static BOOL RunDialog(HWND owner, const WCHAR *title, void *fields, int n)
+static BOOL RunDialog(HWND owner, const WCHAR *title, const DlgField *f, int n)
 {
-    DlgField *f = (DlgField *)fields;
     ZeroMemory(&g_dlg, sizeof g_dlg);
     // 先夹计数再拷：只夹拷贝循环而 g_dlg.n 照旧，建控件/取值/校验三个循环都还按原 n 跑
     if (n > DLG_MAX_FIELDS) n = DLG_MAX_FIELDS;
@@ -5421,7 +5413,7 @@ static void ShowCellMenu(int vi)
             { L"参数(P):",     tmp.args, ACNT(tmp.args), 0 },
             { L"工具提示(T):", tmp.tip,  ACNT(tmp.tip),  0 },
         };
-        if (RunDialog(g_hwnd, L"格子属性", f, 4)) {
+        if (RunDialog(g_hwnd, L"格子属性", f, ACNT(f))) {
             UndoPush();
             ItemSetText(it, tmp.name, tmp.path, tmp.args, tmp.tip);
             if (wcmp_(oldPath, it->path))   // 目标变了：丢掉旧图标，绘制时按新目标重载
@@ -5451,7 +5443,7 @@ static void ShowGroupMenu(int gi)
         WCHAR nm[SZ_GROUP_NAME];
         wcpy(nm, ACNT(nm), g_groups[gi].name);
         DlgField f[1] = { { L"名称(N):", nm, ACNT(nm), 0 } };
-        if (RunDialog(g_hwnd, L"重命名分组", f, 1)) {
+        if (RunDialog(g_hwnd, L"重命名分组", f, ACNT(f))) {
             UndoPush();
             GroupSetName(gi, nm);
             SyncAndSave();
@@ -5481,7 +5473,7 @@ static void ShowTitleMenu(void)
 static ULONGLONG s_lastClick = 0;
 static POINT  s_lastPt = { 0, 0 };
 static BOOL   s_dragInRect;     // 拖动光标是否在面板静置区内（只报“从区外进入”的沿口）
-static ULONGLONG s_lastMoveAt;  // 最近一次按住左键的移动时刻：UI 线程定时器读（x64 对齐 64 位读原子）
+static volatile LONG64 s_lastMoveAt;  // 钩子线程发布，UI 定时器经 DragIsStill 读取
 static BOOL   s_edgeIn;         // 光标是否已报过贴边候选（本线程私有：进沿口只报一次）
 static BOOL   s_lbtnDown;       // 左键按住的本地镜像：钩子自己看得到按下/抬起，
                                 // 移动事件里就不必再问 GetAsyncKeyState
@@ -5606,7 +5598,7 @@ static void HookDragWake(MSLLHOOKSTRUCT *p)
     } else if (!g_dlgOpen && !g_dock && !IsWindowVisible(g_hwnd)) {
         // 贴边停靠时静置区即屏幕边缘那条：拖选/拖放高频路过，误唤醒成灾——
         // 停用静置区弹回，唤出统一交给触边（WM_APP_EDGEEWAKE）
-        s_lastMoveAt = GetTickCount64();   // 定时器据此要求“停住”才唤醒
+        InterlockedExchange64(&s_lastMoveAt, (LONG64)GetTickCount64());
         RECT r;
         GetWindowRect(g_hwnd, &r);          // 窗口管理器查询不发消息，UI 线程卡死也不拖累钩子
         BOOL inside = PtInRect(&r, p->pt) != 0;
@@ -5616,6 +5608,13 @@ static void HookDragWake(MSLLHOOKSTRUCT *p)
     } else {
         s_dragInRect = FALSE;
     }
+}
+
+// 先取移动时间再读当前时间，避免两次读之间有新移动时无符号差值回绕。
+static BOOL DragIsStill(void)
+{
+    ULONGLONG last = (ULONGLONG)InterlockedCompareExchange64(&s_lastMoveAt, 0, 0);
+    return GetTickCount64() - last >= DRAG_STILL_MS;
 }
 
 // 触边唤出（贴边停靠）：光标贴上停靠边、避开两角的窄沿口时报一次候选
@@ -5678,9 +5677,9 @@ static LRESULT CALLBACK MouseProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
     // 跨线程读 UI 态（g_hwnd/g_dlgOpen/IsWindowVisible）：按构造无害——
     // g_hwnd 在本线程创建前就已赋值（WM_CREATE 先于 CreateThread），
-    // g_dlgOpen 是单字节标志（x86 对齐读写不可撕裂），IsWindowVisible 是
+    // g_dlgOpen 是对齐的 BOOL，IsWindowVisible 是
     // 窗口管理器的内核态读取。最坏情况是慢一拍（晚一个事件才看到状态
-    // 变化），不产生错误动作。s_* 全是本线程私有，不共享
+    // 变化），不产生错误动作。静置时长通过 DragIsStill 跨线程核对
     if (nCode == HC_ACTION) {
         if (wParam == WM_LBUTTONDOWN) {
             HookButtonDown((MSLLHOOKSTRUCT *)lParam);
@@ -6714,8 +6713,8 @@ static IDropTarget g_drop;
 // 拖入时必须清过滤（否则高亮算的是过滤视图的格位、实际落点算的是全量视图），
 // 但那是为了让落点对齐。拖到一半改变主意（Esc / 拖出窗口）就是取消——用户的
 // 搜索词得原样还回去，否则“看了一眼又缩手”就把搜索结果弄丢了
-static WCHAR g_oleFilter[24];
-static BOOL  g_oleFilterSaved;
+static WCHAR s_oleFilter[ACNT(g_filter)];
+static BOOL  s_oleFilterSaved;
 
 static HRESULT __stdcall DtQueryInterface(IDropTarget *self, REFIID riid, void **out)
 {
@@ -6764,9 +6763,9 @@ static HRESULT __stdcall DtDragEnter(IDropTarget *self, IDataObject *d, DWORD ke
     if (g_oleOk) {
         // 过滤在拖入时就清掉：DropBegin 也会清，但拖放到那时高亮算的是过滤视图
         // 的格位，实际落点是全量视图的格位——高亮那格里是 A，被覆盖的却是 B
-        if (g_filter[0] && !g_oleFilterSaved) {
-            wcpy(g_oleFilter, ACNT(g_oleFilter), g_filter);
-            g_oleFilterSaved = TRUE;
+        if (g_filter[0] && !s_oleFilterSaved) {
+            wcpy(s_oleFilter, ACNT(s_oleFilter), g_filter);
+            s_oleFilterSaved = TRUE;
         }
         ClearFilter();
         OleUpdateOver(pt);
@@ -6788,9 +6787,9 @@ static HRESULT __stdcall DtDragLeave(IDropTarget *self)
     g_extDrag = FALSE;
     OleClearOver();
     // 没落位的 DragLeave 就是“取消”：把拖入时收起的搜索词还回去
-    if (g_oleFilterSaved) {
-        g_oleFilterSaved = FALSE;
-        wcpy(g_filter, ACNT(g_filter), g_oleFilter);
+    if (s_oleFilterSaved) {
+        s_oleFilterSaved = FALSE;
+        wcpy(g_filter, ACNT(g_filter), s_oleFilter);
         ApplyFilter();
     }
     return S_OK;
@@ -6802,7 +6801,7 @@ static HRESULT __stdcall DtDrop(IDropTarget *self, IDataObject *d, DWORD keys,
     UNREF(self); UNREF(keys);
     *ef = DROPEFFECT_NONE;
     g_extDrag = FALSE;
-    g_oleFilterSaved = FALSE;          // 真落了位：过滤保持清空（用户已经动手了）
+    s_oleFilterSaved = FALSE;          // 真落了位：过滤保持清空（用户已经动手了）
     OleClearOver();
     POINT p = { pt.x, pt.y };
     ScreenToClient(g_hwnd, &p);
@@ -6845,6 +6844,7 @@ static void InitOleDrop(HWND h)
     g_cfShellIdList = RegisterClipboardFormatW(CFSTR_SHELLIDLIST);
 }
 
+// ---------------------------------------------------------------- 窗口过程：生命周期与分发
 // TIMER_HIDE 心跳（120ms）：反馈过期收起、配置防抖落盘、自动隐藏判定。
 // TIMER_FADE：淡入淡出步进
 static void OnTimer(HWND h, WPARAM w)
@@ -6908,7 +6908,7 @@ static void OnTimer(HWND h, WPARAM w)
         RECT r; GetWindowRect(h, &r);
         if (!PtInRect(&r, p)) return;
         // 还在动 = 拖选/拖放路过而不是要往面板上放：续期，等真的停下来再判
-        if (GetTickCount64() - s_lastMoveAt < DRAG_STILL_MS) {
+        if (!DragIsStill()) {
             SetTimer(h, TIMER_DRAGDWELL, 100, NULL);
             return;
         }
@@ -6953,7 +6953,6 @@ static void OnDestroy(HWND h)
     PostQuitMessage(0);
 }
 
-// ---------------------------------------------------------------- 窗口过程：分发
 // 分发器：一屏读完，逻辑都在上面的处理函数里
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -7107,22 +7106,19 @@ static void ExitApp(void)
     DestroyWindow(g_hwnd);
 }
 
-static HWND g_searchHit = NULL;
-
 static BOOL CALLBACK FindLauncherCb(HWND h, LPARAM lp)
 {
     WCHAR cls[64];
-    UNREF(lp);
-    GetClassNameW(h, cls, 64);
-    if (!wcmp_(cls, APP_CLASS)) { g_searchHit = h; return FALSE; }
-    return TRUE;
+    if (!GetClassNameW(h, cls, ACNT(cls)) || wcmp_(cls, APP_CLASS)) return TRUE;
+    *(HWND *)lp = h;
+    return FALSE;
 }
 
 static HWND FindLauncherWindow(void)
 {
-    g_searchHit = NULL;
-    EnumWindows(FindLauncherCb, 0);
-    return g_searchHit;
+    HWND hit = NULL;
+    EnumWindows(FindLauncherCb, (LPARAM)&hit);
+    return hit;
 }
 
 // 两个窗口类（主窗/对话框）注册参数完全相同，收拢一处

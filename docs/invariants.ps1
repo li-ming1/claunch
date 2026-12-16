@@ -224,21 +224,34 @@ if ($palDrift) { $fail += "Palette 字段与 kPalKeys 不一致: $($palDrift | O
 
 # 8 全局状态登记：每个文件级 g_* 都必须在 ARCHITECTURE.md 3.1 节登记（含声明段）。
 #   状态没登记 = 没人知道谁写它、改它该去哪改；反向也查，防止表里留下已删的名字
-$decl = @([regex]::Matches($src, '(?m)^static\s[^;{}]*;\s*(?://.*)?$') |
-        Where-Object { $_.Value -notmatch '\)\s*;' } |
-        ForEach-Object { [regex]::Matches($_.Value, '\b(g_[A-Za-z0-9_]+)') } |
-        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$decl = @{}
+$private = @{}
+$segment = -1
+# 只读声明部分，跳过行尾注释，兼容逗号分隔及带初始化列表的变量。
+foreach ($var in [regex]::Matches($index.Code, '(?m)^static\s+[\w \t*]+?\b[gs]_\w+[^;\r\n]*')) {
+    while ($segment + 1 -lt $secHdr.Count -and $var.Index -gt $secHdr[$segment + 1].Index) { $segment++ }
+    $owner = if ($segment -ge 0) { $gotSec[$segment] } else { '' }
+    foreach ($match in [regex]::Matches($var.Value, '(?:^static\s+[\w \t*]+?|,\s*)\b([gs]_\w+)\b')) {
+        $name = $match.Groups[1].Value
+        if ($name.StartsWith('s_')) { $private[$name] = $owner } else { $decl[$name] = $owner }
+    }
+}
 $regBlock = [regex]::Match($arch, '(?s)### 3\.1 .*?(?=\r?\n## )').Value
-$reg = @([regex]::Matches($regBlock, '`([^`]+)`') |
-       ForEach-Object { $_.Groups[1].Value -split '\s+' } |
-       Where-Object { $_ -match '^g_[A-Za-z0-9_]+$' } | Sort-Object -Unique)
-if (-not $decl.Count -or -not $reg.Count) { $fail += '不变量 8/9 解析失败：代码或 3.1 节没抽到名字（格式变了？）' }
-$stDrift = Compare-Object -ReferenceObject $decl -DifferenceObject $reg
-if ($stDrift) {
-    $miss  = @($stDrift | Where-Object SideIndicator -eq '<=' | ForEach-Object InputObject)
-    $stale = @($stDrift | Where-Object SideIndicator -eq '=>' | ForEach-Object InputObject)
-    if ($miss.Count)  { $fail += "全局状态未登记（代码有、3.1 节无）: $($miss -join ' ')" }
-    if ($stale.Count) { $fail += "3.1 节登记了代码里不存在的状态: $($stale -join ' ')" }
+foreach ($row in [regex]::Matches($regBlock, '(?m)^\| ([^|]+) \| `([^`]+)` \|')) {
+    $owner = $row.Groups[1].Value
+    foreach ($name in $row.Groups[2].Value -split '\s+') {
+        if (!$decl.ContainsKey($name)) { $fail += "3.1 节多余或重复登记: $name" }
+        elseif ($decl[$name] -cne $owner) { $fail += "$name 声明段不符: $owner 应为 $($decl[$name])" }
+        $decl.Remove($name)
+    }
+}
+if ($decl.Count) { $fail += "全局状态未登记: $($decl.Keys -join ' ')" }
+foreach ($fn in $functions.Values) {
+    foreach ($usage in [regex]::Matches($fn.Code, '\bs_\w+')) {
+        if ($private[$usage.Value] -cne $fn.Seg) {
+            $fail += "段私有状态越界: $($fn.Name) 使用 $($usage.Value)（归 $($private[$usage.Value])）"
+        }
+    }
 }
 
 # 9 §2 契约名存在性：分段表「对外契约」列里写的每个标识符必须在代码里真存在。
@@ -251,7 +264,10 @@ foreach ($l in ($arch -split "`r?`n")) {
     foreach ($m in [regex]::Matches($cells[5], '`([^`]+)`')) {
         foreach ($t in ($m.Groups[1].Value -split '\s+')) {
             if ($t -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
-            if ($src -notmatch "\b$([regex]::Escape($t))\b") {
+            if ($functions.ContainsKey($t) -and $functions[$t].Seg -cne $cells[2].Trim()) {
+                $fail += "契约归属不符: $t 位于 $($functions[$t].Seg)，表中登记在 $($cells[2].Trim())"
+            }
+            if ($index.Code -cnotmatch "\b$([regex]::Escape($t))\b") {
                 $missing += "$t （段$($cells[2].Trim())）"
             }
         }
@@ -325,38 +341,26 @@ if ($wi -lt 0 -or $ri -lt 0) {
 # 13 前置声明集中：单编译单元里，前面的段要调后面的段只能靠前置声明（C 的硬
 #    要求）。它是唯一的「反向依赖」渠道，所以必须只住在「跨段契约」段里：散在
 #    各处的声明让「谁提前使上了谁」无法在一处读完，新声明也容易绕开评审。
-$cd0 = $src.IndexOf('// ---------------------------------------------------------------- 跨段契约')
-$cd1 = $src.IndexOf('// ---------------------------------------------------------------- 工具')
-if ($cd0 -lt 0 -or $cd1 -lt $cd0) {
-    $fail += '跨段契约段找不到（段名改了？同步改 ARCHITECTURE.md 第 2 节与这里）'
-} else {
-    $stray = @()
-    foreach ($m in [regex]::Matches($src, '(?m)^static\s+[\w\*]+\s+\w+\s*\([^;{}\r\n]*\)\s*;')) {
-        if ($m.Index -lt $cd0 -or $m.Index -ge $cd1) {
-            $line = ($src.Substring(0, $m.Index) -split "`n").Count
-            $stray += "L$line $($m.Value.Trim())"
-        }
-    }
-    if ($stray.Count) { $fail += "前置声明必须只在「跨段契约」段，以下在别处: $($stray -join ' | ')" }
-
-    # 12b 契约段内不重复：同名声明两份，改签名时只改到一份的概率是 1/2。
-    # 13b 它不影响编译（C 容忍重复同形声明），所以只能靠机器盯
-    $cdBody = $src.Substring($cd0, $cd1 - $cd0)
-    $declNames = [regex]::Matches($cdBody, '(?m)^static\s+[\w\*]+\s+(\w+)\s*\(') |
-                 ForEach-Object { $_.Groups[1].Value }
-    foreach ($dup in ($declNames | Group-Object | Where-Object Count -gt 1)) {
-        $fail += "跨段契约段重复声明: $($dup.Name) x$($dup.Count)"
-    }
-
-    # 13c 契约段只放声明：段头写着「只保留前置声明」，但函数体曾经就住在下面
-    #     （SyncAndSave/CloseToTray/ExitApp）——想找「谁提前用上后面的段」的人，
-    #     会先读到三段业务代码，然后再也不敢相信这段只装契约。
-    #     本仓的函数体开括号总在行首（不留 K&R 风格），所以列 0 的 `{` 就是函数体
-    foreach ($m in [regex]::Matches($cdBody, '(?m)^\{')) {
-        $line = ($src.Substring(0, $cd0 + $m.Index) -split "`n").Count
-        $fail += "L$line 跨段契约段里出现函数体（只放前置声明，实现回自己的段）"
+$needed = @{}
+foreach ($fn in $functions.Values) {
+    if ($fn.Seg -eq '跨段契约') { $fail += "跨段契约段里出现函数体: $($fn.Name)" }
+    foreach ($callee in $fn.Calls) {
+        if ($functions[$callee].Index -gt $fn.Index) { $needed[$callee] = $fn.Name }
     }
 }
+$declared = @{}
+$contract = $gotSec.IndexOf('跨段契约')
+foreach ($proto in [regex]::Matches($index.Code, '(?m)^static\s+[\w \t*]+?\b(\w+)\s*\([^;{}()]*\)\s*;')) {
+    $name = $proto.Groups[1].Value
+    if ($contract -lt 0 -or $proto.Index -lt $secHdr[$contract].Index -or $proto.Index -ge $secHdr[$contract + 1].Index) {
+        $fail += "前置声明必须只在跨段契约段: $name"
+    }
+    if ($declared[$name]) { $fail += "跨段契约段重复声明: $name" }
+    $declared[$name] = $true
+    if (!$needed.ContainsKey($name)) { $fail += "多余前置声明: $name" }
+    $needed.Remove($name)
+}
+foreach ($name in $needed.Keys) { $fail += "$($needed[$name]) 提前调用了未声明的 $name" }
 
 # 14 构建开关单一来源：产品的编译/链接命令行只住在 build.ps1。它曾经有三份副本
 #    （本地 build.bat、CI 的 run: 块、README），改一处另两处静默不变——最坑的是
