@@ -846,19 +846,13 @@ if ($src -notmatch 'static int SlotLimit\(void\)') {
     }
 }
 
-# 31 探针必须“编译成功才算跑过”：run.ps1 编译前先删旧 exe。原先只判 exe 是否存在，
-#    编译报错时上一次的二进制还在，于是坏源码照样报 PASS——门禁自己在说谎。
-$rp = Join-Path $root 'tests/run.ps1'
-if (!(Test-Path $rp)) {
-    $fail += '找不到 tests/run.ps1（探针门禁本体）'
-} else {
-    $runnerSource = [IO.File]::ReadAllText($rp)
-    if ($runnerSource -notmatch 'Remove-Item -LiteralPath \$exe') {
-        $fail += 'run.ps1 编译前没删旧 exe：编译失败时会拿陈旧二进制报绿'
-    }
-    if ($runnerSource -notmatch '\.ExitCode\s*-ne\s*0' -or $runnerSource -notmatch 'Test-Path -LiteralPath \$exe -PathType Leaf') {
-        $fail += 'run.ps1 必须检查编译退出码和探针产物'
-    }
+# 31 每次运行独占源码、编译和数据目录，只有本次产生的二进制可运行。
+if ($runPs1 -notmatch '\$work = New-TestCopy \$root' -or $runPs1 -notmatch 'Set-Location -LiteralPath \$work' -or
+    $runPs1 -notmatch '\$out = Join-Path \$work ''tests/build''' -or $runPs1 -notmatch 'Remove-TestCopy \$work') {
+    $fail += 'run.ps1 缺少独立编译和运行目录'
+}
+if ($runPs1 -notmatch '\.ExitCode\s*-ne\s*0' -or $runPs1 -notmatch 'Test-Path -LiteralPath \$exe -PathType Leaf') {
+    $fail += 'run.ps1 必须检查编译退出码和探针产物'
 }
 # 32 快照按实际组数保存整组。拍摄前同步当前滚位，搜索时沿用进入前的记录。
 if ($snapSaveBody -notmatch 'RememberGroupScroll\(\);\s*memcpy\(w, g_groups, \(size_t\)g_nGroups \* SZ_GROUP\)') {

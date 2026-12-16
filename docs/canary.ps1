@@ -97,7 +97,8 @@ $canaries = @(
     @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'memcpy(g_groups, r, (size_t)g_nGroups * SZ_GROUP);'; Rep = ''; E = 'SnapLoad 没从快照恢复分组和滚位' }
     @{ N = '32 快照前同步当前滚位'; M = 'replace'; F = 'claunch.c'; Find = '    RememberGroupScroll();'; Rep = ''; E = 'SnapSave 没同步当前滚位' }
     @{ N = '33 直启工作目录'; M = 'replace'; F = 'claunch.c'; Find = 'if (!work[0]) work = DirOf(exe, dir, ACNT(dir));'; Rep = ''; E = 'CreateRun 没回退到目标目录' }
-    @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item -LiteralPath $exe'; Rep = '# noop'; E = '编译前没删旧 exe' }
+    @{ N = '31 共享相对路径'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Set-Location -LiteralPath $work'; Rep = 'Set-Location -LiteralPath $root'; E = '缺少独立编译和运行目录' }
+    @{ N = '31 编译失败继续执行'; M = 'replace'; F = 'tests/run.ps1'; Find = '$compilers[$p].ExitCode -ne 0'; Rep = '$false'; E = '必须检查编译退出码和探针产物' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
 
     @{ N = '71 重启隔离'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'Invoke-Exit $dst ''自定义主题'''; Rep = 'Invoke-Exit $Exe ''自定义主题'''; E = '外观重启必须使用临时副本' }

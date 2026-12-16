@@ -262,8 +262,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     同一条还管「滚动终点必须是整行」：`ScrollCellIntoView` 的可见带高必须是
     `Rows()*RowPitch()-g_gap`（整行），不能用 `g_ch - g_titleH`（含不足一行距的
     零头）——后者算出的终点落在半行上，首行被切开、目标格底部被截断。
-31. `tests/run.ps1` 编译前移除旧 exe，探针必须同时满足编译进程成功结束、产生新 exe、
-    运行退出码为零。指定子集时所有名称都须存在。
+31. 每次 `tests/run.ps1` 在独立源码副本中编译和运行，共享仓库仅在 `tests/build/` 留下
+    每次运行的独立日志。选定的探针必须全部存在，编译成功、产物存在且运行退出码为零。
 32. `Group.scroll` 保存上次离组或进入搜索前的位置。`SnapSave` 先同步组内实际滚位，
     再按有效组数保存整组。`SnapLoad` 恢复同一布局。`AddGroup` 将滚位清零。
     `cfgtest` 验证后台组，`undotest` 验证当前组和未离组时的撤销。
