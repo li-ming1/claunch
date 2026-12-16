@@ -49,7 +49,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 |---|---|---|---|---|
 | 1 | 宽字符原语 | L0 | 无 CRT 的 `wcs*` 等价物 | `wlen_ wcmp_ wchr_ wrchr_ wstr_` |
 | 2 | 常量 | L1 | 尺寸/时长/上限/类名与私有消息 | `MAX_* APP_CLASS WM_APP_* TIMER_* IDM_*` |
-| 3 | 数据 | L2 | 条目/分组/视图索引的内存模型 | `Item Group ClipItem g_items g_groups g_viewIdx` |
+| 3 | 数据 | L2 | 条目、分组、剪贴板的内存模型 | `Item Group ClipItem g_items g_groups` |
 | 4 | 状态 | L2 | 全局可变状态（窗口、滚动、悬停、淡入淡出、托盘、拖放、热键） | 全部 `g_*`、`AlphaMax` |
 | 5 | 跨段契约 | L0 | 反向依赖的唯一声明区：定义在后面、却被前面的段调用的函数 | 全部前置声明（`static ...;`） |
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
@@ -108,7 +108,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | `g_pal` / `g_theme` / `g_opacity` / `g_gridLines` | 设置页 / 外观设置 | `CommitSettings()` 更新主题、保存并刷新控件，网格线开关只触发保存和绘制 |
 | `g_cellBase` / `g_cell` / `g_cols` / `g_gapR` | 布局 | `ApplyCellBase()` 统一按钮和滚轮的步长与边界，`UpdateCell()` 重排，`TIMER_ICONS` 延迟重载图标 |
 | `g_scroll` / `g_scrollTo` / `g_grpScroll` | 布局 | `ClampScroll()` / `ClampGrpScroll()`；缓动由 `TIMER_SCROLL` |
-| `g_viewIdx` / `g_viewN` / `g_viewEnd` / `g_viewValid` | 布局 | 条目/分组/过滤变更后 `ViewDirty()`，读取走 `ViewCount/ItemAtView` |
+| `s_viewIdx` / `s_viewN` / `s_viewEnd` / `s_viewValid` | 布局 | 条目/分组/过滤变更后 `ViewDirty()`，读取走 `ViewCount/ItemAtView` |
 | `g_items[].icon` / `ownIcon` / `iconTried` | 图标 | `EnsureIcon()` 按需加载，`DropIcon()` 失效 |
 | `g_hoverCell` / `g_hoverGroup` / `g_hoverBtn` / `g_hoverText` | 悬停 | `UpdateHoverText()` 单点重算 |
 | `g_alpha` / `g_fadeDir` | 显示/隐藏 | `StartFadeIn()` / `BeginHide()` / `StepFade()` |
@@ -129,7 +129,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 声明段 | 状态 |
 |---|---|
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
-| 数据 | `g_items g_nItems g_groups g_nGroups g_viewIdx g_viewN g_viewEnd g_viewValid` |
+| 数据 | `g_items g_nItems g_groups g_nGroups` |
 | 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
@@ -378,7 +378,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     的地方逐行点名（钳制 4 行 + 滚入视图 + 滚轮 + 拖动自动滚），白名单外的写入点
     门禁直接报出来；`DeleteGroup` 必须两个都钳。`tests/gridtest.c` 第 ⑧ 组真入口
     删组验往返。
-48. 条目换组只有一个写入口 `ItemSetGroup`，它顺手 `ViewDirty()`。视图 `g_view` 是
+48. 条目换组只有一个写入口 `ItemSetGroup`，它顺手 `ViewDirty()`。布局段的私有视图是
     按当前组（有过滤词则全组）过滤出来的表，形状依赖「条目挂在哪个组」；先改
     `group` 再读 `ViewCount`/`ItemAtView` 就拿到旧成员表。`SelectGroup` 在「拖进的
     正是当前组」时早退（不换组就不收尾），所以「过滤视图下把别组条目拖到当前组行」

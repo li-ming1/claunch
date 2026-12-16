@@ -11,7 +11,7 @@
 | 空位 | 条目存在但 `path[0]==0`（用户留的落点） | 数据 | placeholder / empty item / hole |
 | 槽位数 | `g_slots`（一屏能装几格，屏幕容量） | 状态 / 布局 | capacity / size / count |
 | 可视带上界 | `SlotLimit()`（可视带在内容坐标里的唯一上界） `g_scrollTo` | 状态 / 布局 | slot count / g_slots / visible end |
-| 视图 | `g_viewIdx` `g_viewN` `g_viewEnd` `g_viewValid`，读走 `ViewCount` `ItemAtView`，失效走 `ViewDirty` | 数据 / 布局 | visible list / filtered array / cache |
+| 视图 | `s_viewIdx` `s_viewN` `s_viewEnd` `s_viewValid`，读走 `ViewCount` `ItemAtView`，失效走 `ViewDirty` | 布局 | visible list / filtered array / cache |
 | 格子 | `g_cell` `g_cellBase` `CellRect` `CellAt` `UpdateCell` `ApplyCellBase` | 状态 / 布局 / 设置页 | tile / box / square |
 | 网格区 | `InGridArea` `PaintGrid` `g_gridLines` | 布局 / 绘制 | content area / main area |
 | 侧栏 | `g_sideW` `PaintSidebar` `InSidebar` `SidebarContentH` | 布局 / 绘制 | nav / left bar |

@@ -1,4 +1,4 @@
-// searchtest.c — 搜索打分与排序的自动化验证（MatchScore / ViewRebuild）。
+// searchtest.c — 搜索打分与排序的自动化验证（MatchScore / ViewCount / ItemAtView）。
 // 动机：搜索是用户每天按几百次的功能，5 档打分 + 跨组排序 + 同分保序
 // 全靠肉眼看标题栏的命中数，改一行权重就可能悄悄劣化而没有门。
 // 做法：#include 主源码，直接喂纯函数与全局配置，不建窗口、不碰键鼠。
@@ -52,7 +52,7 @@ static void TestScore(void)
 // 排序：跨全部分组取命中，按分降序，同分保持配置顺序（稳定）
 static void TestOrder(void)
 {
-    puts("-- ViewRebuild 排序与跨组");
+    puts("-- 视图排序与跨组");
     g_nItems = 4;
     ZeroMemory(g_items, sizeof(g_items));
     wcscpy(g_items[0].name, L"Visual Studio Code"); g_items[0].group = 0;
@@ -67,24 +67,25 @@ static void TestOrder(void)
     g_curGroup = 0;                       // 当前组里没有 Console/WeChat，跨组必须也搜到
     wcscpy(g_filter, L"co");
     ViewDirty();
-    ViewRebuild();
+    int count = ViewCount();
 
     // 期：Command(4) Console(4，同分按配置顺序后排) → VSCode(3) → WeChat(1)
     int want[4] = { 1, 3, 0, 2 };
-    if (g_viewN != 4) { printf("FAIL  命中数 %d 期 4\n", g_viewN); g_fail++; }
+    if (count != 4) { printf("FAIL  命中数 %d 期 4\n", count); g_fail++; }
     else for (int i = 0; i < 4; i++) {
-        if (g_viewIdx[i] != want[i]) {
-            printf("FAIL  第 %d 位是条目 %d 期 %d\n", i, g_viewIdx[i], want[i]);
+        int actual = ItemAtView(i);
+        if (actual != want[i]) {
+            printf("FAIL  第 %d 位是条目 %d 期 %d\n", i, actual, want[i]);
             g_fail++;
         }
     }
-    if (g_viewEnd != g_viewN) { printf("FAIL  搜索态 viewEnd %d 期 %d\n", g_viewEnd, g_viewN); g_fail++; }
+    if (s_viewEnd != count) { printf("FAIL  搜索态 viewEnd %d 期 %d\n", s_viewEnd, count); g_fail++; }
 
     // 无命中：空视图，不崩
     wcscpy(g_filter, L"zzzzz");
     ViewDirty();
-    ViewRebuild();
-    if (g_viewN != 0) { printf("FAIL  无命中却 %d 条\n", g_viewN); g_fail++; }
+    count = ViewCount();
+    if (count != 0) { printf("FAIL  无命中却 %d 条\n", count); g_fail++; }
     if (ItemAtView(0) != -1) { puts("FAIL  空视图 ItemAtView 未给 -1"); g_fail++; }
 
     // 过滤词清空：回到当前组视图，空格子占位但不计入 viewEnd
@@ -92,10 +93,10 @@ static void TestOrder(void)
     g_nItems = 5;
     wcscpy(g_items[4].name, L"空位"); g_items[4].group = 0; g_items[4].path[0] = 0;
     ViewDirty();
-    ViewRebuild();
+    count = ViewCount();
     // 组 0 = 条目 0、1 与空格 4；只有 0、1 有路径 → viewEnd=2
-    if (g_viewN != 3) { printf("FAIL  组视图 %d 期 3\n", g_viewN); g_fail++; }
-    if (g_viewEnd != 2) { printf("FAIL  组视图 viewEnd %d 期 2（空格不该结束）\n", g_viewEnd); g_fail++; }
+    if (count != 3) { printf("FAIL  组视图 %d 期 3\n", count); g_fail++; }
+    if (s_viewEnd != 2) { printf("FAIL  组视图 viewEnd %d 期 2（空格不该结束）\n", s_viewEnd); g_fail++; }
     if (ItemAtView(2) != 4) { printf("FAIL  空格占位 %d 期 4\n", ItemAtView(2)); g_fail++; }
 }
 

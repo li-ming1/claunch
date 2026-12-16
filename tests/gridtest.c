@@ -183,13 +183,9 @@ int main(void)
         int a = AddItemRaw(L"a", L"a.exe", 0, NULL, NULL);
         int b = AddItemRaw(L"b", L"b.exe", 1, NULL, NULL);
         Chk(a == 0 && b == 1, "前提：两条子应落入两个组", a, b, 0);
-        ViewRebuild();
         Chk(ViewCount() == 1, "前提：当前组视图只该有一条（否则本段没测到换组）",
             ViewCount(), 0, 0);
         ItemSetGroup(b, 0);                      // 换成当前组：缓存要么作废、要么已经是新的
-        // 不许“脏但还没人重建”之后又拿旧表：ClampScroll 会顺手把视图重建一遍，
-        // 所以这里允许它是 valid，但内容必须是新的（比只看“作废了没”更直接）
-        if (!g_viewValid) ViewRebuild();
         Chk(ViewCount() == 2, "ItemSetGroup 后视图停在旧成员表上（屏幕与数据不一致）",
             ViewCount(), 0, 0);
         g_checked += 2;

@@ -329,13 +329,6 @@ static int   g_nItems = 0;
 static Group g_groups[MAX_GROUPS];
 static int  g_nGroups = 0;
 
-// 当前视图：当前分组条目的全局下标（按序）。条目增删移/换组/切组才失效重建，
-// 之后 ViewCount/ItemAtView 都是 O(1) 读表——绘制、悬停、滚轮每帧都走这条路。
-static int  g_viewIdx[MAX_ITEMS];
-static int  g_viewN = 0;
-static int  g_viewEnd = 0;   // 最后一个非空格的后一位：滚动/键盘末界（尾部空格只是落点槽位，不撑范围）
-static BOOL g_viewValid = FALSE;
-
 // ---------------------------------------------------------------- 状态
 static HINSTANCE g_inst;
 static HANDLE    g_once;        // 单实例互斥体：进程生命周期持有，OnDestroy 收
@@ -994,15 +987,23 @@ static RECT CellRect(int vi)
     return r;
 }
 
+// 当前视图：按分组顺序或搜索相关度排列的条目下标。失效后在首次查询时重建，
+// 之后 ViewCount/ItemAtView 都是 O(1) 读表——绘制、悬停、滚轮每帧都走这条路。
+static int  s_viewIdx[MAX_ITEMS];
+static int  s_viewN = 0;
+static int  s_viewEnd = 0;   // 最后一个非空格的后一位：滚动/键盘末界（尾部空格只是落点槽位，不撑范围）
+static BOOL s_viewValid = FALSE;
+
 // 视图缓存失效：条目增/删/移/换组、切组、删组后调用
 static void ViewDirty(void)
 {
-    g_viewValid = FALSE;
+    s_viewValid = FALSE;
 }
 
-static void ViewRebuild(void)
+static void EnsureView(void)
 {
-    g_viewN = 0;
+    if (s_viewValid) return;
+    s_viewN = 0;
     if (g_filter[0]) {
         // 搜索模式：跨全部分组的极速匹配，按相关度排序（前缀>词首>子串>路径，
         // 同分保持配置顺序）。≤128 条插入排序，键入速率下零感知
@@ -1018,30 +1019,30 @@ static void ViewRebuild(void)
             while (j >= 0 && hits[j].score < sc) { hits[j + 1] = hits[j]; j--; }
             hits[j + 1].idx = idx; hits[j + 1].score = sc;
         }
-        for (int i = 0; i < n; i++) g_viewIdx[g_viewN++] = hits[i].idx;
-        g_viewEnd = g_viewN;         // 搜索命中的都是真实条目
+        for (int i = 0; i < n; i++) s_viewIdx[s_viewN++] = hits[i].idx;
+        s_viewEnd = s_viewN;         // 搜索命中的都是真实条目
     } else {
         int end = 0;
         for (int i = 0; i < g_nItems; i++) {
             if (g_items[i].group != g_curGroup) continue;
-            g_viewIdx[g_viewN++] = i;
-            if (g_items[i].path[0]) end = g_viewN;
+            s_viewIdx[s_viewN++] = i;
+            if (g_items[i].path[0]) end = s_viewN;
         }
-        g_viewEnd = end;
+        s_viewEnd = end;
     }
-    g_viewValid = TRUE;
+    s_viewValid = TRUE;
 }
 
 static int ViewCount(void)
 {
-    if (!g_viewValid) ViewRebuild();
-    return g_viewN;
+    EnsureView();
+    return s_viewN;
 }
 
 static int ItemAtView(int vi)
 {
-    if (!g_viewValid) ViewRebuild();
-    return (vi >= 0 && vi < g_viewN) ? g_viewIdx[vi] : -1;
+    EnsureView();
+    return (vi >= 0 && vi < s_viewN) ? s_viewIdx[vi] : -1;
 }
 
 // 空格：有格位（占视图序号、参与重排）但没有程序路径的条目。
@@ -1113,8 +1114,8 @@ static int CellAt(POINT p)
 
 static int ScrollMax(void)
 {
-    if (!g_viewValid) ViewRebuild();
-    int need = g_viewEnd;        // 只算到最后一个非空条目：尾部空格不撑滚动范围
+    EnsureView();
+    int need = s_viewEnd;        // 只算到最后一个非空条目：尾部空格不撑滚动范围
     int visible = g_slots;
     return need > visible ? (need - visible + g_cols - 1) / g_cols * RowPitch() : 0;
 }
@@ -1166,7 +1167,7 @@ static int NavigationTarget(WPARAM key, int current)
     int reachable = ScrollMax() / RowPitch() * g_cols + g_slots - 1;
     if (visLast > reachable) visLast = reachable;
     if (visLast >= count) visLast = count - 1;
-    int last = g_viewEnd - 1;
+    int last = s_viewEnd - 1;
     if (last < visLast) last = visLast;
 
     BOOL fresh = current < 0 || current >= count;
@@ -4062,7 +4063,7 @@ static void PaintTitle(HDC dc)
 static void PaintGrid(HDC dc, const RECT *clip)
 {
     const int isz    = IconSize();
-    const int n      = ViewCount();               // 一次定表：循环里直读 g_viewIdx
+    const int n      = ViewCount();
     const int limit  = n > g_slots ? n : g_slots;
     const int rad0   = g_cell / 2 - 1;
     const int rad    = rad0 > S_(12) ? S_(12) : rad0;   // 圆角上限 8→12：默认格宽下约 17%，看得出的柔和
@@ -4091,7 +4092,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
             RECT r = { x, y, x + g_cell, y + g_cell };
             // 脏区剔除：悬停/拖动时只脏 1~2 格，与更新区不相交的整格连 GDI 调用都不发
             if (clip && !IntersectRect(&hit, &r, clip)) continue;
-            int ii = vi < n ? g_viewIdx[vi] : -1;   // 视图表直读：省掉脏检查与边界重验
+            int ii = ItemAtView(vi);
             BOOL empty = (ii < 0 || !g_items[ii].path[0]);
             BOOL hov = (vi == g_hoverCell) && ii >= 0;
             // 拖动标示两路共用：内部排序（g_dragging）与外部 OLE 拖放（g_extDrag，

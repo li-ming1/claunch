@@ -42,6 +42,7 @@ $canaries = @(
     @{ N = '7  调色板 SSOT';    M = 'replace'; F = 'claunch.c'; Find = '    COLORREF btnPr;    // 按钮按下底'; Rep = "    COLORREF btnPr;    // 按钮按下底`n    COLORREF canaryColor;"; E = 'Palette 字段与 kPalKeys 不一致' }
     @{ N = '8  全局状态登记';   M = 'prepend'; F = 'claunch.c'; V = 'static int g_canaryState;';                      E = '全局状态未登记' }
     @{ N = '8 声明段'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '| 拼音首字母 | `g_pyMap` |'; Rep = '| 布局 | `g_pyMap` |'; E = 'g_pyMap 声明段不符' }
+    @{ N = '8 绘制直读缓存'; M = 'replace'; F = 'claunch.c'; Find = '            int ii = ItemAtView(vi);'; Rep = '            int ii = vi < n ? s_viewIdx[vi] : -1;'; E = '段私有状态越界: PaintGrid 使用 s_viewIdx' }
     @{ N = '8 私有状态'; M = 'append'; F = 'claunch.c'; V = 'static void Canary(void) { s_dlgHot = 0; }'; E = '段私有状态越界' }
     @{ N = '9 契约归属'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI SaveConfig`'; E = '契约归属不符' }
     @{ N = '9  契约名存在性';   M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI CanaryContractFn`'; E = '契约名在代码里找不到' }
@@ -168,7 +169,7 @@ $canaries = @(
 @{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < g_nGroups; i++) g_groups[i].scroll = g_groups[i].scroll / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
 @{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `QqGhost9x` 查不到。'; E = 'ARCHITECTURE 里的' }
 # 探针型：不带 P 的雷都由不变量脚本给回执；带 P 的真跑一次探针。编号故意不用纯数字——# 它不与任何不变量一一对应（latprobe 量的是运行时预算，不是源码形状），起了数字就会把# `59 没有雷` 那条警告顶掉。
-@{ N = 'P1 交互延迟预算（探针型）'; M = 'replace'; F = 'claunch.c'; Find = "    if (!g_viewValid) ViewRebuild();`r`n    return (vi >= 0"; Rep = "    ViewRebuild();`r`n    return (vi >= 0"; E = '超出预算'; P = 'latprobe' }
+@{ N = 'P1 交互延迟预算（探针型）'; M = 'replace'; F = 'claunch.c'; Find = '    if (s_viewValid) return;'; Rep = ''; E = '超出预算'; P = 'latprobe' }
 # 67 的雷：把探针里的 include 换回自带副本（R104 之前 libtest/rdlinetest/nametest/fmtfmt 就长这样）
 @{ N = '59 热键捕获窗口'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'ClaunchCapWnd'; Rep = 'OtherCapWnd'; E = '在 tests/ 里一次都没出现' }
 @{ N = '60 侧栏宽度'; M = 'replace'; F = 'tests/pixels.ps1'; Find = 'Round(84 * $kdpi / 96)'; Rep = 'Round(85 * $kdpi / 96)'; E = '侧栏宽' }

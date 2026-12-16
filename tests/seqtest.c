@@ -15,7 +15,7 @@
 //   C 侧栏滚位在 [0, 侧栏上限]（R68）
 //   D g_curGroup 与每个条目的组号都在 [0, g_nGroups)（删组/换组编号平移）
 //   E 视图表恰好等于"当前组内的条目，按配置顺序"（R69：缓存作废漏点）
-//   F g_viewEnd 指向最后一个非空条目之后（R44/R63：滚动与键盘末界都读它）
+//   F s_viewEnd 指向最后一个非空条目之后（R44/R63：滚动与键盘末界都读它）
 //   G 撤销一步之后派生全部回到旧世界（R69：UndoRestore 的作废点）
 //
 // 用法：seqtest.exe [seed ...]   不给种子则跑固定四个（可复现）。
@@ -89,21 +89,21 @@ static void CheckAll(void)
     Chk(g_grpScroll >= 0 && g_grpScroll <= maxG, "侧栏滚位越界", g_grpScroll, maxG);
 
     // E：视图表 == 当前组条目按序
-    if (!g_viewValid) ViewRebuild();
+    int count = ViewCount();
     int n = 0, end = 0;
     for (int i = 0; i < g_nItems; i++) {
         if (g_items[i].group != g_curGroup) continue;
-        if (n >= g_viewN || g_viewIdx[n] != i) {
+        if (n >= count || ItemAtView(n) != i) {
             Chk(FALSE, "视图表与当前组条目不一致", n, i);
             return;                    // 后面按 n 索引：错位了就别再查
         }
         n++;
         if (g_items[i].path[0]) end = n;
     }
-    Chk(g_viewN == n, "视图条目数不对（缓存停在旧成员表）", g_viewN, n);
+    Chk(count == n, "视图条目数不对（缓存停在旧成员表）", count, n);
 
-    // F：g_viewEnd
-    Chk(g_viewEnd == end, "g_viewEnd 没跟着内容走（滚动/键盘末界会算错）", g_viewEnd, end);
+    // F：s_viewEnd
+    Chk(s_viewEnd == end, "s_viewEnd 没跟着内容走（滚动/键盘末界会算错）", s_viewEnd, end);
 }
 
 // ---------------------------------------------------------------- 操作
@@ -219,9 +219,9 @@ static void DoOp(int op)
     // 进每个操作前先把视图缓存刷成“有效”：否则上一个操作留下的“已作废”会把这次
     // 写点漏刷的痕迹盖掉（CheckAll 一重建就看不出来了）。这样每个写点都得自己
     // 负责作废——雷丢掉了立刻红
-    if (!g_viewValid) ViewRebuild();
+    int count = ViewCount();
     int i = g_nItems ? RndInt(g_nItems) : 0;
-    int vi = ViewCount() ? RndInt(ViewCount()) : 0;
+    int vi = count ? RndInt(count) : 0;
     switch (op) {
     case 0: case 1: case 2:                 // 加条目（多半都在当前组，让视图非空）
         AddItemRaw(NAME_POOL[RndInt(NNAME)], PATH_POOL[RndInt(NPATH)],
@@ -231,7 +231,7 @@ static void DoOp(int op)
     case 3:                                 // 改组号（R69 的写入口）
         if (g_nItems) MoveItemToGroup(i, RndInt(g_nGroups));
         break;
-    case 4:                                 // 改文本（名字/路径影响 g_viewEnd）
+    case 4:                                 // 改文本（名字/路径影响 s_viewEnd）
         // 按产品协议成对用：名字/路径/提示一改就得重算视图（R73 的 dialog 路径、
         // 粘贴路径、AddItemRaw 都是这么配的）。只调 ItemSetText 不刷视图不是
         // 产品会做的事，测试也不该要求它自己会刷
@@ -305,15 +305,15 @@ static void SelfTest(void)
     Reset();
     AddItemRaw(L"A", L"C:\\a.exe", 0, NULL, NULL);
     AddItemRaw(L"B", L"C:\\b.exe", 0, NULL, NULL);
-    ViewRebuild();
+    ViewCount();
     g_items[0].group = 1;        // 挪出当前组，故意不作废视图
     g_quiet = TRUE;              // 这条错是故意造的
     CheckAll();
     g_quiet = FALSE;
     BOOL teeth = (g_fail > saved);
     if (!teeth) {
-        printf("自检诊断: valid=%d viewN=%d viewIdx0=%d items=%d groups=%d\n",
-               (int)g_viewValid, g_viewN, g_viewIdx[0], g_nItems, g_nGroups);
+        printf("自检诊断: viewN=%d viewIdx0=%d items=%d groups=%d\n",
+               ViewCount(), ItemAtView(0), g_nItems, g_nGroups);
     }
     g_fail = saved;
     if (!teeth) { printf("FAIL  自检：视图缓存的陈旧值没被抓住（属性没牙齿）\n"); g_fail++; }

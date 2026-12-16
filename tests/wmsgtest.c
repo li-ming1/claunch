@@ -127,7 +127,8 @@ int main(void)
     // 5) 心跳/动画：连发六拍，滚位与视图不能被定时器推到非法态
     for (int i = 0; i < 6; i++) WndProc(w, WM_TIMER, 0, 0);
     Chk(g_scroll >= 0 && g_scroll <= ScrollMax(), "WM_TIMER 后滚位出界");
-    Chk(g_viewN >= 0 && g_viewN <= g_nItems, "WM_TIMER 后视图条数非法");
+    int count = ViewCount();
+    Chk(count >= 0 && count <= g_nItems, "WM_TIMER 后视图条数非法");
 
     // 6) 擦背景：回 0 会让窗口每帧先刷一遍系统底色（闪烁），回 1 才是"我擦过了"
     HDC dc = GetDC(w);

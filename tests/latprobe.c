@@ -80,25 +80,23 @@ int main(void)
 {
     printf("交互延迟预算（128 条满格，QPC 计时）\n");
 
-    // 1. 打字：每敲一个字 = ApplyFilter（作废视图 + 收钳 + 刷悬停文字 + 置脏 + 刷卡片）
-    //    紧接着一次 ViewRebuild——这就是「敲完这个字、下一帧画出来」的全价。
-    //    只调 ApplyFilter 不量 ViewRebuild 会得到 4us 的假数字：重建是懒的，不画就永远不算。
+    // 键入和下一次视图查询。ApplyFilter 可能在钳制滚位时已重建，绘制只查询结果。
     Seed(128, 1);
     const WCHAR *keys[] = { L"c", L"ch", L"chr", L"chro", L"chrom", L"chrome",
                             L"chrome-", L"chrome-1", L"chrome-12", L"chrome-123" };
-    const int nk = (int)(sizeof(keys) / sizeof(keys[0]));
+    const int nk = ACNT(keys);
+    const int repeats = 5;
     LONGLONG t = Qpc();
     int hits = 0;
-    for (int round = 0; round < 5; round++) {          // 5 遍摊掉单次抖动
+    for (int round = 0; round < repeats; round++) {          // 5 遍摊掉单次抖动
         for (int k = 0; k < nk; k++) {
             wcpy(g_filter, ACNT(g_filter), keys[k]);
             ApplyFilter();
-            ViewRebuild();                              // 懒重建：不画就不算，得手动催
-            hits += g_viewN;
+            hits += ViewCount();
         }
     }
-    double perKey = UsSince(t) / (double)(5 * nk);
-    printf("  （10 次按键共命中 %d 条，证明过滤真的在算）\n", hits);
+    double perKey = UsSince(t) / (double)(repeats * nk);
+    printf("  （%d 次按键共命中 %d 条，证明过滤真的在算）\n", repeats * nk, hits);
     if (hits == 0) {
         printf("FAIL  过滤一个都没命中：这段测的是空路径\n");
         g_fail++;
@@ -133,25 +131,24 @@ int main(void)
     // 人松手到看见结果能忍的量级在 100ms 上下
     Budget("128 个文件一次落位", dropUs, 500.0, "拖放路径上有 O(n²)（逐条重建整个视图？）");
 
-    // 3. 一次完整重绘的视图代价：ViewDirty + ViewRebuild + 128 次命中查询。
+    // 3. 一次完整重绘的视图代价：ViewDirty + ViewCount + 128 次命中查询。
     //    鼠标每移动一次要问好几次 ItemAtView，但单次查询只有几十纳秒（QPC 量不出来），
     //    真正会退化的是一次重建——所以量「重建 + 整屏查询」这一个完整帧
     Seed(128, 1);
-    ViewRebuild();
-    t = Qpc();
     int acc = 0;
     printf("  （重建前视图 %d 条）\n", ViewCount());
+    t = Qpc();
     for (int round = 0; round < 2000; round++) {
         ViewDirty();
-        ViewRebuild();
-        for (int i = 0; i < g_viewN; i++) acc += ItemAtView(i);
+        int count = ViewCount();
+        for (int i = 0; i < count; i++) acc += ItemAtView(i);
     }
     double perFrame = UsSince(t) / 2000.0;
     if (acc < 0) printf("（%d）", acc);   // 防止整个循环被优化掉
     // 预算 5us（实测 0.3~0.4）：128 条的一整帧视图是纯内存活；5us 是 15 倍余量，
     // 越过它就意味着重建里混进了 I/O（图标、注册表、Shell），或者缓存检查被拿掉了。
-// 实测校准：把 ItemAtView 的缓存检查拿掉（每查一次重建一次）→ 13.2us，超预算 2.6 倍
-    Budget("一次整屏重建（128 条）", perFrame, 5.0, "ViewRebuild 里混进了非内存操作，或者缓存检查被拿掉了");
+    // P1 去掉 EnsureView 的有效性判断，每次查格重建一次，整帧应超出预算。
+    Budget("一次整屏重建（128 条）", perFrame, 5.0, "视图重建混进了非内存操作，或每次查格都在重建");
 
     if (g_fail) {
         printf("FAIL  %d 条延迟预算被打破\n", g_fail);
