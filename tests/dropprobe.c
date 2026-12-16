@@ -63,7 +63,7 @@ static void MkPath(WCHAR *dst, const WCHAR *pre, int n)
     wcpy(dst + len, MAX_PATH - len, L".exe");
 }
 
-// 空路径占位条目数（EnsureSlot 为落点补出来的空格）
+// 空路径占位条目数（ReserveSlot 为落点补出来的空格）
 static int CountBlank(void)
 {
     int n = 0;
@@ -134,7 +134,7 @@ int main(void)
     Chk(ord, "多文件拖放的顺序被打乱了（落到 1/2/3 格的应当是 a1/a2/a3）");
     Chk(g_nItems == 6, "多文件拖放把条目数改错了");
 
-    // 4) 落在空格上：EnsureSlot 补齐落点前的空位 → “落哪格停哪格”，补出来的是空路径占位
+    // 4) 落在空格上：ReserveSlot 补齐落点前的空位 → “落哪格停哪格”，补出来的是空路径占位
     SeedItems(3);
     DropAt(w, 5, f1, 1);
     int landed = -1;
@@ -160,7 +160,11 @@ int main(void)
     for (int i = 0; i < MAX_PATH + 30; i++) longp[i] = (WCHAR)(L'a' + i % 26);
     longp[MAX_PATH + 30] = 0;
     const WCHAR *fl[] = { longp };
+    wcpy(g_filter, ACNT(g_filter), L"项");
+    ApplyFilter();
     DropAt(w, 9, fl, 1);
+    Chk(!wcmp_(g_filter, L"项"), "文件整批拒收后搜索词丢失");
+    ClearFilter();
     int run = 0;
     for (int i = 0; i < g_nItems && run < 12; i++) {
         int k = 0;
@@ -180,7 +184,7 @@ int main(void)
     static WCHAR longp2[MAX_PATH + 40];
     for (int i = 0; i < MAX_PATH + 30; i++) longp2[i] = L'z';
     longp2[MAX_PATH + 30] = 0;
-    const WCHAR *mix[] = { L"C:\\Windows\\a1.exe", longp2 };
+    const WCHAR *mix[] = { longp2, f1[0] };
     DropAt(w, 5, mix, 2);
     printf("混批落在格 5：条目数 %d，空占位 %d\n", g_nItems, CountBlank());
     Chk(g_nItems == 6 && CountBlank() == 5, "混批按总条数补了空格（多出一个永远填不上的空占位）");
@@ -192,6 +196,73 @@ int main(void)
     Chk(g_filter[0] != 0, "前置条件：过滤没设上");
     DropAt(w, 0, f1, 1);
     Chk(g_filter[0] == 0, "拖放后搜索过滤还在（落点格位会按过滤后的视图算，落到错的格）");
+
+    // 9) 内部拖到末尾之外，撤销必须连同为本次手势补出的格子一起恢复。
+    SeedItems(2);
+    SnapDropAll(g_undo, &g_undoN);
+    g_pressCell = 0;
+    g_dragging = TRUE;
+    SetDropCell(5, TRUE);
+    WndProc(w, WM_LBUTTONUP, 0, 0);
+    Chk(g_nItems == 6 && CountBlank() == 4 && !wcmp_(g_items[5].path, L"C:\\Windows\\old0.exe"),
+        "内部跨空格互换没落到第 5 格");
+    Chk(UndoPop() && g_nItems == 2 && CountBlank() == 0 && g_undoN == 0,
+        "内部拖动撤销遗留补位空格");
+    Chk(RedoPop() && g_nItems == 6 && CountBlank() == 4, "重做缺失互换后的格位");
+
+    // 10) 另一个组占了几乎所有格子，当前组只能放一个新文件，不能先把容量耗在空格上。
+    SeedItems(MAX_ITEMS - 1);
+    AddGroup(L"空组");
+    SelectGroup(1);
+    DropAt(w, 5, f1, 1);
+    Chk(g_nItems == MAX_ITEMS && !wcmp_(g_items[MAX_ITEMS - 1].path, f1[0]),
+        "容量不足时空格挤掉了本可追加的文件");
+    Chk(UndoPop() && g_nItems == MAX_ITEMS - 1, "容量回退追加不能撤销");
+
+    // 11) 拒绝整批时不能写配置、制造空快照或提前创建默认分组。
+    SeedItems(0);
+    g_nGroups = 0;
+    DeleteFileW(g_ini);
+    SnapDropAll(g_undo, &g_undoN);
+    DropAt(w, 3, fl, 1);
+    Chk(!g_nGroups && !g_nItems && !g_undoN, "无效拖放创建了分组或撤销项");
+    Chk(GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES, "整批拒收仍然写了配置");
+    DropAt(w, 3, f1, 1);
+    Chk(g_nGroups == 1 && g_nItems == 4, "删光分组后首次落位失败");
+    Chk(UndoPop() && !g_nGroups && !g_nItems, "拖放撤销后残留新建的默认组");
+
+    // 12) 在非首组末尾插格，新增条目的组号必须在首次重建视图前生效。
+    SeedItems(1);
+    AddGroup(L"空组");
+    SelectGroup(1);
+    InsertSlotAt(0);
+    Chk(ViewCount() == 1 && ItemAtView(0) == 1 && IsBlank(1), "末尾插格落到了首组");
+
+    DeleteFileW(g_ini);
+    // 拖入时按原路径取名，存储相对路径。尾分隔符触发整条路径兜底。
+    SeedItems(0);
+    wcpy(g_exeDir, ACNT(g_exeDir), L"C:\\Apps\\");
+    const WCHAR *local[] = { L"C:\\Apps\\tool.exe", L"C:\\Apps\\data\\" };
+    DropAt(w, 0, local, 2);
+    Chk(!wcmp_(g_items[0].name, L"tool") && !wcmp_(g_items[0].path, L"tool.exe"), "相对路径文件取名变了");
+    Chk(!wcmp_(g_items[1].name, L"C:\\Apps\\data") && !wcmp_(g_items[1].path, L"data\\"), "尾斜杠目录取名变了");
+
+    // 复用隐形窗口和临时配置测试 Ctrl+V 的落位语义，直接传入载荷，避开系统剪贴板。
+    ClipItem ci = { L"新项", L"tool.exe", L"-v", L"提示" };
+    SeedItems(1);
+    Chk(PasteItem(4, &ci) && g_nItems == 5 && CountBlank() == 3 && !wcmp_(g_items[4].args, L"-v"),
+        "粘贴到末尾之外的格子失败");
+    Chk(UndoPop() && g_nItems == 1, "粘贴撤销残留补位空格");
+    Chk(PasteItem(-1, &ci) && g_nItems == 2 && UndoPop() && g_nItems == 1, "追加粘贴不能单独撤销");
+    SeedItems(MAX_ITEMS);
+    SnapDropAll(g_undo, &g_undoN);
+    Chk(!PasteItem(-1, &ci) && !g_undoN && g_redoN, "满库追加改了撤销历史");
+    AddGroup(L"目标");
+    ItemSetGroup(0, 1);
+    SelectGroup(1);
+    Chk(PasteItem(0, &ci) && g_nItems == MAX_ITEMS && g_items[0].group == 1 && !wcmp_(g_items[0].tip, L"提示"),
+        "满库时覆盖已有格子失败或改了组号");
+    Chk(UndoPop() && !wcmp_(g_items[0].path, L"C:\\Windows\\old0.exe"), "覆盖后撤销丢失原条目");
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"drp");

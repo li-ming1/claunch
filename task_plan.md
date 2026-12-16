@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-按新依赖图收敛契约归属、状态越界、跨段回调、命令收尾和测试隔离。
+R120 三类落位收敛完成。验证分组滚位与撤销、批量重编号、变异隔离。
 
 ## Current Phase
 Phase 3
@@ -37,7 +37,7 @@ Phase 3
 ## Decisions Made
 | Decision | Rationale |
 |----------|-----------|
-| 沿用 ADR-001 与现有 43 段 | 保持零 CRT、7 个系统 DLL 和 100000 字节预算 |
+| 沿用 ADR-001，R119 明确 44 段 | 保持零 CRT、7 个系统 DLL 和 100000 字节预算 |
 
 ## Errors Encountered
 | Error | Resolution |

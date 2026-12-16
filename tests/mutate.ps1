@@ -133,8 +133,8 @@ $muts = @(
     # 拖同一份文件两次只留一条（产品是刻意不去重的，同名不同路径可能是两个快捷方式）：
     # journey 的「同一文件拖两次 → 4 条」应该报红
     @{ N = 'J1 拖入去重'; T = 'journey'; E = '同一文件拖两次'
-       Find = "static int AddItemByPath(const WCHAR *path, int group)`n{`n    WCHAR name[48];"
-       Rep = "static int AddItemByPath(const WCHAR *path, int group)`n{`n    for (int i = 0; i < g_nItems; i++) if (!wcmp_(g_items[i].path, path)) return i;`n    WCHAR name[48];" }
+       Find = '    int vi = c->slot < 0 ? -1 : c->slot + c->applied;'
+       Rep = "    for (int i = 0; i < g_nItems; i++) if (!wcmp_(g_items[i].path, path)) return;`n    int vi = c->slot < 0 ? -1 : c->slot + c->applied;" }
 )
 $bad = 0
 $done = 0

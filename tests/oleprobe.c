@@ -2,7 +2,7 @@
 //
 // 覆盖缺口（此前为零）：proptest 的 P2 只是把 HandleShellIdList 里那几行校验
 // **表达式抄了一遍**在本地跑，既没走 PidlJoin 也没走 PidlTermIn；DtDragEnter/
-// DragOver/Leave/Drop 四个入口更是从没被调用过——g_oleOk/g_oleAllow/g_extDrag
+// DragOver/Leave/Drop 四个入口更是从没被调用过——s_oleEffect/g_extDrag
 // 的进出全靠读代码。上游是任意第三方程序，PidlLen 一步能跳 64KB。
 #define UNICODE
 #define _UNICODE
@@ -252,6 +252,16 @@ int main(void)
         "空父 + 全 PIDL（桌面级拖放）没拼对");
     GlobalFree(hg);
 
+    // 全库已满，当前组却没有条目。文件系统 PIDL 也必须依据实际写入结果计数。
+    Seed(MAX_ITEMS);
+    AddGroup(L"空组");
+    SelectGroup(1);
+    SnapDropAll(g_undo, &g_undoN);
+    hg = MkCida(par, &kid, 1, FALSE);
+    got = DropIdl(h, hg, 0);
+    Chk(!got && !g_undoN && ViewCount() == 0, "满库时 PIDL 虚报落位或消耗了撤销层");
+    GlobalFree(hg);
+
     // 3) 虚拟项（回收站）：取不到路径，必须落到 “::{CLSID}” 解析名 + 非空显示名
     LPCITEMIDLIST vb = NULL;
     if (SUCCEEDED(SHParseDisplayName(L"::{645FF040-5081-101B-9F08-00AA002F954E}", NULL,
@@ -340,10 +350,9 @@ int main(void)
     POINT at = SlotPt(1);
     POINTL ptl = { at.x, at.y };
     DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
-    printf("S1 Enter：ef=%lu oleOk=%d extDrag=%d dropCell=%d\n",
-           (unsigned long)ef, (int)g_oleOk, (int)g_extDrag, g_dropCell);
+    printf("S1 Enter：ef=%lu extDrag=%d dropCell=%d\n",
+           (unsigned long)ef, (int)g_extDrag, g_dropCell);
     Chk(g_extDrag, "DragEnter 没立起 g_extDrag（心跳隐藏不会被冻结）");
-    Chk(g_oleOk, "只有 SHELLIDLIST 的数据对象被判成不可收");
     Chk(ef == DROPEFFECT_COPY, "报的效果不在源允许集里（源会全程显示禁止光标）");
     Chk(g_filter[0] == 0, "拖入时没清过滤（高亮格位与实际落点会错开一格）");
     int cellAt = g_dropCell;
@@ -371,9 +380,7 @@ int main(void)
     dn.refs = 1;                               // 两种载荷都没有
     ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
     DtDragEnter(&g_drop, (IDataObject *)&dn, 0, ptl, &ef);
-    printf("S4 无可收格式：ef=%lu oleOk=%d dropCell=%d\n", (unsigned long)ef,
-           (int)g_oleOk, g_dropCell);
-    Chk(ef == DROPEFFECT_NONE && !g_oleOk, "不能收的数据对象被报成了可落放");
+    Chk(ef == DROPEFFECT_NONE, "不能收的数据对象被报成了可落放");
     Chk(g_dropCell == -1, "不能收的数据对象却点亮了落点");
     DtDragLeave(&g_drop);
 
@@ -387,10 +394,16 @@ int main(void)
     DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
     Chk(ef == DROPEFFECT_LINK, "源只允许 LINK 时没报 LINK");
     DtDragLeave(&g_drop);
+    wcpy(g_filter, ACNT(g_filter), L"项");
+    ApplyFilter();
     ef = 0;                                    // 允许集空
     DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
     Chk(ef == DROPEFFECT_NONE, "允许集为空却报了效果（源端会掩成禁止）");
-    DtDragLeave(&g_drop);
+    Chk(!wcmp_(g_filter, L"项"), "允许集为空仍清空了搜索词");
+    int before = g_nItems;
+    DtDrop(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    Chk(ef == DROPEFFECT_NONE && g_nItems == before && !wcmp_(g_filter, L"项"), "允许集为空仍落位");
+    ClearFilter();
 
     // S6: Drop 但一条都没落位 → 绝不能报成功（源按 MOVE 处理会删原件）
     Seed(3);
@@ -401,7 +414,7 @@ int main(void)
     dz.q1 = TRUE;
     dz.refs = 1;
     ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
-    DtDragEnter(&g_drop, (IDataObject *)&dz, 0, ptl, &ef);      // 先入，让 g_oleAllow 落定
+    DtDragEnter(&g_drop, (IDataObject *)&dz, 0, ptl, &ef);      // 先入，让效果落定
     DtDrop(&g_drop, (IDataObject *)&dz, 0, ptl, &ef);
     printf("S6 零文件 Drop：ef=%lu 条目数 %d\n", (unsigned long)ef, g_nItems);
     Chk(ef == DROPEFFECT_NONE, "一条都没落位却报成功（MOVE 拖会把用户的文件删掉）");
@@ -421,11 +434,14 @@ int main(void)
     do2.q1 = TRUE;
     do2.refs = 1;
     ef = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+    wcpy(g_filter, ACNT(g_filter), L"项");
+    ApplyFilter();
     DtDragEnter(&g_drop, (IDataObject *)&do2, 0, ptl, &ef);
     DtDrop(&g_drop, (IDataObject *)&do2, 0, ptl, &ef);
     printf("S6b 超长路径 Drop：ef=%lu 条目数 %d\n", (unsigned long)ef, g_nItems);
     Chk(ef == DROPEFFECT_NONE, "路径超长一条都没收却报成功（MOVE 拖会删原件）");
     Chk(g_nItems == 3, "超长路径 Drop 改了条目数");
+    Chk(!wcmp_(g_filter, L"项"), "拒收整批后没有恢复拖入前的搜索词");
     GlobalFree(do2.hdrop);
 
     // S7: 真 HDROP 落放 → 条目增加、报非 NONE、过滤保持清空（用户已动手）

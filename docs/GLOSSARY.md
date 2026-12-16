@@ -25,7 +25,7 @@
 | 拼音首字母 | `PyMapInit` `PyInitial` `g_pyMap` `PINYIN_GROUPS`（`Py*` 只指拼音） | 拼音首字母 | pinyin / py / initial |
 | 修剪 | `PruneInvalidItems` `g_needPrune`；手动体检 `SweepCmd` | 启动 / 菜单 | clean / validate / verify |
 | 撤销 | `Snap` `SnapSave` `SnapLoad` `UndoPush` `UndoCmd` `RedoCmd` | 撤销 | history / rollback / revert |
-| 剪贴板 | `ClipItem` `ClipGet` `ClipSet` `PasteItemAt` `PasteItemNew` | 剪贴板 | copy buffer / pasteboard |
+| 剪贴板 | `ClipItem` `ClipGet` `ClipSet` `PasteItem` | 剪贴板 | copy buffer / pasteboard |
 | 命令行 | `CmdLine` `CreateRun` `CMD_MAX`（exe + 参数的唯一拼装点与容量） | 启动 / 托盘 | command string / cmdline / lpCommandLine |
 | 托盘 | `g_nid` `TrayAdd` `TrayRemove` `TrayShowMenu` `BuildTrayTip` | 托盘 | notification area / systray |
 | 回执 | `Notify` `NotifyFmt`（唯一入口，按面板可见性选通道）；原语 `FlashMsg`（标题栏）`TrayBalloon`（气球） | 绘制 / 托盘 | feedback / toast / status message |

@@ -408,8 +408,6 @@ static int  g_dropGrp = -1;    // 落组目标（悬停的侧栏分组行；-1=�
                                 // 拖动与外部 OLE 拖放共用：两条路径互斥（见下 g_extDrag）
 static BOOL g_extDrag;          // 外部 OLE 拖放悬停中：落点高亮与内部排序同源同款，
                                 // 与内部拖动互斥（OLE 拖动时光标捕获在拖放源）
-static BOOL g_oleOk;            // 当前 OLE 拖放的数据有可收格式（DragEnter 定，整场有效）
-static DWORD g_oleAllow;        // 拖放源允许的效果集合（DragEnter 入参 *ef，整场有效）
 static int  g_oleAutoDir;       // 拖放自动滚动方向（-1 上 +1 下，0 停）
 static POINT g_oleAutoPt;       // 自动滚动期间复算落点的最后光标（屏幕坐标）
 // 内部拖动（格子排序 / 分组重排）的边缘自动滚动：与 OLE 拖放共用 TIMER_DRAGSCROLL。
@@ -1884,21 +1882,6 @@ static void NameFromPath(const WCHAR *path, WCHAR *out, int cch)
     }
 }
 
-static int AddItemByPath(const WCHAR *path, int group)
-{
-    WCHAR name[48];
-    NameFromPath(path, name, ACNT(name));
-    return AddItemRaw(name, path, group, NULL, NULL);
-}
-
-// 带显示名的条目：虚拟 shell 项（回收站等）的路径是 "::{CLSID}" 解析名，
-// NameFromPath 取不出可读名，由拖放方经 SHGetNameFromIDList 显式给名
-static int AddNamedItem(const WCHAR *path, const WCHAR *name, int group)
-{
-    if (name && name[0]) return AddItemRaw(name, path, group, NULL, NULL);
-    return AddItemByPath(path, group);
-}
-
 // 条目换组的唯一写入口：归属变了，视图缓存就得作废。视图是按组过滤出来的表，
 // 先改 group 再读 ViewCount/ItemAtView 会拿到旧成员表；而 SelectGroup 在
 // 「拖进的正是当前组」时早退（不换组就不收尾），兜不住这一手——过滤视图下把
@@ -1912,18 +1895,6 @@ static void ItemSetGroup(int ii, int group)
     // 后视图变短，旧滚位就悬在内容上方（整屏空白，得自己滚回去才看得见东西）。
     // R64/R68 的规矩在这里同样是“换内容→重算派生”，只是派生的第二样是滚位
     ClampScroll();
-}
-
-// 把格子 ii 改指向 path 的新程序：取名、换目标、清参数/提示、丢旧图标。
-// 图标不在本函数加载——一律由 PaintGrid 对可见格按需解析：批量拖 50 个
-// 文档到屏幕外时，就地加载要同步付 50 次图标链解析（每次 ~0.4-1ms）
-static void SetItemTarget(int ii, const WCHAR *path, int group)
-{
-    WCHAR name[48];
-    NameFromPath(path, name, ACNT(name));
-    DropIcon(ii);
-    ItemSetText(&g_items[ii], name, path, L"", L"");   // 旧参数/提示描述的是旧目标
-    ItemSetGroup(ii, group);
 }
 
 static void RemoveItemAt(int k)
@@ -1969,22 +1940,6 @@ static void MoveGroup(int from, int to)
     else if (from > to && g_curGroup >= to && g_curGroup < from) g_curGroup++;
     ViewDirty();
     SyncAndSave();
-}
-
-// 把当前视图补齐到至少覆盖 slot 格：不足就在末尾补空格。
-// 这样拖到"末尾之外的空格"也能精确落位，前面的格子保持不动。
-static void EnsureSlot(int slot)
-{
-    if (slot < 0) return;
-    int g = TargetGroup();
-    // 视图计数只读一次：AddItemRaw 每补一格就把视图标脏，循环里再问
-    // ViewCount 会触发整表重建——补 n 格是 O(n²)，批量拖放逐文件调用
-    // 还要再乘一层。脏标记是懒的：循环里本地计数，收尾一次重建即可
-    int have = ViewCount();
-    while (have <= slot && g_nItems < MAX_ITEMS) {
-        AddItemRaw(L"", L"", g, NULL, NULL);
-        have++;
-    }
 }
 
 // ---------------------------------------------------------------- 撤销
@@ -2143,6 +2098,42 @@ static void RedoCmd(void) { if (RedoPop()) Notify(L"已重做"); }
 // ---------------------------------------------------------------- 槽位操作
 // 槽位模型：格子是固定槽位，条目住在槽位里。清空不挪其他格子；插入/删除才挪。
 
+// 在调用方压栈后才创建分组和空格。位置超过剩余容量时优先留一格给实际内容。
+// 搜索结果不是完整的组，过滤时只能替换命中项或追加，不能向结果集补空格。
+static int ReserveSlot(int vi, int group)
+{
+    int ii = ItemAtView(vi);
+    if (ii >= 0) return ii;
+    if (g_nItems >= MAX_ITEMS) return -1;
+    if (group < 0) group = TargetGroup();
+    int have = ViewCount();
+    if (!g_filter[0] && vi - have < MAX_ITEMS - g_nItems) {
+        for (; have < vi; have++) AddItemRaw(L"", L"", group, NULL, NULL);
+    }
+    return AddItemRaw(L"", L"", group, NULL, NULL);
+}
+
+// 交换整格，返回实际落点供消息层局部重绘。无效落点沿用落到末格的规则。
+static int SwapSlots(int from, int to)
+{
+    int source = ItemAtView(from);
+    int count = ViewCount();
+    int limit = count + (g_filter[0] ? 0 : MAX_ITEMS - g_nItems);
+    if (to < 0) to = count - 1;
+    if (to >= limit) to = limit - 1;
+    if (source < 0 || from == to) return from;
+    UndoPush();
+    int dest = ReserveSlot(to, -1);
+    if (dest < 0) return from;
+    Item tmp = g_items[source];
+    g_items[source] = g_items[dest];
+    g_items[dest] = tmp;
+    ViewDirty();
+    ClampScroll();
+    SaveConfig();
+    return to;
+}
+
 // 三种槽位操作共用的收尾：视图重算 + 滚动钳制 + 数据变更统一收尾
 static void SlotOpRefresh(void)
 {
@@ -2162,8 +2153,8 @@ static void InsertSlotAt(int vi)
     int g = TargetGroup();
     memmove(&g_items[pos + 1], &g_items[pos], (size_t)(g_nItems - pos) * sizeof(Item));
     ZeroMemory(&g_items[pos], sizeof g_items[pos]);
-    ItemSetGroup(pos, g);
     g_nItems++;
+    ItemSetGroup(pos, g);
     SlotOpRefresh();
 }
 
@@ -2973,28 +2964,19 @@ static BOOL ClipGet(ClipItem *ci)
     return ok;
 }
 
-// 粘进指定格：替换全部文本字段、丢掉旧图标；组号不变（粘到哪格就入哪组）。
-// 同 SetItemTarget：不就地加载，图标由随后那次绘制按需加载
-static void PasteItemAt(int ii, const ClipItem *ci)
+// 现有格保留原组号，追加和补位同属本次撤销。
+static BOOL PasteItem(int vi, const ClipItem *ci)
 {
-    UndoPush();    // 覆盖写：被替换的原内容进撤销
-    ItemSetText(&g_items[ii], ci->name, ci->path, ci->args, ci->tip);   // 组号不变：粘到哪格入哪组
-    DropIcon(ii);
-    ViewDirty();                     // 名字可能变了：过滤视图要重建
-    SyncAndSave();
-}
-
-// 追加为新条目到当前组（分组被删光时兜底建“常用”）
-// 返回是否真落地：调用方无条件回一句「已粘贴」，曾在满格时给没发生的事盖章
-static BOOL PasteItemNew(const ClipItem *ci)
-{
-    int g = TargetGroup();
-    if (AddItemRaw(ci->name, ci->path, g, ci->args, ci->tip) < 0) {
+    if (g_nItems >= MAX_ITEMS && ItemAtView(vi) < 0) {
         NotifyItemsFull();
         return FALSE;
     }
-    ClampScroll();
-    SyncAndSave();
+    UndoPush();
+    int ii = ReserveSlot(vi, -1);
+    if (ii < 0) return FALSE;
+    DropIcon(ii);
+    ItemSetText(&g_items[ii], ci->name, ci->path, ci->args, ci->tip);
+    SlotOpRefresh();
     return TRUE;
 }
 
@@ -6196,26 +6178,7 @@ static BOOL OnLButtonUp(void)
             InvalidateGroup(toGrp);
         }
     } else if (inGrid) {
-        int n = ViewCount();
-        if (to < 0) to = n - 1;            // 落点解析不出格位（拖到网格下方空白）：排到末尾
-        if (to >= n) {                     // 落点在末尾之外的空格：补齐空格再落
-            EnsureSlot(to);
-            n = ViewCount();
-            if (to >= n) to = n - 1;
-        }
-        if (to != from && to >= 0) {
-            int fi = ItemAtView(from), ti = ItemAtView(to);
-            if (fi >= 0 && ti >= 0) {
-                UndoPush();    // 互换是整格覆盖写：不压栈，Ctrl+Z 就越过这次排布去撤上一次
-                // 槽位模型：落点（空格或程序）与源互换——拖谁跟谁换，其余格子原位不动
-                Item tmp = g_items[fi];
-                g_items[fi] = g_items[ti];
-                g_items[ti] = tmp;
-                SaveConfig();
-            }
-            ClampScroll();
-            ViewDirty();
-        }
+        to = SwapSlots(from, to);
         InvalidateCell(from);
         InvalidateCell(to);
         RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）
@@ -6315,12 +6278,7 @@ static void OnKeyDown(WPARAM w)
             return;
         }
         if (!ClipGet(&ci)) { Notify(L"剪贴板没有可粘贴的内容"); return; }
-        int ii = ItemAtView(g_hoverCell);
-        // 悬停在最后一个条目之后的空格：补齐到该格再粘贴（拖放走 EnsureSlot，同款）
-        if (ii < 0 && g_hoverCell >= 0) { EnsureSlot(g_hoverCell); ii = ItemAtView(g_hoverCell); }
-        BOOL ok = TRUE;
-        if (ii >= 0) PasteItemAt(ii, &ci);
-        else ok = PasteItemNew(&ci);
+        BOOL ok = PasteItem(g_hoverCell, &ci);
         if (ok) NotifyFmt(L"已粘贴: %s", ci.name);
         return;
     }
@@ -6428,72 +6386,63 @@ static void OnChar(WPARAM w)
 // 文件走 CF_HDROP（老 WM_DROPFILES 协议与 OLE 拿到的是同一种 HDROP 句柄）；
 // 回收站/此电脑等虚拟项只有 CFSTR_SHELLIDLIST（PIDL），必须 OLE。两路共用
 // 同一套落位核心（DropBegin/DropApply/DropFinish），落点语义完全一致
-typedef struct { int slot, g, lo, hi; BOOL pushed; } DropCtx;
+typedef struct {
+    int slot, group, applied;
+    WCHAR filter[ACNT(g_filter)];
+} DropCtx;
 
-// 拖放前置：清过滤（落点按全量视图的格位算，补的空格不过滤）、算落点槽位、定目标组。
-// 空格不在这里补：整批里真能落几条得落的时候才知道，预先算过两次（CF_HDROP 数长度、
-// SHELLIDLIST 数结构），两次都算错过——一次漏算把格子撑出来吃光 MAX_ITEMS 预算，
-// 一次把坏 CIDA 当成了能收。补空格与压撤销都在 DropApply 里按条发生
+// 旧协议在落放时才清过滤，OLE 为了高亮已在进入时清过。各自只还原自己清掉的搜索词。
+static void RestoreDropFilter(const WCHAR *filter)
+{
+    if (!filter[0]) return;
+    wcpy(g_filter, ACNT(g_filter), filter);
+    ApplyFilter();
+}
+
 static void DropBegin(DropCtx *c, POINT p)
 {
-    c->lo = c->hi = -1;                // 受影响的格子区间（局部重绘用）
-    c->pushed = FALSE;                 // 撤销栈在第一次真落位时才压：绝不收的整批不占层
+    wcpy(c->filter, ACNT(c->filter), g_filter);
     ClearFilter();
-    // 拖到侧栏分组行=直接追加进该组（含首组）
-    int gi = GroupAt(p);
-    if (gi >= 0) {
-        c->slot = -1;
-        c->g = gi;
-        return;
-    }
-    // 必须用 SlotAt：空格也是合法落点。CellAt 只匹配已有条目，
-    // 拖到空格返回 -1 会被当成“落到网格外”直接追加到列表末尾——
-    // 光标明明停在空格上，格子却没有任何变化。
-    c->slot = SlotAt(p);
-    c->g = TargetGroup();
+    c->group = GroupAt(p);
+    c->slot = c->group >= 0 ? -1 : SlotAt(p);
+    c->applied = 0;
 }
 
-// 单个拖入目标的落位：网格外=追加末尾；落点已占用→换上新目标；
-// 空格→填入该空位（落哪格停哪格）。多文件自落点依次排开。
-// 返回「这条真落位了」：条目满时追加也会失败，而调用方拿它决定要不要报 DROPFECT_COPY
-// （报错就是 COPY，源端（Shift 拖 = MOVE）会把原文件删掉）
-static BOOL DropApply(DropCtx *c, int k, const WCHAR *path, const WCHAR *name)
+// 文件与 shell 项只在这里计数，跳过的输入不占格位。先确认能写，再为整批压一次栈。
+static void DropApply(DropCtx *c, const WCHAR *path, const WCHAR *name)
 {
-    if (c->slot < 0 && g_nItems >= MAX_ITEMS) return FALSE;   // 连末尾都满了：这条没落位
-    if (!c->pushed) { UndoPush(); c->pushed = TRUE; }         // 第一次真落位才压栈
-    if (c->slot < 0) return AddNamedItem(path, name, c->g) >= 0;
-    int s = c->slot + k;
-    EnsureSlot(s);
-    if (c->lo < 0) c->lo = c->hi = s;      // 记下受影响的格子范围
-    else { if (s < c->lo) c->lo = s; if (s > c->hi) c->hi = s; }
-    int ii = ItemAtView(s);
-    if (ii >= 0) {
-        SetItemTarget(ii, path, c->g);
-        if (name && name[0]) wcpy(g_items[ii].name, ACNT(g_items[ii].name), name);
-        return TRUE;
+    int vi = c->slot < 0 ? -1 : c->slot + c->applied;
+    if (!path || !path[0] || wlen_(path) >= MAX_PATH) return;
+    if (g_nItems >= MAX_ITEMS && ItemAtView(vi) < 0) return;
+    if (!c->applied) UndoPush();
+    int ii = ReserveSlot(vi, c->group);
+    if (ii < 0) return;
+    DropIcon(ii);
+    // 目录以反斜杠结尾时，显示名取原始绝对路径，入库路径再由 ItemSetText 相对化。
+    WCHAR label[ACNT(g_items[ii].name)];
+    if (!name || !name[0]) {
+        NameFromPath(path, label, ACNT(label));
+        name = label;
     }
-    // 条目数爆满兜底：落不进目标格就追加到末尾
-    BOOL placed = AddNamedItem(path, name, c->g) >= 0;
-    c->lo = c->hi = -1;                    // 落到了列表末尾而非该格：区间作废，收尾整窗重绘
-    c->slot = -1;                          // 后续文件同走追加（否则重绘区间又指向不存在的格）
-    return placed;                         // 连末尾都满：这条没落位，得让调用方知道
+    ItemSetText(&g_items[ii], name, path, NULL, NULL);
+    c->applied++;
 }
 
-// 拖放收尾：视图/配置/滚动/卡片统一同步，落点区间局部重绘
-static void DropFinish(HWND h, const DropCtx *c)
+static int DropFinish(HWND h, const DropCtx *c)
 {
-    ViewDirty();                           // 替换可能改了条目分组
-    // 落点分组必须对用户可见：拖到别的分组行上落下时，视图跟过去——
-    // 否则用户看到的就是“拖了没反应”。落到当前组时 SelectGroup 内部早退
-    if (c->g >= 0 && c->g != g_curGroup) SelectGroup(c->g);
+    if (!c->applied) {
+        RestoreDropFilter(c->filter);
+        return 0;
+    }
+    ViewDirty();
+    if (c->group >= 0) SelectGroup(c->group);
     SaveConfig();
     ClampScroll();
     RefreshHoverView();                    // 落点那格可能换了目标：文字与卡片一起刷（只刷卡片会把标题停在旧条目名上）
-    if (c->lo < 0) {
-        InvalidateRect(h, NULL, FALSE);    // 拖到网格外：追加到末尾，整窗重绘
-    } else {
-        InvalidateCells(c->lo, c->hi);     // 只重绘落点区间
-    }
+    int end = c->slot + c->applied;
+    if (c->slot < 0 || end > ViewCount()) InvalidateRect(h, NULL, FALSE);
+    else InvalidateCells(c->slot, end - 1);
+    return c->applied;
 }
 
 // CF_HDROP 落放核心。OLE 拿到的 HDROP 不经 DragFinish——释放归
@@ -6507,15 +6456,14 @@ static int HandleDroppedFiles(HWND h, HDROP hd, POINT p, UINT nf)
     if (over) nf = MAX_ITEMS;
     DropCtx c;
     DropBegin(&c, p);
-    int applied = 0;
     for (UINT k = 0; k < nf; k++) {
         WCHAR path[MAX_PATH];
         // 超长路径记不下：截断后的字符串指向别的文件，宁可不收（下面报不成功）
         if (DragQueryFileW(hd, k, NULL, 0) >= MAX_PATH) continue;
         if (!DragQueryFileW(hd, k, path, MAX_PATH)) continue;
-        if (DropApply(&c, (int)k, path, NULL)) applied++;   // 只数真落位的：报多了源端会删文件
+        DropApply(&c, path, NULL);
     }
-    DropFinish(h, &c);
+    int applied = DropFinish(h, &c);
     if (over) NotifyFmt(L"一次最多收 %d 个，其余未收", MAX_ITEMS);
     return applied;
 }
@@ -6591,9 +6539,6 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
         (SIZE_T)cid->aoffset[0] + 2 <= gsz &&
         gsz >= sizeof(CIDA) + 4 * (SIZE_T)cid->cidl &&
         PidlTermIn(base + cid->aoffset[0], end)) {
-        // 先数一遍“循环真会走的条数”：DropBegin 按条数把落点前的空格一次补齐，
-        // 一条都收不下就不能开路——补出来的是看不见的空占位条目，每条都吃一格
-        // MAX_ITEMS 预算（CF_HDROP 那条路同一个坑，R106 修过）
         DropCtx c;
         DropBegin(&c, p);
         for (UINT k = 1; k <= cid->cidl; k++) {
@@ -6605,24 +6550,19 @@ static int HandleShellIdList(HWND h, IDataObject *d, POINT p)
             if (!full) continue;
             WCHAR path[MAX_PATH];
             if (SHGetPathFromIDListW(full, path) && path[0]) {
-                DropApply(&c, (int)k - 1, path, NULL);
-                applied++;
+                DropApply(&c, path, NULL);
             } else {
                 PWSTR parse = NULL, disp = NULL;
                 if (SUCCEEDED(SHGetNameFromIDList(full, SIGDN_DESKTOPABSOLUTEPARSING, &parse))) {
-                    WCHAR name[48] = L"";
-                    if (SUCCEEDED(SHGetNameFromIDList(full, SIGDN_NORMALDISPLAY, &disp))) {
-                        wcpy(name, ACNT(name), disp);
-                        CoTaskMemFree(disp);
-                    }
-                    // 空名回落 NameFromPath；没落位就不报效果（报多了源端会删文件）
-                    if (DropApply(&c, (int)k - 1, parse, name)) applied++;
+                    SHGetNameFromIDList(full, SIGDN_NORMALDISPLAY, &disp);
+                    DropApply(&c, parse, disp);
+                    CoTaskMemFree(disp);
                     CoTaskMemFree(parse);
                 }
             }
             CoTaskMemFree(full);
         }
-        if (c.pushed) DropFinish(h, &c);   // 一条都没落位（坏 CIDA）：不写配置也不重绘
+        applied = DropFinish(h, &c);
     }
     // 解锁只有这一处：ReleaseStgMedium 的 GlobalFree 对加锁块无效，漏解就是整块泄漏。
     // 从前它在「合法数据」与「防御分支」各写一遍，新增分支时少写一次就是泄漏
@@ -6714,7 +6654,7 @@ static IDropTarget g_drop;
 // 但那是为了让落点对齐。拖到一半改变主意（Esc / 拖出窗口）就是取消——用户的
 // 搜索词得原样还回去，否则“看了一眼又缩手”就把搜索结果弄丢了
 static WCHAR s_oleFilter[ACNT(g_filter)];
-static BOOL  s_oleFilterSaved;
+static DWORD s_oleEffect;              // 进入时选定的效果，NONE 同时表示没有可收格式
 
 static HRESULT __stdcall DtQueryInterface(IDropTarget *self, REFIID riid, void **out)
 {
@@ -6757,16 +6697,12 @@ static HRESULT __stdcall DtDragEnter(IDropTarget *self, IDataObject *d, DWORD ke
     UNREF(self); UNREF(keys);
     g_extDrag = TRUE;                  // 先冻结心跳隐藏，再稳住可见性
     DragSteadyShow();
-    g_oleOk = OleAccepts(d);
-    g_oleAllow = *ef;                  // 源允许集：返回值必须落在它的子集里
-    *ef = g_oleOk ? PickEffect(g_oleAllow) : DROPEFFECT_NONE;
-    if (g_oleOk) {
+    s_oleEffect = OleAccepts(d) ? PickEffect(*ef) : DROPEFFECT_NONE;
+    *ef = s_oleEffect;
+    if (s_oleEffect) {
         // 过滤在拖入时就清掉：DropBegin 也会清，但拖放到那时高亮算的是过滤视图
         // 的格位，实际落点是全量视图的格位——高亮那格里是 A，被覆盖的却是 B
-        if (g_filter[0] && !s_oleFilterSaved) {
-            wcpy(s_oleFilter, ACNT(s_oleFilter), g_filter);
-            s_oleFilterSaved = TRUE;
-        }
+        if (g_filter[0]) wcpy(s_oleFilter, ACNT(s_oleFilter), g_filter);
         ClearFilter();
         OleUpdateOver(pt);
     }
@@ -6776,54 +6712,53 @@ static HRESULT __stdcall DtDragEnter(IDropTarget *self, IDataObject *d, DWORD ke
 static HRESULT __stdcall DtDragOver(IDropTarget *self, DWORD keys, POINTL pt, DWORD *ef)
 {
     UNREF(self); UNREF(keys);
-    *ef = g_oleOk ? PickEffect(g_oleAllow) : DROPEFFECT_NONE;
-    if (g_oleOk) OleUpdateOver(pt);
+    *ef = s_oleEffect;
+    if (s_oleEffect) OleUpdateOver(pt);
     return S_OK;
+}
+
+// 取消与整批拒收使用同一退出路径，只有实际写入才消费搜索词。
+static void OleFinish(BOOL placed)
+{
+    g_extDrag = FALSE;
+    OleClearOver();
+    s_oleEffect = DROPEFFECT_NONE;
+    if (!placed) RestoreDropFilter(s_oleFilter);
+    s_oleFilter[0] = 0;
 }
 
 static HRESULT __stdcall DtDragLeave(IDropTarget *self)
 {
     UNREF(self);
-    g_extDrag = FALSE;
-    OleClearOver();
-    // 没落位的 DragLeave 就是“取消”：把拖入时收起的搜索词还回去
-    if (s_oleFilterSaved) {
-        s_oleFilterSaved = FALSE;
-        wcpy(g_filter, ACNT(g_filter), s_oleFilter);
-        ApplyFilter();
-    }
+    OleFinish(FALSE);
     return S_OK;
+}
+
+static int HandleOleDrop(IDataObject *d, POINT p)
+{
+    FORMATETC ft = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM med;
+    if (SUCCEEDED(IDataObject_GetData(d, &ft, &med))) {
+        HDROP files = (HDROP)med.hGlobal;
+        UINT nf = DragQueryFileW(files, 0xFFFFFFFF, NULL, 0);
+        int applied = HandleDroppedFiles(g_hwnd, files, p, nf);
+        ReleaseStgMedium(&med);
+        if (nf) return applied;
+        // 虚拟项可以带一个空 HDROP，继续读取 PIDL。
+    }
+    return g_cfShellIdList ? HandleShellIdList(g_hwnd, d, p) : 0;
 }
 
 static HRESULT __stdcall DtDrop(IDropTarget *self, IDataObject *d, DWORD keys,
                                 POINTL pt, DWORD *ef)
 {
     UNREF(self); UNREF(keys);
-    *ef = DROPEFFECT_NONE;
-    g_extDrag = FALSE;
-    s_oleFilterSaved = FALSE;          // 真落了位：过滤保持清空（用户已经动手了）
-    OleClearOver();
     POINT p = { pt.x, pt.y };
     ScreenToClient(g_hwnd, &p);
-    FORMATETC ft = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-    STGMEDIUM med;
-    if (SUCCEEDED(IDataObject_GetData(d, &ft, &med))) {
-        UINT nf = DragQueryFileW((HDROP)med.hGlobal, 0xFFFFFFFF, NULL, 0);
-        if (nf > 0) {
-            // 一个都没落位（路径超长/全读失败）绝不能报成功：源按 MOVE 处理会删原件
-            if (HandleDroppedFiles(g_hwnd, (HDROP)med.hGlobal, p, nf))
-                *ef = PickEffect(g_oleAllow);
-            ReleaseStgMedium(&med);
-            return S_OK;
-        }
-        // 关键：虚拟项（回收站等）的数据对象可能挂一个"零文件"的合法
-        // HDROP——不能当成功收场，必须落到 SHELLIDLIST 路线拿 PIDL
-        ReleaseStgMedium(&med);
-    }
-    if (g_cfShellIdList) {
-        if (HandleShellIdList(g_hwnd, d, p))      // 同一套：没落位就不报效果
-            *ef = PickEffect(g_oleAllow);
-    }
+    DWORD effect = s_oleEffect;
+    BOOL placed = effect != DROPEFFECT_NONE && HandleOleDrop(d, p) > 0;
+    OleFinish(placed);
+    *ef = placed ? effect : DROPEFFECT_NONE;
     return S_OK;
 }
 

@@ -184,7 +184,8 @@ $canaries = @(
 @{ N = '46 新建组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次'; Rep = ''; E = 'NewGroup 改了快照里的状态却没压撤销栈' }
 @{ N = '46 删组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = ('    if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）' + "`r`n" + '    UndoPush();'); Rep = '    if (i < 0 || i >= g_nGroups) return;'; E = 'DeleteGroup 改了快照里的状态却没压撤销栈' }
 
-@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    if (!c->pushed) { UndoPush(); c->pushed = TRUE; }         // 第一次真落位才压栈'; Rep = ''; E = 'DropApply 落位前没压撤销栈' }
+@{ N = '46 先补位再压栈'; M = 'replace'; F = 'claunch.c'; Find = ('    UndoPush();' + "`r`n" + '    int ii = ReserveSlot(vi, -1);'); Rep = '    int ii = ReserveSlot(vi, -1); UndoPush();'; E = 'PasteItem 落位前没压撤销栈' }
+@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    if (!c->applied) UndoPush();'; Rep = ''; E = 'DropApply 落位前没压撤销栈' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 @{ N = '47 删组钳侧栏'; M = 'replace'; F = 'claunch.c'; Find = '    ClampGrpScroll();    // 分组少了：侧栏滚动位也要收（不收就停在越界位，列表整排画到窗上方＝看着像分组全没了）'; Rep = ''; E = 'DeleteGroup 没钳侧栏滚动' }
 @{ N = '47 侧栏写入点白名单'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { g_grpScroll = 0; }'; E = 'g_grpScroll 出现新的写入点' }

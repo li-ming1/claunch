@@ -117,19 +117,19 @@ int main(void)
     t = Qpc();
     DropCtx c;
     DropBegin(&c, p);
-    int placed = 0;
     for (int k = 0; k < 128; k++) {
         WCHAR path[96];
         Mk(path, ACNT(path), L"C:\\d\\f", k);
-        if (DropApply(&c, k, path, NULL)) placed++;
+        DropApply(&c, path, NULL);
     }
     ClampScroll();
     double dropUs = UsSince(t);
+    int placed = c.applied;
     if (placed != 128) {
         printf("FAIL  128 个文件只落位了 %d 条（空格没补够，或者落位提前终止）\n", placed);
         g_fail++;
     }
-    // 预算 500us（实测 26.5）：整次拖放的**全部**同步代价（128 次 EnsureSlot + 128 次入格），
+    // 预算 500us（实测 26.5）：整次拖放的**全部**同步代价（128 次 ReserveSlot + 128 次入格），
     // 人松手到看见结果能忍的量级在 100ms 上下
     Budget("128 个文件一次落位", dropUs, 500.0, "拖放路径上有 O(n²)（逐条重建整个视图？）");
 

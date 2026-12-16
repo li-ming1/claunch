@@ -62,13 +62,13 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L2 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons` |
-| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw AddItemByPath AddNamedItem SetItemTarget RemoveItemAt MoveGroup` |
+| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw ItemSetText ItemSetGroup RemoveItemAt MoveGroup` |
 | 14 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |
-| 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
+| 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
 | 16 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
 | 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath` |
 | 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette` |
-| 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItemAt PasteItemNew` |
+| 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem` |
 | 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ClampToWorkArea` |
 | 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyDwmTheme MixColor PaletteDerive` |
 | 22 | 悬停文字 | L4 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
@@ -88,7 +88,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 36 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint DragIsStill` |
 | 37 | 唤醒快捷键 | L6 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
 | 38 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown …` |
-| 39 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish` |
+| 39 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish RestoreDropFilter` |
 | 40 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop` |
 | 41 | 窗口过程：生命周期与分发 | L6 | 心跳与定时器调度、窗口销毁和分派 | `OnTimer OnDestroy WndProc` |
 | 42 | 崩溃取证 | L7 | 未处理异常 → `claunch_crash.txt` | `CrashFilter` |
@@ -113,7 +113,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | `g_alpha` / `g_fadeDir` | 显示/隐藏 | `StartFadeIn()` / `BeginHide()` / `StepFade()` |
 | `g_cfgDirty` | 配置 | 置脏后由 `TIMER_HIDE` 心跳统一 `SaveConfig()`；只有「立即生效」的路径直接写。落盘失败统一走 `CfgSaveFailed()`：置脏重试 + 解释一次（`g_cfgWarned`，写成功复位） |
 | `g_undo*` / `g_redo*` | 撤销 | 变更前 `UndoPush()`；撤销/重做走 `UndoCmd()` / `RedoCmd()`（同一段 `SnapStep`） |
-| 钩子计时与拖入 | 全局双击唤醒 / OLE 拖放 | 钩子发布 `s_lastMoveAt`，UI 调用 `DragIsStill()`。`s_oleFilter` 仅在拖入期间保存搜索词 |
+| 钩子计时与拖入 | 全局双击唤醒 / OLE 拖放 | 钩子发布 `s_lastMoveAt`，UI 调用 `DragIsStill()`。`s_oleFilter` 和 `s_oleEffect` 仅在拖入期间保存搜索词和协商效果 |
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
 | `g_nid.szTip` | 托盘 | 派生视图，不单独维护：`SyncAndSave()` 收尾时按 `g_curGroup/g_pinned/g_autostart` 重算（`BuildTrayTip`），文本未变不发 `NIM_MODIFY` |
 | 托盘/热键/自启 | 托盘 / 热键 / 自启 | `TrayAdd/Remove`、`ApplyHotkey`、`SetAutostart` |
@@ -128,7 +128,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 |---|---|
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
 | 数据 | `g_items g_nItems g_groups g_nGroups g_viewIdx g_viewN g_viewEnd g_viewValid` |
-| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_scrollMemo g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleOk g_oleAllow g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
+| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_scrollMemo g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
@@ -327,7 +327,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
   新概念就补一行；那里没有自己的行，就先给它定词再写代码——同义词是平行实现
   的入口。反引号里的名字必须真实存在（不变量 22）。
 - **加一个 `Item` 字段**：四处代码 + 两处持久化。代码侧是 `Item` 声明（尺寸的
-  唯一来源，`AddItemRaw`/`ItemToClip`/`PasteItem*` 的容量全取 `ACNT`）、
+  唯一来源，`AddItemRaw`/`ItemToClip`/`PasteItem` 的容量全取 `ACNT`）、
   `AddItemRaw` 的参数与赋值、`ClipItem` 结构 + `ItemToClip`/粘贴两侧赋值、
   `UndoPush`/`UndoPop` 的 `SZ_*` 与读写、属性对话框的 `DlgField f[...]`；
   持久化侧是 `SaveConfig`/`LoadConfig` 的 `Items` 五字段行。抄错其中任意一处都是
@@ -393,7 +393,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     Ctrl+Z 并不会“跳过”它：弹出来的快照来自更早的一次操作，于是一次撤销回到两件事
     之前（用户看到的是“撤销把上一个也撤了”），Ctrl+Y 同样。条目/分组入口逐个点名
     （插格/清格/删格/剪枝/粘贴/分组重排/新建组/删组/批量拖入/拖放互换/两个右键菜单），
-    漏压栈 = 一次数据改动没有退路。视图变更（滚动/缩放/主题/贴边）不进此表：它们
+    `SwapSlots`、`PasteItem`、`DropApply` 在 `ReserveSlot` 补位和创建默认组前压栈。
+    视图变更（滚动/缩放/主题/贴边）不进此表：它们
     不在快照里，压了反而多出一层空撤销。分组名只有一个写入口 `GroupSetName`（空名
     落成「未命名」只在那里一次）；模态框改副本、确认才落地，否则“先压栈”压在改动之前。
 47. 两个滚动区一条钳制规则。格子区是 `g_scroll`/`g_scrollTo`（动画一对），侧栏是
@@ -428,10 +429,10 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     「只一次」是刻意的：这是个每秒都在重试的失败，说一次是告知，说一万次是把用户
     训练成忽略提示：写成功一次就复位，下次再失败仍会说。`tests/e2e.ps1` 的「只读配置」
     场景从真文件上验：钉只读→改动不落盘且进程活着→解锁→改动自己补上去。
-52. 容量到顶必须出声：`InsertSlotAt`（插入格子）、`PasteItemNew`（Ctrl+V 追加）、
+52. 容量到顶必须出声：`InsertSlotAt`（插入格子）、`PasteItem`（Ctrl+V 追加）、
     `NewGroup`（新建分组）到顶时原本都是「按了没反应」；粘贴那条还无条件回一句
     「已粘贴」——给没发生的事盖章（与 R35 的空剪贴板、假 COPY 回执同源）。
-    三处都要 `Notify*` 解释原因，粘贴的回执必须看 `PasteItemNew` 的返回值。
+    三处都要 `Notify*` 解释原因，粘贴的回执必须看 `PasteItem` 的返回值。
     配置装载不在此列：装不下的行另有 `.bak` 兜底，启动时弹「格子已满」只是噪音。
 53. DPI 切换（`OnDpiChanged`）必须一次换完五样：`ScaleMetrics()` / `MakeFontsAndBrushes()` /
     `UpdateCell()` / `DropAllIcons()`，末尾还要 `ClampScroll(); ClampGrpScroll();`。

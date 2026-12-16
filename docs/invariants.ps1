@@ -1005,8 +1005,8 @@ if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAnd
 #    的是“撤销把上一个也撤了”），Ctrl+Y 同理。条目/分组的入口逐个点名：漏压栈 = 一次
 #    数据改动没有退路，不是少个便利功能。视图变更（滚动/缩放/主题/贴边）不在此表：
 #    它们不在快照里，压了反而多出一层空撤销
-$undoSites = @('InsertSlotAt', 'ClearSlotAt', 'DeleteSlotAt', 'PruneInvalidItems', 'PasteItemAt',
-               'MoveGroup', 'NewGroup', 'DeleteGroup', 'HandleDroppedFiles', 'ShowCellMenu',
+$undoSites = @('InsertSlotAt', 'ClearSlotAt', 'DeleteSlotAt', 'PruneInvalidItems', 'PasteItem', 'SwapSlots',
+               'MoveGroup', 'NewGroup', 'DeleteGroup', 'HandleDroppedFiles', 'HandleShellIdList', 'ShowCellMenu',
                'ShowGroupMenu', 'OnLButtonUp')
 foreach ($k in $undoSites) {
     $body = Get-Body $k
@@ -1016,9 +1016,11 @@ foreach ($k in $undoSites) {
         $fail += "$k 改了快照里的状态却没压撤销栈（Ctrl+Z 会越过它去撤上一次）"
     }
 }
-$dropApplyBody = Get-Body DropApply
-if ($dropApplyBody -notmatch 'UndoPush\(\)') {
-    $fail += 'DropApply 落位前没压撤销栈（Ctrl+Z 会越过整批拖放去撤上一次）'
+foreach ($k in 'DropApply', 'PasteItem', 'SwapSlots') {
+    $body = Get-Body $k
+    if ($body -notmatch '(?s)UndoPush\(\).*?ReserveSlot\(') {
+        $fail += "$k 落位前没压撤销栈（Ctrl+Z 会残留补位空格或默认组）"
+    }
 }
 # 46 的另一半：分组名只有一个写入口（GroupSetName），空名晃成「未命名」就在那一道。
 #    写两处就等着两边各滞一套兜底（重命名把页签清空过一次）；快照恢复的 memcpy
@@ -1126,9 +1128,9 @@ $insBody = Get-Body InsertSlotAt
 if ($insBody -notmatch 'NotifyItemsFull\(\)') {
     $fail += 'InsertSlotAt 到顶时静默返回（「在此插入格子」没反应也不说为什么）'
 }
-$pinBody = Get-Body PasteItemNew
+$pinBody = Get-Body PasteItem
 if ($pinBody -notmatch 'NotifyItemsFull\(\)' -or $pinBody -notmatch 'return FALSE') {
-    $fail += 'PasteItemNew 没把「满格」告诉调用方（会报粘贴成功而实际什么也没发生）'
+    $fail += 'PasteItem 没把「满格」告诉调用方（会报粘贴成功而实际什么也没发生）'
 }
 if ($src -notmatch 'if \(ok\) NotifyFmt\(L"已粘贴') {
     $fail += 'Ctrl+V 的回执不再看返回值（回到了无条件「已粘贴」）'
