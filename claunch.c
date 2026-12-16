@@ -2008,22 +2008,6 @@ typedef struct { BYTE *data; } Snap;
 static Snap g_undo[UNDO_MAX], g_redo[UNDO_MAX];
 static int  g_undoN = 0, g_redoN = 0;
 
-// 快照里每段文本的字节数：字段宽只在 Item/Group 里声明一次，这里全部派生（宏定义在
-// Item/Group 之后，L302 一带）。三处布局算式（算长 / 写 / 读）共用这些名字，改字段尺寸
-// 时不会再有哪一处错位（错位的后果不是报错：读短了就截断，读长了就堆越界）
-
-// 配置文件一行最长多少 WCHAR：写侧缓冲、读侧行缓冲、落盘缓冲的余量全由它派生。
-// 三处曾各写 1200/3600/4096 且只靠注释约束——调大任一侧字段上限就会静默截断字段
-// （读回的路径/参数损坏），这是数据丢失而不是显示问题。
-// 最坏情况：每个字符都落进转义表变成 %XX（3 个 WCHAR）
-#define ESC_MAX(n)    ((n) * 3)
-#define ITEM_LINE_MAX (ESC_MAX(SZ_ITEM_NAME) + ESC_MAX(SZ_ITEM_PATH) + \
-                       ESC_MAX(SZ_ITEM_ARGS) + ESC_MAX(SZ_ITEM_TIP) + 32)   // +32："I128="、4 个 '|'、CRLF
-#define LINE_MAX      ITEM_LINE_MAX
-#define LINE_BYTES    (LINE_MAX * 3 + 1)   // 同一行的 UTF-8 最坏字节数（中文 3 字节/字）+ 结尾
-_Static_assert(ESC_MAX(SZ_ITEM_NAME) + ESC_MAX(SZ_ITEM_PATH) + ESC_MAX(SZ_ITEM_ARGS) +\
-               ESC_MAX(SZ_ITEM_TIP) + 32 > ESC_MAX(SZ_GROUP_NAME) + 16, "LINE_MAX 要容得下最宽的一行");
-
 // 当前全量状态的序列化：算长、写、读三处共用 SZ_*，改字段宽不会再有哪一处错位
 static BYTE *SnapSave(void)
 {
@@ -2436,6 +2420,17 @@ static void OpenLocation(const WCHAR *path)
 }
 
 // ---------------------------------------------------------------- 配置 I/O
+// 配置文件一行最长多少 WCHAR：写侧缓冲、读侧行缓冲、落盘缓冲的余量全由它派生。
+// 三处曾各写 1200/3600/4096 且只靠注释约束——调大任一侧字段上限就会静默截断字段
+// （读回的路径/参数损坏），这是数据丢失而不是显示问题。
+// 最坏情况：每个字符都落进转义表变成 %XX（3 个 WCHAR）
+#define ESC_MAX(n)    ((n) * 3)
+// 保留旧版本可读的行长（历来按字段字节数预留 WCHAR）。输出转义按实际字符数分配。
+#define LINE_MAX (ESC_MAX(SZ_ITEM_NAME) + ESC_MAX(SZ_ITEM_PATH) + \
+                  ESC_MAX(SZ_ITEM_ARGS) + ESC_MAX(SZ_ITEM_TIP) + 32)
+#define LINE_BYTES    (LINE_MAX * 3 + 1)   // UTF-8 最坏字节数，含 NUL
+_Static_assert(LINE_MAX >= ESC_MAX(SZ_GROUP_NAME) + 16, "LINE_MAX 要容得下组名行");
+
 static void IniPath(void)
 {
     SelfPath(g_ini, ACNT(g_ini));
@@ -2505,38 +2500,38 @@ static BOOL RdLine(RdCtx *r, WCHAR *out, int cch)
     return TRUE;
 }
 
-// 配置写出走 8KB 暂存：行满即冲、收尾一次冲完（逐行 WriteFile 要 130 次系统调用）
-static HANDLE g_outFile;
-static BYTE   g_outBuf[8192];
-static int    g_outLen;
-static BOOL   g_outErr;      // 写过但没写全：半截文件绝不能拿去替换好配置
+// 和 RdCtx 一样，每次操作独占写入位置与失败状态。一次能容纳两条最宽行，
+// 给下一行留足转换空间，任一短写或转换失败都禁止替换原文件。
+typedef struct {
+    HANDLE file;
+    DWORD len;
+    BOOL failed;
+    BYTE buf[LINE_BYTES * 2];
+} OutCtx;
 
-static void OutFlush(void)
+static void OutFlush(OutCtx *out)
 {
-    if (!g_outLen) return;
-    DWORD w = 0;
-    if (!WriteFile(g_outFile, g_outBuf, (DWORD)g_outLen, &w, NULL) || w != (DWORD)g_outLen)
-        g_outErr = TRUE;
-    g_outLen = 0;
+    if (!out->len || out->failed) return;
+    DWORD written = 0;
+    if (!WriteFile(out->file, out->buf, out->len, &written, NULL) || written != out->len)
+        out->failed = TRUE;
+    out->len = 0;
 }
 
-static void OutLine(const WCHAR *text)
+static void FmtLine(OutCtx *out, const WCHAR *fmt, ...)
 {
-    // 单行最坏 LINE_BYTES 字节；余量不足先冲，别丢行
-    if (g_outLen + LINE_BYTES > (int)sizeof g_outBuf) OutFlush();
-    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, (char *)g_outBuf + g_outLen,
-                                (int)sizeof g_outBuf - g_outLen, NULL, NULL);
-    if (n > 0) g_outLen += n - 1;      // 不写结尾 NUL
-}
-
-static void FmtLine(const WCHAR *fmt, ...)
-{
-    static WCHAR line[LINE_MAX];   // 静态化：行缓冲按最坏转义长度算很大，帧里放不住（会拉 __chkstk）
+    if (out->len + LINE_BYTES > sizeof out->buf) OutFlush(out);
+    if (out->failed) return;
+    static WCHAR line[LINE_MAX];
     va_list ap;
     va_start(ap, fmt);
-    wfmtv(line, ACNT(line), fmt, ap);
+    int len = wfmtv(line, ACNT(line), fmt, ap);
     va_end(ap);
-    OutLine(line);
+    // 格式上限包含额外余量，写满缓冲区表示截断。UTF-8 输出不含行末 NUL。
+    int n = WideCharToMultiByte(CP_UTF8, 0, line, len, (char *)out->buf + out->len,
+                                LINE_BYTES, NULL, NULL);
+    if (!n || len == ACNT(line) - 1) out->failed = TRUE;
+    out->len += n;
 }
 
 static void SetDefaultRect(void)
@@ -2649,7 +2644,8 @@ static void LoadConfig(void)
     g_opacity = 100;
     g_gridLines = TRUE;
 
-    static WCHAR line[LINE_MAX], section[32] = L"";   // 静态化：同 FmtLine，行缓冲不进帧
+    static WCHAR line[LINE_MAX];
+    WCHAR section[32] = L"";
     int lines = 0;                                     // 真读到的行数：判断“文件有东西却没读懂”
     int dropped = 0;                                   // 装不下（超 MAX_GROUPS/MAX_ITEMS）的行数
     WCHAR rect[64] = L"";
@@ -2659,7 +2655,7 @@ static void LoadConfig(void)
         lines++;
         if (line[0] == L'[') {
             int n = 0;
-            for (int i = 1; line[i] && line[i] != L']' && n < 31; i++) section[n++] = line[i];
+            for (int i = 1; line[i] && line[i] != L']' && n < ACNT(section) - 1; i++) section[n++] = line[i];
             section[n] = 0;
             continue;
         }
@@ -2713,7 +2709,7 @@ static void LoadConfig(void)
             while (nf < 5 && (f[nf] = SplitField(f[nf - 1]))) nf++;   // 名|路径|组|参数|提示
             for (int k = 0; k < nf; k++) if (k != 2) UnescField(f[k]);   // 2 是组号，不转义
             if (nf < 2) {         // 坏行也占一个位：保住用户排好的格子位置（与排版对齐无关的号）
-                AddItemRaw(L"", L"", DefaultGroup(), NULL, NULL);
+                if (AddItemRaw(L"", L"", DefaultGroup(), NULL, NULL) < 0) dropped++;
                 continue;
             }
             int grp = (nf >= 3 && f[2][0]) ? wToI(f[2]) : 0;
@@ -2729,7 +2725,7 @@ static void LoadConfig(void)
     // 不覆盖已有的 .bak：坏文件重开十次也只留最早那次的原样
     if ((lines > 0 && g_nGroups == 0 && g_nItems == 0) || dropped > 0) {
         WCHAR bak[MAX_PATH];
-        if (IniSibling(bak, ACNT(bak), BAKNAME)) CopyFileW(g_ini, bak, FALSE);
+        if (IniSibling(bak, ACNT(bak), BAKNAME)) CopyFileW(g_ini, bak, TRUE);
     }
     if (g_nGroups < 1) AddGroup(L"常用");   // 空配置/全删光：兜底建首组
     g_curGroup = ClampGroup(g_curGroup);
@@ -2758,73 +2754,75 @@ static void CfgSaveFailed(void)
     if (g_hwnd) Notify(L"配置写不进去（磁盘已满或无权限）：改动只在内存里，会自动重试");
 }
 
-static void SaveConfig(void)
+// INI 序列化只负责输出有序小节与字段，BOM 与首行一起走同一条受检写入路径。
+static void WriteConfig(OutCtx *out, const RECT *r)
 {
-    if (!g_hwnd) return;
-    // 原子写：先写等长换名的 claunch.tmp，成功后 MoveFileEx 原子替换 claunch.ini——
-    // 写入中途崩溃/断电不会把配置撕成半截（直接覆盖写会）。
-    // 等长替换（claunch.ini→claunch.tmp 同 11 字符），无路径拼接溢出风险
-    WCHAR tmp[MAX_PATH];
-    if (!IniSibling(tmp, ACNT(tmp), TMPNAME)) return;
-    HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
-    if (f == INVALID_HANDLE_VALUE) { CfgSaveFailed(); return; }   // 建不了临时件：置脏重试
-    g_outFile = f;
-    g_outLen = 0;
-    g_outErr = FALSE;
-    static const BYTE bom[3] = { 0xEF, 0xBB, 0xBF };
-    DWORD w = 0;
-    WriteFile(f, bom, 3, &w, NULL);
-
-    RECT r;
-    GetWindowRect(g_hwnd, &r);
-    FmtLine(L"# claunch 桌面格子配置 (UTF-8)\r\n");
-    FmtLine(L"# Hotkey=<mods> <vk>：唤醒快捷键（mods: 1=Alt 2=Ctrl 4=Shift 可相加；vk=虚拟键码）\r\n");
-    FmtLine(L"[Main]\r\n");
-    FmtLine(L"Rect=%d %d %d %d\r\n", r.left, r.top,
-            r.right - r.left, r.bottom - r.top);
-    FmtLine(L"Pinned=%d\r\n", g_pinned ? 1 : 0);
-    FmtLine(L"Dock=%d\r\n", g_dock);
-    FmtLine(L"DockPos=%d\r\n", g_dockPos);
-    FmtLine(L"Hotkey=%u %u\r\n", g_hotMods, g_hotVk);
-    FmtLine(L"Group=%d\r\n", g_curGroup);
-    FmtLine(L"Cell=%d\r\n", g_cellBase);
-    FmtLine(L"[Theme]\r\n");
-    FmtLine(L"Preset=%s\r\n", g_theme == THEME_LIGHT ? L"light" :
+    FmtLine(out, L"\xFEFF# claunch 桌面格子配置 (UTF-8)\r\n");
+    FmtLine(out, L"# Hotkey=<mods> <vk>：唤醒快捷键（mods: 1=Alt 2=Ctrl 4=Shift 可相加；vk=虚拟键码）\r\n");
+    FmtLine(out, L"[Main]\r\n");
+    FmtLine(out, L"Rect=%d %d %d %d\r\n", r->left, r->top,
+            r->right - r->left, r->bottom - r->top);
+    FmtLine(out, L"Pinned=%d\r\n", g_pinned ? 1 : 0);
+    FmtLine(out, L"Dock=%d\r\n", g_dock);
+    FmtLine(out, L"DockPos=%d\r\n", g_dockPos);
+    FmtLine(out, L"Hotkey=%u %u\r\n", g_hotMods, g_hotVk);
+    FmtLine(out, L"Group=%d\r\n", g_curGroup);
+    FmtLine(out, L"Cell=%d\r\n", g_cellBase);
+    FmtLine(out, L"[Theme]\r\n");
+    FmtLine(out, L"Preset=%s\r\n", g_theme == THEME_LIGHT ? L"light" :
                              g_theme == THEME_CUSTOM ? L"custom" : L"dark");
     for (int i = 0, n = (int)_countof(kPalKeys); i < n; i++)
-        FmtLine(L"%s=%06llX\r\n", kPalKeys[i].key,
+        FmtLine(out, L"%s=%06llX\r\n", kPalKeys[i].key,
                 (unsigned long long)RgbToHex(*(COLORREF *)((BYTE *)&g_pal + kPalKeys[i].off)));
-    FmtLine(L"Alpha=%d\r\n", g_opacity);
-    FmtLine(L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
-    FmtLine(L"[Groups]\r\n");
+    FmtLine(out, L"Alpha=%d\r\n", g_opacity);
+    FmtLine(out, L"GridLines=%d\r\n", g_gridLines ? 1 : 0);
+    FmtLine(out, L"[Groups]\r\n");
     for (int i = 0; i < g_nGroups; i++) {
-        FmtLine(L"G%d=%s\r\n", i, g_groups[i].name);
+        FmtLine(out, L"G%d=%s\r\n", i, g_groups[i].name);
     }
-    FmtLine(L"[Items]\r\n");
+    FmtLine(out, L"[Items]\r\n");
     // 条目行五字段：名|路径|组|参数|提示。四个字段必须各有各的缓冲——参数求值
     // 顺序不确定，共用一块就会互相覆盖；用栈上的局部量而非函数静态，省 BSS。
     // 缓冲宽按转义后的最坏长度算（每个字符都可能变成 %XX）
     for (int i = 0; i < g_nItems; i++) {
-        WCHAR nm[ESC_MAX(SZ_ITEM_NAME)], tp[ESC_MAX(SZ_ITEM_TIP)];
-        WCHAR pa[ESC_MAX(SZ_ITEM_PATH)], ag[ESC_MAX(SZ_ITEM_ARGS)];
-        FmtLine(L"I%d=%s|%s|%d|%s|%s\r\n", i,
+        WCHAR nm[ESC_MAX(ACNT(((Item *)0)->name))], tp[ESC_MAX(ACNT(((Item *)0)->tip))];
+        WCHAR pa[ESC_MAX(ACNT(((Item *)0)->path))], ag[ESC_MAX(ACNT(((Item *)0)->args))];
+        FmtLine(out, L"I%d=%s|%s|%d|%s|%s\r\n", i,
                 EscField(nm, ACNT(nm), g_items[i].name),
                 EscField(pa, ACNT(pa), g_items[i].path), g_items[i].group,
                 EscField(ag, ACNT(ag), g_items[i].args),
                 EscField(tp, ACNT(tp), g_items[i].tip));
     }
-    OutFlush();
-    BOOL bad = g_outErr || !FlushFileBuffers(f);       // 写到设备：替换前的最后保障
+}
+
+static BOOL TrySaveConfig(void)
+{
+    WCHAR tmp[MAX_PATH];
+    RECT rect;
+    if (!IniSibling(tmp, ACNT(tmp), TMPNAME) || !GetWindowRect(g_hwnd, &rect)) return FALSE;
+    HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+
+    // 仅 UI 线程同步保存，缓冲留在静态区。每次新建临时文件后重置写入进度。
+    static OutCtx out;
+    out.file = f;
+    out.len = 0;
+    out.failed = FALSE;
+    WriteConfig(&out, &rect);
+    OutFlush(&out);
+    BOOL ok = !out.failed && FlushFileBuffers(f);
     CloseHandle(f);
-    // 替换失败（极少：旧 ini 被外部短暂独占）→ 删临时件、旧配置原封不动、
-    // 保留 dirty 让下个心跳重试
-    // 替换也要求落到盘：WRITE_THROUGH 让目录项同步完成，断电不会停在“旧的没新、新的没名”
-    if (bad || !MoveFileExW(tmp, g_ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp);
-        CfgSaveFailed();   // 落盘失败：置脏重试，并且告诉用户这次没写成
-        return;
-    }
+    if (ok && MoveFileExW(tmp, g_ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return TRUE;
+    DeleteFileW(tmp);
+    return FALSE;
+}
+
+static void SaveConfig(void)
+{
+    if (!g_hwnd) return;
+    if (!TrySaveConfig()) { CfgSaveFailed(); return; }
     g_cfgDirty = FALSE;   // 磁盘已与内存一致
     g_cfgWarned = FALSE;  // 写成功一次，下次再失败重新解释
 }
@@ -3190,7 +3188,7 @@ static void TrimWS(void)
 static void StepHeartbeat(HWND h, BOOL setOpen)
 {
     if (g_flashAt && !FlashActive()) { g_flashAt = 0; InvalidateTitle(); }   // 反馈过期：收起
-    if (g_cfgDirty) { g_cfgDirty = FALSE; SaveConfig(); }   // 待落盘的配置（缩放防抖）
+    if (g_cfgDirty) SaveConfig();   // 待落盘的配置（缩放防抖）
     if (g_dlgOpen) {          // 对话框开着：定期裁剪，输入法/WinRT 的堆不驻留工作集。
                               // 120ms 一次是空转——裁完立刻又被触碰，一秒一次足够
         static int tick;
@@ -3250,7 +3248,7 @@ static void StepFade(void)
             g_scroll = g_scrollTo;
             ReleaseMemBuffer();                // 双缓冲 ~2MB 随隐藏释放，唤醒首绘重建
             g_flashAt = 0;                    // 心跳停了：反馈不可能再过期重绘，直接收掉
-            if (g_cfgDirty) { g_cfgDirty = FALSE; SaveConfig(); }   // 心跳将停：待落盘的立即落
+            if (g_cfgDirty) SaveConfig();   // 心跳将停：待落盘的立即落
             TrimWS();
         } else {
             ApplyAlpha();

@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-恢复配置保全契约，按任务池复扫依赖与状态。
+核对 INI 小节契约、变异隔离及源码索引，按任务池复扫依赖与状态。
 
 ## Current Phase
 Phase 3
@@ -43,6 +43,7 @@ Phase 3
 | Error | Resolution |
 |-------|------------|
 | PowerShell 未展开 rg 文件通配符 | 以目录和 -g 过滤 |
+| 连续损坏覆盖首份备份，临时路径错误丢失重试标记 | R116 在文件提交成功后清脏、备份使用独占创建 |
 | 无汇编源、保留旧 exe 时 build 返回 0 | R115 以退出码与新产物两项约束修复 |
 | 首轮构建检查未识别列表循环，空目录缺少旧产物 | 核验每一步的结果，清理前判断文件存在 |
 | PowerShell 不支持 Bash heredoc，CRLF 触发默认空白检查，临时目录清理被拒 | 改用 here-string、按 CRLF 检查并复用临时目录 |

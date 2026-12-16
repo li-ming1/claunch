@@ -66,8 +66,8 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 14 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |
 | 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
 | 16 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
-| 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutLine FmtLine IniPath` |
-| 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette PaletteDerive` |
+| 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath` |
+| 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette PaletteDerive` |
 | 19 | 剪贴板 | L3 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItemAt PasteItemNew` |
 | 20 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ClampToWorkArea` |
 | 21 | 资源 | L4 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyDwmTheme MixColor` |
@@ -130,7 +130,6 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
-| 配置 I/O | `g_outFile g_outBuf g_outLen g_outErr` |
 | 对话框 | `g_dlg g_set` |
 | 热键捕获 | `g_capMods g_capVk g_capOk g_capWarn` |
 | OLE 拖放 | `g_drop` |
@@ -307,7 +306,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 
 ## 5. 扩展手册（改这里有唯一正确答案）
 
-- **加一个配置项**：`LoadConfig` 的 `[Main]` 分支加读、`SaveConfig` 加一行
+- **加一个配置项**：`LoadConfig` 的 `[Main]` 分支加读、`WriteConfig` 加一行
   `FmtLine`，再在 `docs/ARCHITECTURE.md` 第 3 节登记所有者。CI 的键集对称
   检查会逼你两边都写。
 - **加一个主题颜色**：`Palette` 加一个字段 + `kPalKeys[]` 加一行（键名、
@@ -422,7 +421,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     的 32767。字段只有 48/260/192/96 字，超长输入在 OK 时被 `GetWindowTextW` **静默
     截断**——屏幕上看到一个值、存下去是另一个（参数可能被截在引号中间，启动就错）。
     上限按 `c->f[i].cch` 算而不是写死数字：加字段时带对容量，不用再想这件事。
-51. 配置落盘失败不可静默（`SaveConfig` 两条失败路径都走 `CfgSaveFailed`）：置脏让心跳
+51. 配置落盘失败不可静默（`TrySaveConfig` 的失败统一由 `SaveConfig` 交给 `CfgSaveFailed`）：置脏让心跳
     重试，并且**只解释一次**。磁盘满、目录只读、安全软件锁住时，不写盘没人知道；
     用户看到的是「设置都生效了」，重启后全变回去，只会以为这程序记不住东西。
     「只一次」是刻意的：这是个每秒都在重试的失败，说一次是告知，说一万次是把用户

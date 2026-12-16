@@ -42,7 +42,7 @@ $muts = @(
     @{ N = 'M3 原子替换'; T = 'e2e'; E = '退出时没落盘'; Find = 'MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH'; Rep = '0' }
     # 读不懂配置时不先备份：场景 2 的两条断言（没有 .bak / .bak 内容不一致）都该报红
     @{ N = 'G1 坏配置不备份'; T = 'e2e'; E = 'claunch.bak'
-       Find = 'CopyFileW(g_ini, bak, FALSE)'; Rep = 'CopyFileW(L"", bak, FALSE)' }
+       Find = 'CopyFileW(g_ini, bak, TRUE)'; Rep = 'CopyFileW(L"", bak, FALSE)' }
     # 落盘失败不置脏 → 权限恢复后没人重试，用户的改动就这么丢了（场景 10 的最后一条）
     @{ N = 'G2 失败不置脏'; T = 'e2e'; E = '置脏重试是断的'
        Find = "static void CfgSaveFailed(void)`n{`n    g_cfgDirty = TRUE;"; Rep = "static void CfgSaveFailed(void)`n{`n    ;" }

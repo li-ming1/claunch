@@ -79,6 +79,7 @@ int main(void)
     Chk(GetFileAttributesW(g_ini) != INVALID_FILE_ATTRIBUTES, "正常落盘没写出文件");
     Chk(g_cfgDirty == FALSE, "落盘成功后脏位没清");
     DWORD n1 = Slurp(g_ini, 0);
+    Chk(n1 >= 3 && Same(g_buf[0], 3, "\xEF\xBB\xBF", 3), "UTF-8 BOM 丢失");
     Chk(n1 > 0 && Has(g_buf[0], n1, "[Items]"), "落盘内容缺 [Items]");
     Chk(Has(g_buf[0], n1, expDock), "落盘内容里的 Dock 不是当前档位");
 
@@ -105,11 +106,16 @@ int main(void)
     WCHAR keep[MAX_PATH];
     wcpy(keep, MAX_PATH, g_ini);
     wcpy(g_ini, MAX_PATH, L"cft\\other.ini");
-    g_cfgDirty = TRUE;
+    g_cfgDirty = FALSE;
     SaveConfig();
+    Chk(g_cfgDirty && g_cfgWarned, "临时路径生成失败后没登记重试");
+    StepHeartbeat(w, FALSE);
+    Chk(g_cfgDirty && g_cfgWarned, "心跳重试失败后丢了脏位");
     Chk(GetFileAttributesW(L"cft\\other.ini") == INVALID_FILE_ATTRIBUTES,
         "防呆失效：写了非 claunch.ini 的文件");
     wcpy(g_ini, MAX_PATH, keep);
+    SaveConfig();
+    Chk(!g_cfgDirty && !g_cfgWarned, "路径恢复后失败状态没有复位");
 
     // 5) 落盘-读回闭环：写出来的东西 LoadConfig 能吃回去（含中文与五字段）
     g_clipFmt = RegisterClipboardFormatW(L"ClaunchTestX");   // 给 LoadConfig 的剪贴板格式位
@@ -259,6 +265,20 @@ int main(void)
             DWORD nbak = Slurp(bak, 0);
             Chk(nbak > 0 && Has(g_buf[0], nbak, "G19=g19"),
                 "装不下时没有把原文件留底（超限部分会被下次保存永久削掉）");
+            // 用一份内容不同的坏配置再次启动，最早备份应逐字节保留。
+            static const char broken[] = "[Unknown]\r\nBad=2\r\n";
+            f = CreateFileW(g_ini, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+            Chk(f != INVALID_HANDLE_VALUE, "写第二份坏配置失败");
+            if (f != INVALID_HANDLE_VALUE) {
+                Chk(WriteFile(f, broken, sizeof broken - 1, &put, NULL) && put == sizeof broken - 1,
+                    "第二份坏配置没有完整写入");
+                CloseHandle(f);
+                LoadConfig();
+                DWORD nAgain = Slurp(bak, 1);
+                Chk(g_nGroups == 1 && g_nItems == 0, "第二份坏配置没有被读到");
+                Chk(Same(g_buf[1], nAgain, big, sizeof big - 1), "连续坏配置覆盖了最早的备份");
+            }
             DeleteFileW(bak);
         }
     }

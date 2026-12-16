@@ -127,7 +127,7 @@ $table = [regex]::Matches($src, '\{ L"(\w+)",\s*offsetof\(Palette,') |
          ForEach-Object { $_.Groups[1].Value }
 $r = @([regex]::Matches($src, 'wcmp_\(key, L"([A-Za-z0-9_]+)"\)') |
        ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
-$w = @([regex]::Matches($src, 'FmtLine\(L"([A-Za-z0-9_]+)=') |
+$w = @([regex]::Matches($src, 'FmtLine\(out, L"([A-Za-z0-9_]+)=') |
        ForEach-Object { $_.Groups[1].Value }) + $table | Sort-Object -Unique
 $drift = Compare-Object $r $w
 if ($drift) { $fail += "ini key drift (read vs written): $($drift | Out-String)" }
@@ -793,7 +793,7 @@ if (-not ($mIni.Success -and $mTmp.Success -and $mBak.Success)) {
         }
     }
 }
-if ($src -notmatch 'CopyFileW\(g_ini, bak, FALSE\)') {
+if ($src -notmatch 'CopyFileW\(g_ini, bak, TRUE\)') {
     $fail += '读不懂的配置没留底，或备份会覆盖已有 .bak（没读懂≠删干净）'
 }
 if ($src -notmatch 'if \(\(lines > 0 && g_nGroups == 0 && g_nItems == 0\) \|\| dropped > 0\)') {
@@ -1144,15 +1144,14 @@ if ($src -notmatch 'EM_SETLIMITTEXT, \(WPARAM\)\(c->f\[i\]\.cch - 1\)') {
     $fail += '编辑框容量上限不是按字段容量算的（写死数字会和字段容量走偏）'
 }
 
-# 51 配置落盘失败不可静默：SaveConfig 两条失败路径都走 CfgSaveFailed（置脏重试 + 只解释
-#    一次）。直接 `g_cfgDirty = TRUE; return;` 等于用户改完看着生效、重启全变回去，
-#    而全过程没有一个字告诉他为什么。这是 75 轮里第一次碰到「真丢用户东西」的那一类
+# 51 只有原子保存成功才能清除脏位。写入、刷盘和替换失败都归同一条重试路径。
 $saveBody = [regex]::Match($src, '(?s)static void SaveConfig\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
-if (([regex]::Matches($saveBody, 'CfgSaveFailed\(\)')).Count -ne 2) {
-    $fail += 'SaveConfig 的失败路径没有都走 CfgSaveFailed（静默丢改动的口子又开了）'
+if ($saveBody -notmatch 'if \(!TrySaveConfig\(\)\)\s*\{\s*CfgSaveFailed\(\);\s*return;\s*\}') {
+    $fail += 'SaveConfig 保存失败没有走 CfgSaveFailed'
 }
-if ($saveBody -match 'g_cfgDirty = TRUE') {
-    $fail += 'SaveConfig 里还在直接置脏（绕过了「告知用户」这一步）'
+if ([regex]::Matches($src, '(?m)^\s*(?!static\b)[^/\r\n]*\bg_cfgDirty\s*=\s*FALSE;').Count -ne 1 -or
+    $saveBody -notmatch 'g_cfgDirty = FALSE') {
+    $fail += '仅 SaveConfig 成功后可以清除脏位'
 }
 $csfBody = [regex]::Match($src, '(?s)static void CfgSaveFailed\(void\)\r?\n\{(.*?)\r?\n\}').Groups[1].Value
 if ($csfBody -notmatch 'g_cfgDirty = TRUE' -or $csfBody -notmatch 'Notify\(') {

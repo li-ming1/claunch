@@ -101,7 +101,7 @@ Set-Location $work
 #   prepend/append 不用锚点：文件首尾天然唯一，不写正则也不怕锚点改名
 #   replace 用于必须落在结构体/表格里的雷（锚点是那句原文，改了就报 SKIP 提醒同步）
 $canaries = @(
-    @{ N = '2  ini 读写对称';   M = 'create-line'; F = 'claunch.c'; V = '    FmtLine(L"CanaryBogus=%d\r\n", 1);';  E = 'ini key drift' }
+    @{ N = '2  ini 读写对称';   M = 'create-line'; F = 'claunch.c'; V = '    FmtLine(out, L"CanaryBogus=%d\r\n", 1);';  E = 'ini key drift' }
     @{ N = '3  禁 CRT 原语';    M = 'prepend'; F = 'claunch.c'; V = 'void *canary(void) { return malloc(1); }';   E = 'forbidden primitive' }
     @{ N = '3b SelfPath 唯一';  M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { GetModuleFileNameW(0, 0, 0); }'; E = 'GetModuleFileNameW 应只出现在' }
     @{ N = '4  单编译单元';     M = 'create';  F = 'canary_stray_tu.c'; V = 'int canary_stray;';                      E = 'translation units changed' }
@@ -145,6 +145,7 @@ $canaries = @(
     @{ N = '28 清单标识符存在'; M = 'prepend'; F = 'docs/MANUAL.md'; V = '`NoSuchFnQ`'; E = 'MANUAL.md 里的标识符在代码里不存在' }
     # 29：尾名改成不等长 = IniSibling 拒绝换名，备份/原子写那一路静默失效
     @{ N = '29 尾名等长'; M = 'replace'; F = 'claunch.c'; Find = '#define BAKNAME         L"claunch.bak"'; Rep = '#define BAKNAME         L"claunch.backup"'; E = '与 ini 名不等长' }
+    @{ N = '29 已有备份保留'; M = 'replace'; F = 'claunch.c'; Find = 'CopyFileW(g_ini, bak, TRUE)'; Rep = 'CopyFileW(g_ini, bak, FALSE)'; E = '备份会覆盖已有' }
     @{ N = '29b 装不下留底'; M = 'replace'; F = 'claunch.c'; Find = 'if (AddGroup(val) < 0) dropped++;'; Rep = 'AddGroup(val);'; E = '超 MAX_GROUPS）时没记进 dropped' }
     @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
@@ -193,7 +194,8 @@ $canaries = @(
 @{ N = '49 捕获框没有 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; Rep = 'if (vk == 0 && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; E = '没有 Esc 分支' }
 @{ N = '50 编辑框不设容量上限'; M = 'replace'; F = 'claunch.c'; Find = '        SendMessageW(ed, EM_SETLIMITTEXT, (WPARAM)(c->f[i].cch - 1), 0);'; Rep = ''; E = '有字段会静默截断输入' }
 @{ N = '50 编辑框上限写死数字'; M = 'replace'; F = 'claunch.c'; Find = '(WPARAM)(c->f[i].cch - 1)'; Rep = '(WPARAM)255'; E = '编辑框容量上限不是按字段容量算的' }
-@{ N = '51 失败路径退回裸置脏'; M = 'replace'; F = 'claunch.c'; Find = 'if (f == INVALID_HANDLE_VALUE) { CfgSaveFailed(); return; }'; Rep = 'if (f == INVALID_HANDLE_VALUE) { g_cfgDirty = TRUE; return; }'; E = '还在直接置脏' }
+@{ N = '51 失败路径'; M = 'replace'; F = 'claunch.c'; Find = 'if (!TrySaveConfig()) { CfgSaveFailed(); return; }'; Rep = 'if (!TrySaveConfig()) return;'; E = '保存失败没有走 CfgSaveFailed' }
+@{ N = '51 心跳提前清脏'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_cfgDirty) SaveConfig();'; Rep = 'if (g_cfgDirty) { g_cfgDirty = FALSE; SaveConfig(); }'; E = '成功后可以清除脏位' }
 @{ N = '51 失败不解释'; M = 'replace'; F = 'claunch.c'; Find = '    if (g_hwnd) Notify(L"配置写不进去（磁盘已满或无权限）：改动只在内存里，会自动重试");'; Rep = ''; E = 'CfgSaveFailed 没有同时做到' }
 @{ N = '52 插入格子静默到顶'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_nItems >= MAX_ITEMS) { NotifyItemsFull(); return; }'; Rep = 'if (g_nItems >= MAX_ITEMS) return;'; E = 'InsertSlotAt 到顶时静默返回' }
 @{ N = '52 粘贴回执不看返回值'; M = 'replace'; F = 'claunch.c'; Find = 'if (ok) NotifyFmt(L"已粘贴: %s", ci.name);'; Rep = 'NotifyFmt(L"已粘贴: %s", ci.name);'; E = '回执不再看返回值' }
