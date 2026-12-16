@@ -4,10 +4,10 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R135 完成。核对托盘图标与提示更新的提交语义，准备完整门禁。
+R115–R136 已通过九项门禁。治理前后指标见 findings.md，测试结果见 progress.md，待决事项见 docs/BACKLOG.md。
 
 ## Current Phase
-Phase 3
+Phase 5
 
 ## Phases
 
@@ -22,17 +22,17 @@ Phase 3
 
 ### Phase 3: Implementation
 - [x] 统一构建、验证和源代码分析口径，接入已有门禁
-- [ ] 沿依赖图分批收敛业务状态、数据和 UI 所有权，删除旧路径
-- [ ] 每批复审、验证、独立提交并更新进度
-- **Status:** in_progress
+- [x] 沿依赖图分批收敛业务状态、数据和 UI 所有权，删除旧路径
+- [x] 每批复审、验证、独立提交并更新进度
+- **Status:** complete
 
 ### Phase 4: Testing & Verification
-- [ ] 复扫全库，核实防回归断言与完整门禁，记录证据和未验证项
-- **Status:** pending
+- [x] 复扫全库，核实防回归断言与完整门禁，记录证据和未验证项
+- **Status:** complete
 
 ### Phase 5: Delivery
-- [ ] 对照目标复核提交、工作树及剩余待决项
-- **Status:** pending
+- [x] 对照目标复核提交、工作树及剩余待决项
+- **Status:** complete
 
 ## Decisions Made
 | Decision | Rationale |
@@ -43,6 +43,7 @@ Phase 3
 | Error | Resolution |
 |-------|------------|
 | PowerShell 未展开 rg 文件通配符 | 以目录和 -g 过滤 |
+| 复核时路径和正则的转义丢失，Markdown 反引号误写为控制字符 | 路径使用正斜杠，按字面量核对并修复文本，检查 UTF-8 与差异 |
 | 连续损坏覆盖首份备份，临时路径错误丢失重试标记 | R116 在文件提交成功后清脏、备份使用独占创建 |
 | 5 个变异漏检，外观重启走错 exe；批改脚本引号冲突 | 分步修改，按小节和副本绝对路径检查，重启验证重写 |
 | 4 项环路变异原先被放过 | R118 在直接调用图上检测环路 |

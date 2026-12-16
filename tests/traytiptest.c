@@ -6,7 +6,47 @@
 #define UNICODE
 #define _UNICODE
 #define wWinMain claunch_app_wWinMain      // 别和本探针的入口打架
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#include <shellapi.h>
+
+// 只替换 Shell 回执和图标生成的失败点，使用真实绘图和窗口消息处理路径。
+static BOOL rejectAdd, rejectUpdate, rejectCreate;
+static int iconAttempts, tipAttempts, traySize = 16;
+static NOTIFYICONDATAW accepted;
+static BOOL NotifyStub(DWORD action, NOTIFYICONDATAW *data)
+{
+    if (action == NIM_ADD) {
+        if (rejectAdd) return FALSE;
+        accepted = *data;
+    }
+    if (action == NIM_DELETE) accepted.hIcon = NULL;
+    if (action == NIM_MODIFY) {
+        if (data->uFlags & NIF_ICON) iconAttempts++;
+        if (data->uFlags & NIF_TIP) tipAttempts++;
+        if (rejectUpdate) return FALSE;
+        if (data->uFlags & NIF_ICON) accepted.hIcon = data->hIcon;
+        if (data->uFlags & NIF_TIP) CopyMemory(accepted.szTip, data->szTip, sizeof accepted.szTip);
+    }
+    return TRUE;
+}
+static HICON CreateStub(ICONINFO *info)
+{
+    return rejectCreate ? NULL : CreateIconIndirect(info);
+}
+static int MetricsStub(int metric)
+{
+    return metric == SM_CYSMICON ? traySize : GetSystemMetrics(metric);
+}
+#define Shell_NotifyIconW NotifyStub
+#define CreateIconIndirect CreateStub
+#define GetSystemMetrics MetricsStub
 #include "../claunch.c"
+#undef GetSystemMetrics
+#undef CreateIconIndirect
+#undef Shell_NotifyIconW
 #include <stdio.h>
 
 static int g_fail;
@@ -31,12 +71,69 @@ static void Case(const char *what, int cur, const WCHAR *gname, BOOL pin, BOOL a
     wcpy(g_groups[0].name, ACNT(g_groups[0].name), gname);
     g_pinned = pin;
     g_autostart = auto_;
-    BuildTrayTip(tip, 64);
+    BuildTrayTip(tip, ACNT(tip));
     if (!Same(tip, want)) {
         printf("FAIL %s: got [%ls] want [%ls]\n", what, tip, want);
         fflush(stdout);
         g_fail = 1;
     }
+}
+
+static void CheckUpdates(void)
+{
+    HWND host = CreateWindowExW(0, L"STATIC", L"tray", WS_POPUP, 0, 0, 300, 200,
+                                NULL, NULL, NULL, NULL);
+    Chk(host != NULL, "无法建立 DPI 测试窗口");
+    if (!host) return;
+    g_hwnd = host;
+    rejectAdd = rejectUpdate = TRUE;
+    TrayAdd();
+    Chk(!TrayAvailable(), "首次注册失败却将托盘标记为可用");
+    rejectAdd = rejectUpdate = FALSE;
+    TrayAdd();
+    HICON original = accepted.hIcon;
+    Chk(original && accepted.hWnd == host && TrayAvailable(), "未创建托盘图标");
+    rejectAdd = TRUE;
+    TrayAdd();
+    Chk(iconAttempts == 2 && accepted.hIcon == original, "重复注册没有回退至修改现有图标");
+    iconAttempts = tipAttempts = 0;
+    for (int i = 0; i < CCH_GROUP_NAME - 1; i++) g_groups[0].name[i] = L'组';
+    g_groups[0].name[CCH_GROUP_NAME - 1] = 0;
+    WCHAR expected[ACNT(accepted.szTip)];
+    BuildTrayTip(expected, ACNT(expected));
+    rejectUpdate = TRUE;
+    UpdateTrayTip();
+    rejectUpdate = FALSE;
+    UpdateTrayTip();
+    UpdateTrayTip();
+    Chk(tipAttempts == 2, "提示提交失败未重试或成功后重复提交");
+    Chk(Same(accepted.szTip, expected), "最长组名的托盘提示更新被截断");
+
+    RECT r = { 0, 0, 300, 200 };
+    traySize = 24;
+    rejectUpdate = TRUE;
+    OnDpiChanged(host, 144, (LPARAM)&r);
+    rejectUpdate = FALSE;
+    OnDpiChanged(host, 144, (LPARAM)&r);
+    OnDpiChanged(host, 144, (LPARAM)&r);
+    Chk(iconAttempts == 2, "图标提交失败后未按相同尺寸重试或成功后重复提交");
+    traySize = 32;
+    rejectCreate = TRUE;
+    OnDpiChanged(host, 192, (LPARAM)&r);
+    g_hoverBtn = BTN_CLOSE;
+    UpdateHoverText();
+    Chk(Same(g_hoverText, L"隐藏到托盘"), "图标创建失败改变了关闭按钮行为");
+    rejectCreate = FALSE;
+    OnDpiChanged(host, 192, (LPARAM)&r);
+    Chk(iconAttempts == 3, "图标创建失败后无法恢复更新");
+    TrayRemove();
+    TrayRemove();
+    Chk(!accepted.hIcon && !TrayAvailable(), "托盘移除后仍然可用");
+    UpdateHoverText();
+    Chk(Same(g_hoverText, L"退出程序"), "移除托盘图标后仍提示隐藏到托盘");
+    ReleaseFonts();
+    ReleaseThemeObjects();
+    DestroyWindow(host);
 }
 
 int wmain(void)
@@ -77,6 +174,7 @@ int wmain(void)
         Chk(intact, "truncation: wrote past cch");
     }
 
+    CheckUpdates();
     printf("%s  (tray tip)\n", g_fail ? "FAIL" : "ok");
     return g_fail;
 }

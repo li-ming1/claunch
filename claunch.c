@@ -434,11 +434,7 @@ static WCHAR g_exeDir[MAX_PATH];   // exe 所在目录（带尾反斜杠）：�
 static int   g_savedX, g_savedY, g_savedW, g_savedH;
 static BOOL  g_applySavedRect = FALSE;
 
-// 托盘
-static HICON g_trayIcon = NULL;
-static int   g_traySz = 0;      // 图标的绘制尺寸：DPI 变化时比对，变了才重建
 static UINT  g_msgTaskbarCreated = 0;
-static NOTIFYICONDATAW g_nid;
 
 typedef BOOL (WINAPI *PFN_SetProcDpiCtx)(HANDLE);
 static PFN_SetProcDpiCtx pSetDpi = NULL;
@@ -477,6 +473,7 @@ static int  Rows(void);
 static void UpdateBtnRects(void);
 static void RefreshHoverView(void);   // 视图变了：悬停文字与卡片一起重算
 static void ClearFilter(void);    // 在完整视图中插格前清过滤
+static BOOL TrayAvailable(void);
 static void UpdateTrayTip(void);
 static void CloseSettings(void);              // 主面板收起/退出时一并关设置页
 static void RefreshSettings(void);            // 外部改动状态后刷新设置页控件（缩放/主题落地也走它）
@@ -3166,7 +3163,7 @@ static void BeginHide(BOOL force)
 // 关闭按钮 / WM_CLOSE：有托盘图标时只隐藏到托盘，托盘图标不可用才真正退出。
 static void CloseToTray(void)
 {
-    if (!g_trayIcon) { DestroyWindow(g_hwnd); return; }
+    if (!TrayAvailable()) { DestroyWindow(g_hwnd); return; }
     SaveConfig();
     BeginHide(TRUE);
 }
@@ -3492,7 +3489,7 @@ static BOOL UpdateHoverText(void)
         return SetHover(g_groups[g_hoverGroup].name, TRUE);
     switch (g_hoverBtn) {
     case BTN_PIN:   return SetHover(g_pinned ? L"取消置顶" : L"置顶窗口", TRUE);
-    case BTN_CLOSE: return SetHover(g_trayIcon ? L"隐藏到托盘" : L"退出程序", TRUE);
+    case BTN_CLOSE: return SetHover(TrayAvailable() ? L"隐藏到托盘" : L"退出程序", TRUE);
     case BTN_SET:   return SetHover(L"设置", TRUE);
     }
     if (RealCount() == 0) return SetHover(L"把程序拖进格子里", FALSE);
@@ -5128,7 +5125,14 @@ static void InitAutostart(void)
 }
 
 // ---------------------------------------------------------------- 托盘
-// 运行时画一个 2x2 格子图标：不必引入 .ico 资源，保持单文件
+// 只缓存 Shell 已接受的图标和提示。失败后保留旧值，下次刷新仍能检测到差异。
+static NOTIFYICONDATAW s_tray;
+static int s_traySize;
+
+static BOOL TrayAvailable(void)
+{
+    return s_tray.hIcon != NULL;
+}
 
 // 组装托盘提示：当前分组 + 激活的开关（全关时退化）。开关状态一目了然，
 // 不用每次都右键开菜单看勾选；分组名让悬停一眼知道面板停在哪组。
@@ -5151,17 +5155,16 @@ static void BuildTrayTip(WCHAR *out, int cch)
 // 文本未变就不打扰 shell——重算比 NIM_MODIFY 便宜得多
 static void UpdateTrayTip(void)
 {
-    if (!g_trayIcon) return;
-    WCHAR tip[64];
-    BuildTrayTip(tip, ACNT(tip));
-    if (!wcmp_(tip, g_nid.szTip)) return;
-    wcpy(g_nid.szTip, ACNT(g_nid.szTip), tip);
-    // NIF_SHOWTIP 不能省：NOTIFYICON_VERSION_4 行为下不带它，shell 存下
-    // szTip 却不弹悬停提示——鼠标浮动到托盘图标上什么都没有
-    g_nid.uFlags = NIF_TIP | NIF_SHOWTIP;
-    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+    if (!TrayAvailable()) return;
+    NOTIFYICONDATAW next = s_tray;
+    BuildTrayTip(next.szTip, ACNT(next.szTip));
+    if (!wcmp_(next.szTip, s_tray.szTip)) return;
+    next.uFlags = NIF_TIP | NIF_SHOWTIP;
+    if (Shell_NotifyIconW(NIM_MODIFY, &next))
+        wcpy(s_tray.szTip, ACNT(s_tray.szTip), next.szTip);
 }
 
+// 托盘图标按系统要求的尺寸绘制。
 static HICON MakeTrayIcon(int sz)
 {
     IconCanvas cv;
@@ -5197,8 +5200,8 @@ static HICON MakeTrayIcon(int sz)
 // V4 下 uTimeout 由系统接管，仍给值兜底
 static void TrayBalloon(const WCHAR *text)
 {
-    if (!g_trayIcon) return;
-    NOTIFYICONDATAW nid = g_nid;               // 结构拷贝：cbSize/hWnd/uID 等照旧
+    if (!TrayAvailable()) return;
+    NOTIFYICONDATAW nid = s_tray;               // 结构拷贝：cbSize/hWnd/uID 等照旧
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO;               // 信息级：不发声不闪烁
     wcpy(nid.szInfo, ACNT(nid.szInfo), text);
@@ -5208,39 +5211,54 @@ static void TrayBalloon(const WCHAR *text)
 
 static void TrayAdd(void)
 {
-    if (!g_trayIcon) {
-        g_traySz = GetSystemMetrics(SM_CYSMICON);
-        g_trayIcon = MakeTrayIcon(g_traySz);
+    NOTIFYICONDATAW next;
+    ZeroMemory(&next, sizeof next);
+    next.cbSize = sizeof next;
+    next.hWnd = g_hwnd;
+    next.uID = TRAY_ID;
+    next.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+    next.uCallbackMessage = WM_TRAY;
+    BOOL existing = TrayAvailable();
+    int size = existing ? s_traySize : GetSystemMetrics(SM_CYSMICON);
+    next.hIcon = existing ? s_tray.hIcon : MakeTrayIcon(size);
+    if (!next.hIcon) return;
+    BuildTrayTip(next.szTip, ACNT(next.szTip));
+    // 资源管理器重启或重复通知时可能已有同名图标，允许修改回退。
+    if (!Shell_NotifyIconW(NIM_ADD, &next) && !Shell_NotifyIconW(NIM_MODIFY, &next)) {
+        if (!existing) DestroyIcon(next.hIcon);
+        return;
     }
-    if (!g_trayIcon) return;
+    next.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &next);
+    s_tray = next;
+    s_traySize = size;
+}
 
-    ZeroMemory(&g_nid, sizeof g_nid);
-    g_nid.cbSize = sizeof g_nid;
-    g_nid.hWnd = g_hwnd;
-    g_nid.uID = TRAY_ID;
-    // NIF_SHOWTIP 与 NIF_TIP 必须同时给：V4 行为下只给 NIF_TIP 的话，
-    // szTip 存得进去但悬停时不弹提示（鼠标浮动托盘什么都没有）
-    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-    g_nid.uCallbackMessage = WM_TRAY;
-    g_nid.hIcon = g_trayIcon;
-    BuildTrayTip(g_nid.szTip, ACNT(g_nid.szTip));
-    // NIM_ADD 失败=图标已存在（Explorer 没重启但 TaskbarCreated 误报、
-    // 或重复添加）：静默失败会让托盘里什么都没有，回落 NIM_MODIFY 刷内容
-    if (!Shell_NotifyIconW(NIM_ADD, &g_nid))
-        Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-    g_nid.uVersion = NOTIFYICON_VERSION_4;
-    Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+static void RefreshTrayIcon(void)
+{
+    if (!TrayAvailable()) return;
+    int size = GetSystemMetrics(SM_CYSMICON);
+    if (size == s_traySize) return;
+    NOTIFYICONDATAW next = s_tray;
+    next.hIcon = MakeTrayIcon(size);
+    if (!next.hIcon) return;
+    next.uFlags = NIF_ICON;
+    if (!Shell_NotifyIconW(NIM_MODIFY, &next)) {
+        DestroyIcon(next.hIcon);
+        return;
+    }
+    DestroyIcon(s_tray.hIcon);
+    s_tray.hIcon = next.hIcon;
+    s_traySize = size;
 }
 
 static void TrayRemove(void)
 {
-    NOTIFYICONDATAW nid;
-    ZeroMemory(&nid, sizeof nid);
-    nid.cbSize = sizeof nid;
-    nid.hWnd = g_hwnd;
-    nid.uID = TRAY_ID;
-    Shell_NotifyIconW(NIM_DELETE, &nid);
-    if (g_trayIcon) { DestroyIcon(g_trayIcon); g_trayIcon = NULL; }
+    if (!TrayAvailable()) return;
+    Shell_NotifyIconW(NIM_DELETE, &s_tray);
+    DestroyIcon(s_tray.hIcon);
+    ZeroMemory(&s_tray, sizeof s_tray);
+    s_traySize = 0;
 }
 
 // ---------------------------------------------------------------- 热键捕获
@@ -5891,21 +5909,7 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
     // 图标尺寸 = S_(格基)×3/7 随 DPI 变：缓存图标不丢就会被拉伸到新尺寸（发虚），
     // 与 ApplyCellBase 同一处理——丢掉，随后那次绘制按新 DPI 重载
     DropAllIcons();
-    // 托盘图标同理：shell 按任务栏所在显示器的 DPI 要图标，尺寸变了不重建
-    // 就被拉伸发虚（多显示器跨屏场景）
-    if (g_trayIcon) {
-        int tsz = GetSystemMetrics(SM_CYSMICON);
-        if (tsz != g_traySz) {
-            DestroyIcon(g_trayIcon);
-            g_trayIcon = MakeTrayIcon(tsz);
-            if (g_trayIcon) {
-                g_traySz = tsz;
-                g_nid.hIcon = g_trayIcon;
-                g_nid.uFlags = NIF_ICON;
-                Shell_NotifyIconW(NIM_MODIFY, &g_nid);
-            }
-        }
-    }
+    RefreshTrayIcon();
     RECT r;
     if (g_applySavedRect) {
         // 首次 DPI 切换：配置里记的是物理像素，必须以它为准，
