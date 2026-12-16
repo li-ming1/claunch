@@ -383,7 +383,7 @@ static int  g_scrollTo = 0;     // 滚动缓动终点：滚轮/翻页改它，TI
 static int  g_grpScroll = 0;    // 侧栏滚动（像素）
 
 
-static int  g_hoverCell = -1, g_hoverGroup = -1, g_hoverBtn = 0; // btn: 1 钉 2 关 3 设置
+static int  g_hoverCell = -1, g_hoverGroup = -1, g_hoverBtn = 0;
 static WCHAR g_hoverText[80];
 static BOOL  g_cardOn = FALSE;  // 悬停小卡片可见（悬停格子/分组时浮在其上方）
 static RECT  g_cardRect;        // 卡片区域：悬停目标变化时重算，绘制只读
@@ -1284,9 +1284,9 @@ static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
     return InSidebar(p) ? GroupAt(p) : -1;
 }
 
-// 标题栏右侧按钮：1=钉住 2=关闭 3=设置（编码同 g_hoverBtn/g_pressBtn）。
+// 标题栏右侧按钮与悬停、按压状态共用 BTN_* 编码。
 // 几何缓存成矩形表，命中/绘制只读——热路径上不做乘除
-static RECT g_btnRect[4];     // 下标即按钮编码（0 号位不用）
+static RECT g_btnRect[BTN_SET + 1];     // 下标即按钮编码（0 号位不用）
 static int  g_pressBtn = 0;   // 正按下的按钮：纯视觉反馈，动作仍即时生效
 static int  g_btnZoneW;       // 按钮集群总宽（三钮+间距+右边距）：标题文字右边界据此避让
 
@@ -3459,14 +3459,15 @@ static void ApplyTheme(void)
 }
 
 // ---------------------------------------------------------------- 悬停文字
-// 设置悬停文字（顺带置激活态），返回是否有变化——没变就不重绘标题栏。
-// 比较放在写入前，调用方不必拷旧文字来对比（超长按显示的前 79 字符比）
+// 长提示可能超过标题缓冲，按实际显示的内容和激活态判断是否需要重绘。
 static BOOL SetHover(const WCHAR *s, BOOL active)
 {
-    BOOL chg = active != g_hoverActive || wcmp_(s, g_hoverText) != 0;
-    wcpy(g_hoverText, ACNT(g_hoverText), s);
+    WCHAR text[ACNT(g_hoverText)];
+    wcpy(text, ACNT(text), s);
+    if (active == g_hoverActive && !wcmp_(text, g_hoverText)) return FALSE;
+    wcpy(g_hoverText, ACNT(g_hoverText), text);
     g_hoverActive = active;
-    return chg;
+    return TRUE;
 }
 
 // 刷新悬停文字，返回是否变化（没变就不重绘标题栏）
@@ -3489,8 +3490,9 @@ static BOOL UpdateHoverText(void)
     if (g_hoverGroup >= 0 && g_hoverGroup < g_nGroups)   // 删组后下标可能已失效（同 UpdateCard 那句）
         return SetHover(g_groups[g_hoverGroup].name, TRUE);
     switch (g_hoverBtn) {
-    case 1: return SetHover(g_pinned ? L"取消置顶" : L"置顶窗口", TRUE);
-    case 2: return SetHover(L"退出", TRUE);
+    case BTN_PIN:   return SetHover(g_pinned ? L"取消置顶" : L"置顶窗口", TRUE);
+    case BTN_CLOSE: return SetHover(g_trayIcon ? L"隐藏到托盘" : L"退出程序", TRUE);
+    case BTN_SET:   return SetHover(L"设置", TRUE);
     }
     if (RealCount() == 0) return SetHover(L"把程序拖进格子里", FALSE);
     return SetHover(g_groups[g_curGroup].name, FALSE);   // 闲时显示当前分组

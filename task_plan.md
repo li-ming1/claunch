@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R133 完成。复核标题栏提示与资源回收，再执行全套门禁。
+R134 完成。验证资源回收的失败路径和销毁清单，再执行全套门禁。
 
 ## Current Phase
 Phase 3

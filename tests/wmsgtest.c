@@ -89,6 +89,31 @@ int main(void)
         } else Chk(FALSE, "读取工作区失败");
     }
 
+    // 从实际按钮中心命中，关闭动作随托盘可用性变化。
+    g_cw = 680; g_ch = 520;
+    ScaleMetrics();
+    UpdateCell();
+    const int buttons[] = { BTN_SET, BTN_PIN, BTN_CLOSE };
+    const WCHAR *labels[] = { L"设置", L"置顶窗口", L"隐藏到托盘" };
+    g_trayIcon = MakeTrayIcon(16);
+    Chk(g_trayIcon != NULL, "托盘图标夹具创建失败");
+    for (int i = 0; i < ACNT(buttons); i++) {
+        RECT r = g_btnRect[buttons[i]];
+        POINT p = { (r.left + r.right) / 2, (r.top + r.bottom) / 2 };
+        HoverFromPoint(p);
+        Chk(g_hoverBtn == buttons[i] && g_hoverActive && !wcmp_(g_hoverText, labels[i]),
+            "按钮悬停提示与点击动作不一致");
+    }
+    DestroyIcon(g_trayIcon);
+    g_trayIcon = NULL;
+    UpdateHoverText();
+    Chk(!wcmp_(g_hoverText, L"退出程序"), "无托盘时关闭按钮没有提示退出");
+    WCHAR longTip[96];
+    for (int i = 0; i < ACNT(longTip) - 1; ++i) longTip[i] = L'x';
+    longTip[ACNT(longTip) - 1] = 0;
+    SetHover(longTip, TRUE);
+    Chk(!SetHover(longTip, TRUE), "同一长提示重复触发重绘");
+
     // 1) 鼠标离开：悬停态必须清干净，否则卡片与标题栏按钮停在最后一格
     g_hoverCell = 2;
     g_hoverBtn = 3;
