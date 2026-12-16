@@ -373,7 +373,7 @@ try {
     # ---- 场景 4：驻留不泄漏（GDI/USER 对象数不随“显示→隐藏→换主题”增长）----
     # 这类泄漏只会静默变多：几百次唤出后画不出帧、图标变空白，没有哪一步会报错。
     # 每轮真做了三件事：换主题（整套笔/刷重建）、显示（惰性建双缓冲）、Esc 隐藏
-    #（释放双缓冲）——GDI 的删除/重建纪律（MakeBrushes/MakeGdiObjects/ReleaseMemBuffer）
+    #（释放双缓冲）——GDI 的删除/重建纪律（MakeThemeObjects/ReleaseMemBuffer）
     # 全在这条路径上。允许的抖动很小：实测 120 轮后 GDI +2、USER 0，之后完全持平。
     $fx = Join-Path $dir 'leak.ini'
     $lsb = [Text.StringBuilder]::new()

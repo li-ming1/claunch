@@ -69,7 +69,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 20 | 剪贴板 | L4 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem`、`ItemToClip` |
 | 21 | 窗口定位 | L2 | 工作区、矩形约束与前台激活 | `ForceForeground WorkAreaAt FitRectToWorkArea PlacePanel ClampToWorkArea MoveToPoint` |
 | 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel`、`ShowDocked CloseToTray TrimWS SettleDocked` |
-| 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ApplyTheme ApplyAlpha ApplyDwmTheme MixColor PaletteDerive` |
+| 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme MixColor PaletteDerive` |
 | 24 | 悬停文字 | L3 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 25 | 悬停小卡片 | L3 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard`、`RefreshHoverView ClearFilter RefreshHoverSpots ApplyFilter` |
 | 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle`、`DrawCard FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
@@ -279,8 +279,11 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     刚做的这次破坏性操作整个弹掉（撤销方向可逆、重做方向不可逆）。失败分支必须
     `Notify`：静默跳过一层时 `Ctrl+Z` 会回到更早的状态，用户会以为“撤销把这也
     一起撤了”。这条只能靠源码级不变量守（OOM 无法在探针里稳定复现）。
-35. 驻留不许泄漏：`tests/e2e.ps1` 场景 4 用 `GetGuiResources` 量真进程的 GDI/USER
-    对象数，跑 40 轮「换主题 → 显示 → Esc 隐藏」（笔/刷/笔重建、双缓冲惰性建与
+35. `MakeThemeObjects` 创建的画刷和画笔必须全部登记在 `ReleaseThemeObjects`。主题更新与
+    主窗销毁共用释放清单，字体按 DPI 重建并由 `ReleaseFonts` 回收。`cfgtest` 在销毁后检查
+    句柄清空、旧画刷失效和三轮 GDI 计数。
+    `tests/e2e.ps1` 场景 4 用 `GetGuiResources` 量真进程的 GDI/USER
+    对象数，跑 40 轮「换主题 → 显示 → Esc 隐藏」（画笔与画刷重建、双缓冲惰性建与
     释放全在这条路上）。这一类只能实测：泄漏只是静默变多，几百次唤出后画不出帧、
     图标变空白，没有哪一步会报错。只打印不断言等于没测，所以断言写在同一个场景里。
 

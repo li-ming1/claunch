@@ -111,6 +111,7 @@ $canaries = @(
     @{ N = '70 工具链定位'; M = 'replace'; F = 'tests/run.ps1'; Find = 'tools/msvc.ps1'; Rep = 'other.ps1'; E = '没有统一使用' }
 @{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
 @{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
+@{ N = '35 阴影画刷遗漏'; M = 'replace'; F = 'claunch.c'; Find = '&g_brPanel, &g_brShadow, &g_brSideSel'; Rep = '&g_brPanel, &g_brSideSel'; E = '主题画刷和画笔的创建与释放清单不一致' }
 @{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }
 @{ N = '36b 模态互斥'; M = 'replace'; F = 'claunch.c'; Find = '    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);'; Rep = ''; E = 'RunModal 不再成对禁/放另一扇窗' }
 @{ N = '37 贴边刷胶囊'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshSettings();      // 设置页开着时五枚「贴边唤出」胶囊跟着走'; Rep = ''; E = 'SettleDocked 改 g_dock 后未刷新设置页胶囊' }

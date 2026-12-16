@@ -400,9 +400,23 @@ int main(void)
     wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = L"CfgExitHost";
     Chk(RegisterClassW(&wc) != 0, "注册退出测试窗口失败");
+    // 先跑一次销毁路径预热系统资源。随后每个窗口都有完整的字体、画刷、画笔。
+    MakeFontsAndBrushes();
     CheckExit(FALSE, FALSE);
-    CheckExit(TRUE, FALSE);
-    CheckExit(FALSE, TRUE);
+    DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int i = 0; i < 3; i++) {
+        MakeFontsAndBrushes();
+        Chk(g_brShadow && g_brSideSel && g_font && g_penAccent, "主窗绘制资源初始化失败");
+        HBRUSH shadow = g_brShadow, selected = g_brSideSel;
+        CheckExit(i == 1, i == 2);
+        LOGBRUSH info;
+        Chk(!GetObjectW(shadow, sizeof info, &info) && !GetObjectW(selected, sizeof info, &info),
+            "销毁后仍可读取阴影或选中分组的画刷");
+        Chk(!g_brShadow && !g_brSideSel && !g_font && !g_penAccent, "主窗销毁后保留失效的绘制句柄");
+    }
+    DWORD after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    printf("主窗销毁三轮 GDI %lu -> %lu\n", before, after);
+    Chk(after <= before + 1, "反复创建与销毁主窗泄漏绘制资源");
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"cft");
     printf("%s\n", g_fail ? "== 有失败项 ==" : "== 全部通过 ==");

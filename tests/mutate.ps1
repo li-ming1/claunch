@@ -37,9 +37,9 @@ $muts = @(
     # 落盘失败不置脏 → 权限恢复后没人重试，用户的改动就这么丢了（场景 10 的最后一条）
     @{ N = 'G2 失败不置脏'; T = 'e2e'; E = '置脏重试是断的'
        Find = "static void CfgSaveFailed(void)`n{`n    g_cfgDirty = TRUE;"; Rep = "static void CfgSaveFailed(void)`n{`n    ;" }
-    # 换主题时只重建不删旧刷：每换一次漏 10 个 HBRUSH → 场景 4 的 GDI 增长断言
+    # 换主题时只重建不删旧刷：每换一次漏掉整套 HBRUSH → 场景 4 的 GDI 增长断言
     @{ N = 'G3 笔刷泄漏'; T = 'e2e'; E = 'GDI 对象多出'
-       Find = 'for (int i = 0; i < 10; i++) DeleteObject(olds[i]);'; Rep = 'for (int i = 0; i < 0; i++) DeleteObject(olds[i]);' }
+       Find = 'if (*brushes[i]) DeleteObject(*brushes[i]);'; Rep = '' }
     # DPI 变化这条路以前零门禁：字体不删就重建 → 每切一次漏 3 个 HFONT
     @{ N = 'D1 换 DPI 不删旧字体'; T = 'probes'; E = '重建路径上有没删的'
        Find = "if (g_font)  { DeleteObject(g_font);  g_font  = NULL; }"
@@ -47,7 +47,7 @@ $muts = @(
     # 不重建字体：dpi 改了、字还是旧字号（画面永远小一号，且不模糊）
     @{ N = 'D2 换 DPI 不重建字体'; T = 'probes'; E = '正文字体没按新 DPI 重建'
        Find = "    g_dpi = LOWORD(w);`r`n    ScaleMetrics();`r`n    MakeFontsAndBrushes();"
-       Rep  = "    g_dpi = LOWORD(w);`r`n    ScaleMetrics();`r`n    MakeBrushes(); MakeGdiObjects();" }
+       Rep  = "    g_dpi = LOWORD(w);`r`n    ScaleMetrics();`r`n    MakeThemeObjects();" }
     # 换 DPI 不重钳滚位：行高变了，滚到中段就滚过尾部（R68 同型，修了但没测试守）
     @{ N = 'D3 换 DPI 不重钳滚位'; T = 'probes'; E = '滚位'
        Find = "    ClampScroll();`r`n    ClampGrpScroll();`r`n    // 图标尺寸 = S_(格基)×3/7"

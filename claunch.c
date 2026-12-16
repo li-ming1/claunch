@@ -342,7 +342,7 @@ static HBRUSH g_brShadow, g_brSideSel;   // 卡片假阴影 / 选中分组胶囊
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
 static HPEN   g_penAccent;            // 格子悬停/拖动焦点环（1px C_ACCENT）
 static HPEN   g_penGlyphW, g_penDimW; // 齿轮环线：悬停亮 / 常态暗（S_(2) 粗）
-// 标题栏按钮的图形对象（缓存，见 MakeGdiObjects）：钉住三态填色 +
+// 标题栏按钮的图形对象（缓存，见 MakeThemeObjects）：钉住三态填色 +
 // 字形提亮 + 两枚按下底。字形全部走填充（多边形/椭圆），不用 pen
 static HBRUSH g_brPinOff, g_brPinOn, g_brGlyph, g_brBtnPress, g_brClose, g_brClosePr;
 static HBRUSH g_brWhite;              // 强调底上的白色元素（开关旋钮/按键文字底）
@@ -3305,12 +3305,17 @@ static void ScaleMetrics(void)
     UpdateBtnRects();      // 标题栏按钮垂直居中于新标题栏高度
 }
 
-static void MakeFonts(void)
+static void ReleaseFonts(void)
 {
-    LOGFONTW lf;
     if (g_font)  { DeleteObject(g_font);  g_font  = NULL; }
     if (g_fontT) { DeleteObject(g_fontT); g_fontT = NULL; }
     if (g_fontIcon) { DeleteObject(g_fontIcon); g_fontIcon = NULL; }
+}
+
+static void MakeFonts(void)
+{
+    ReleaseFonts();
+    LOGFONTW lf;
     ZeroMemory(&lf, sizeof lf);
     lf.lfQuality = CLEARTYPE_QUALITY;
     wcpy(lf.lfFaceName, LF_FACESIZE, L"Segoe UI");
@@ -3340,13 +3345,28 @@ static void MakeFonts(void)
     }
 }
 
-static void MakeBrushes(void)
+// 主题变化与销毁共用一份清单。逐个检查句柄，部分创建成功也能完整回收。
+static void ReleaseThemeObjects(void)
 {
-    if (g_brBG) {            // 主题切换要整体换色：先删旧再建新
-        HBRUSH olds[] = { g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine,
-                          g_brAccent, g_brAccel, g_brPanel, g_brShadow, g_brSideSel };
-        for (int i = 0; i < 10; i++) DeleteObject(olds[i]);
+    HBRUSH *brushes[] = {
+        &g_brBG, &g_brSide, &g_brCell, &g_brCellHi, &g_brLine, &g_brAccent,
+        &g_brAccel, &g_brPanel, &g_brShadow, &g_brSideSel, &g_brPinOff, &g_brPinOn,
+        &g_brGlyph, &g_brBtnPress, &g_brClose, &g_brClosePr, &g_brWhite,
+    };
+    HPEN *pens[] = { &g_penLine, &g_penAccent, &g_penGlyphW, &g_penDimW };
+    for (int i = 0; i < ACNT(brushes); i++) {
+        if (*brushes[i]) DeleteObject(*brushes[i]);
+        *brushes[i] = NULL;
     }
+    for (int i = 0; i < ACNT(pens); i++) {
+        if (*pens[i]) DeleteObject(*pens[i]);
+        *pens[i] = NULL;
+    }
+}
+
+static void MakeThemeObjects(void)
+{
+    ReleaseThemeObjects();
     g_brBG     = CreateSolidBrush(C_BG);
     g_brSide   = CreateSolidBrush(C_SIDE);
     g_brCell   = CreateSolidBrush(C_CELL);
@@ -3357,23 +3377,6 @@ static void MakeBrushes(void)
     g_brPanel  = CreateSolidBrush(C_PANEL);
     g_brShadow = CreateSolidBrush(C_SHADOW);
     g_brSideSel = CreateSolidBrush(C_SIDE_SEL);
-}
-
-// 标题栏按钮与格子边框的 GDI 对象：颜色固定，DPI 变化时整套重建
-// （画一帧建一套再销毁是纯 churn）
-static void MakeGdiObjects(void)
-{
-    if (g_brPinOff)   { DeleteObject(g_brPinOff);   g_brPinOff = NULL; }
-    if (g_brPinOn)    { DeleteObject(g_brPinOn);    g_brPinOn = NULL; }
-    if (g_brGlyph)    { DeleteObject(g_brGlyph);    g_brGlyph = NULL; }
-    if (g_brBtnPress) { DeleteObject(g_brBtnPress); g_brBtnPress = NULL; }
-    if (g_brClose)    { DeleteObject(g_brClose);    g_brClose = NULL; }
-    if (g_brClosePr)  { DeleteObject(g_brClosePr);  g_brClosePr = NULL; }
-    if (g_brWhite)    { DeleteObject(g_brWhite);    g_brWhite = NULL; }
-    if (g_penLine)    { DeleteObject(g_penLine);    g_penLine = NULL; }
-    if (g_penAccent)  { DeleteObject(g_penAccent);  g_penAccent = NULL; }
-    if (g_penGlyphW)  { DeleteObject(g_penGlyphW);  g_penGlyphW = NULL; }
-    if (g_penDimW)    { DeleteObject(g_penDimW);    g_penDimW = NULL; }
     g_penLine    = CreatePen(PS_SOLID, 1, C_LINE);
     g_penAccent  = CreatePen(PS_SOLID, 1, C_ACCENT);   // 格子悬停/拖动焦点环
     g_penGlyphW  = CreatePen(PS_SOLID, S_(2), C_TEXT); // 齿轮环线·悬停亮
@@ -3390,8 +3393,7 @@ static void MakeGdiObjects(void)
 static void MakeFontsAndBrushes(void)
 {
     MakeFonts();
-    MakeBrushes();
-    MakeGdiObjects();
+    MakeThemeObjects();
 }
 
 // 两色线性混合（pct = 第二色占比 0..100）：自定义主题的派生色统一走这里
@@ -3447,8 +3449,7 @@ static void ApplyDwmTheme(HWND h)
 // 只在菜单/模态对话框回调里调用——此时没有绘制在途，删旧建新安全
 static void ApplyTheme(void)
 {
-    MakeBrushes();
-    MakeGdiObjects();
+    MakeThemeObjects();
     g_flashColor = C_TEXT;
     ApplyDwmTheme(g_hwnd);
     if (IsWindowVisible(g_hwnd) && g_fadeDir == 0) {
@@ -6863,18 +6864,9 @@ static void OnDestroy(HWND h)
     }
     UnregisterHotKey(h, HOTKEY_ID);
     DropAllIcons();
-    // GDI 对象收尾：数组一遍过
-    HGDIOBJ objs[] = {
-        g_font, g_fontT, g_fontIcon,
-        g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine,
-        g_brAccent, g_brAccel, g_brPanel,
-        g_brPinOff, g_brPinOn, g_brGlyph, g_brBtnPress, g_brClose, g_brClosePr, g_brWhite,
-        g_penLine, g_penAccent, g_penGlyphW, g_penDimW,
-    };
-    for (size_t i = 0; i < _countof(objs); i++)
-        if (objs[i]) DeleteObject(objs[i]);
-    ReleaseMemBuffer();           // 双缓冲：与 OnSize/OnPaint 的创建路径配对
-    if (g_trayIcon) { DestroyIcon(g_trayIcon); g_trayIcon = NULL; }
+    ReleaseMemBuffer();   // 先释放可能选入绘制资源的离屏 DC
+    ReleaseFonts();
+    ReleaseThemeObjects();
     if (g_once) { CloseHandle(g_once); g_once = NULL; }   // 释放单实例互斥体
     g_hwnd = NULL;               // 收尾后的任何回调（定时器/钩子转发）都该变成空操作
     PostQuitMessage(0);

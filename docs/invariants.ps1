@@ -899,6 +899,13 @@ if ($e2e -match '(?im)Start-Process\s+(?:-FilePath\s+)?\$Exe\s+-ArgumentList' -o
     $e2e -notmatch 'Invoke-Exit \$dst ''自定义主题''') {
     $fail += '外观重启必须使用临时副本'
 }
+$themeObjects = @([regex]::Matches((Get-Body MakeThemeObjects), '\b(g_\w+)\s*=\s*Create(?:SolidBrush|Pen)\(') |
+    ForEach-Object { $_.Groups[1].Value })
+$releasedObjects = @([regex]::Matches((Get-Body ReleaseThemeObjects), '&(g_\w+)') |
+    ForEach-Object { $_.Groups[1].Value })
+if (!$themeObjects.Count -or (Compare-Object $themeObjects $releasedObjects -CaseSensitive)) {
+    $fail += '主题画刷和画笔的创建与释放清单不一致'
+}
 if ($e2e -notmatch 'GetGuiResources\(\$lp\.Handle, 0\)') {
     $fail += 'e2e 不再量 GDI 对象数（驻留泄漏无人看着）'
 }
