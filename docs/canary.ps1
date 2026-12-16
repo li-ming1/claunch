@@ -172,6 +172,8 @@ $canaries = @(
 @{ N = '67 探针自带产品副本'; M = 'replace'; F = 'tests/nametest.c'; Find = '#include "../claunch.c"                    // 产品自己的头文件顺序不能被我打乱'; Rep = 'static void NameFromPath(const WCHAR *p, WCHAR *o, int c) { (void)p; (void)o; (void)c; }'; E = '测的是副本' }
 @{ N = '68 ps1 带 BOM'; M = 'create'; F = 'tests/canary_bomless.ps1'; V = 'Write-Host "金丝雀的无 BOM 雷"'; E = '无 BOM 的 .ps1' }
 # 仅有的两颗看编译产物的雷：改的是副本里的 exe 字节，不是源码（种源码跑不出体积/导入表）
+@{ N = '74 模态吞退出'; M = 'replace'; F = 'claunch.c'; Find = 'result == 0 && !IsWindow(g_hwnd)'; Rep = 'result > 0 && !IsWindow(g_hwnd)'; E = '模态循环未转发主窗退出码' }
+@{ N = '74 读消息出错仍派发'; M = 'replace'; F = 'claunch.c'; Find = 'ModalGetMessage(&msg) > 0'; Rep = 'ModalGetMessage(&msg)'; E = '消息循环仅应派发读取成功的消息' }
 @{ N = '73 变异写回原树'; M = 'replace'; F = 'tests/mutate.ps1'; Find = '$sourcePath = Join-Path $work'; Rep = '$sourcePath = Join-Path $root'; E = '行为变异必须写副本里的 claunch.c' }
 @{ N = '73 变异编译失败跳过'; M = 'replace'; F = 'tests/mutate.ps1'; Find = 'if ($LASTEXITCODE -ne 0) { throw'; Rep = 'if ($LASTEXITCODE -ne 0) { continue'; E = '行为变异必须检查编译结果和预期断言' }
 @{ N = '73 像素测试清理同名进程'; M = 'append'; F = 'tests/pixels.ps1'; V = 'Get-Process claunch'; E = '禁止扫描并清理同名进程' }

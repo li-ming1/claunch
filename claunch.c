@@ -4265,6 +4265,15 @@ static HWND CreateCenteredPopup(HWND owner, const WCHAR *cls, const WCHAR *title
     return dlg;
 }
 
+// 模态消息读取的唯一入口：GetMessageW 返回 0 时 WM_QUIT 不会进入循环体。
+// 主窗已销毁才把退出消息交给外层消息泵，模态窗口正常关闭不能结束整个进程。
+static int ModalGetMessage(MSG *msg)
+{
+    int result = GetMessageW(msg, NULL, 0, 0);
+    if (result == 0 && !IsWindow(g_hwnd)) PostQuitMessage((int)msg->wParam);
+    return result;
+}
+
 // 模态小窗的公共骨架：建窗 → 置前 → 禁用宿主 → 自己的消息循环 → 恢复宿主。
 // 属性框与热键捕获框只差窗口类、尺寸、是否走 IsDialogMessage
 //（对话框要 Tab/方向键导航，捕获框自己吃 WM_KEYDOWN）
@@ -4285,13 +4294,7 @@ static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
     HWND other = (owner == g_hwnd) ? g_set.hwnd : g_hwnd;
     if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);
     MSG msg;
-    while (GetMessageW(&msg, NULL, 0, 0)) {
-        // 模态期间主窗被销毁（托盘「退出」）→ 这条 WM_QUIT 属于进程，转发出去再退。
-        // 不转发则外层循环永远等不到退出消息，留下无窗无托盘的僵尸进程
-        if (msg.message == WM_QUIT) {
-            if (!IsWindow(g_hwnd)) PostQuitMessage((int)msg.wParam);
-            break;
-        }
+    while (ModalGetMessage(&msg) > 0) {
         if (!tabNav || !IsDialogMessageW(dlg, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -5719,7 +5722,7 @@ static DWORD WINAPI HookThread(LPVOID arg)
     PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE);
     g_hook = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, NULL, 0);
     if (!g_hook) PostMessageW(g_hwnd, WM_APP_HOOKFAIL, 0, 0);   // 装不上：整条唤醒链是死的，得报
-    while (GetMessageW(&msg, NULL, 0, 0)) {
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -7145,14 +7148,15 @@ static int AppMain(HINSTANCE inst)
     TrimWS();                          // 托盘就绪即回落低位工作集（软调入按需，无感）
 
     MSG msg;
-    while (GetMessageW(&msg, NULL, 0, 0)) {
+    int result;
+    while ((result = GetMessageW(&msg, NULL, 0, 0)) > 0) {
         // 设置页是非模态的：Tab/方向键导航与 Esc 关闭交给 IsDialogMessage
         if (g_set.hwnd && IsWindow(g_set.hwnd) && IsDialogMessageW(g_set.hwnd, &msg))
             continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    return (int)msg.wParam;
+    return result < 0 ? 1 : (int)msg.wParam;
 }
 
 

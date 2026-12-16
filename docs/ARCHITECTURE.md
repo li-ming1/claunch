@@ -502,6 +502,9 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 73. `tools/workcopy.ps1` 收集项目输入。静态与行为变异只在独立副本中修改并验证，
     编译失败、未选中和断言不符均报失败。桌面测试只回收本次启动的进程。
 
+74. `GetMessageW` 只在正值时派发消息。模态框关闭时由内层循环消费退出消息，主窗已销毁时
+    `ModalGetMessage` 将退出码交还外层循环。`wmsgtest` 验证队列，`e2e` 验证模态期间退出。
+
 ## 5. 扩展手册（改这里有唯一正确答案）
 
 - **加一个配置项**：`LoadConfig` 的 `[Main]` 分支加读、`WriteConfig` 加一行

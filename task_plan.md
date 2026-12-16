@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R125 已消除显式分段依赖环并核对公开契约。复核模态窗口与退出消息。
+R126 模态退出验证通过。核对独立运行 C 探针的并发和配置隔离。
 
 ## Current Phase
 Phase 3

@@ -91,6 +91,16 @@ public static class W {
 '@
 
 # 起一个实例、等它建好窗口、发退出命令，返回退出耗时（ms）。失败写进 $script:fail
+function Open-HotkeyCapture([IntPtr]$settings, [uint32]$processId) {
+    if (!$settings -or ![W]::PostMessageW($settings, 0x0111, [IntPtr]3030, [IntPtr]::Zero)) { return [IntPtr]::Zero }
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 100
+        $window = [W]::Find($processId, 'ClaunchCapWnd')
+        if ($window -ne [IntPtr]::Zero) { return $window }
+    }
+    return [IntPtr]::Zero
+}
+
 function Invoke-Exit([string]$exe, [string]$tag) {
     $p = Start-Process $exe -PassThru
     try {
@@ -574,14 +584,9 @@ try {
                 $d1 = [W]::Find([uint32]$pg.Id, 'ClaunchDialogWnd')
             }
             $iniBefore = [IO.File]::ReadAllText($ini, [Text.Encoding]::UTF8)
-            [void][W]::PostMessageW($d1, 0x0111, [IntPtr]3030, [IntPtr]::Zero)   # IDS_HOTKEY 行
-            $cap = [IntPtr]::Zero
-            for ($i = 0; $i -lt 24 -and $cap -eq [IntPtr]::Zero; $i++) {
-                Start-Sleep -Milliseconds 125
-                $cap = [W]::Find([uint32]$pg.Id, 'ClaunchCapWnd')
-            }
+            $cap = Open-HotkeyCapture $d1 $pg.Id
             if ($cap -eq [IntPtr]::Zero) {
-                $fail += '热键捕获框：点热键行后 3 秒没开（改不了唤醒组合）'
+                $fail += '热键捕获框：点热键行后 4 秒没开（改不了唤醒组合）'
             } else {
                 $w2 = Phys (([W]::Rect($cap))[2] - ([W]::Rect($cap))[0]) $cap
                 $h2 = Phys (([W]::Rect($cap))[3] - ([W]::Rect($cap))[1]) $cap
@@ -683,14 +688,7 @@ try {
                 Start-Sleep -Milliseconds 100
                 $dh = [W]::Find([uint32]$ph.Id, 'ClaunchDialogWnd')
             }
-            $ch = [IntPtr]::Zero
-            if ($dh -ne [IntPtr]::Zero) {
-                [void][W]::PostMessageW($dh, 0x0111, [IntPtr]3030, [IntPtr]::Zero)  # IDS_HOTKEY
-                for ($i = 0; $i -lt 40 -and $ch -eq [IntPtr]::Zero; $i++) {
-                    Start-Sleep -Milliseconds 100
-                    $ch = [W]::Find([uint32]$ph.Id, 'ClaunchCapWnd')
-                }
-            }
+            $ch = Open-HotkeyCapture $dh $ph.Id
             if ($ch -eq [IntPtr]::Zero) { $fail += '热键：捕获框没开起来，模态那条测不成' }
             else {
                 [void][W]::PostMessageW($wh, 0x0312, [IntPtr]1, [IntPtr]::Zero)
@@ -703,9 +701,13 @@ try {
                 $t3 = [Diagnostics.Stopwatch]::StartNew()
                 while ($t3.ElapsedMilliseconds -lt 2500 -and -not [W]::IsWindowVisible($wh)) { Start-Sleep -Milliseconds 10 }
                 if (-not [W]::IsWindowVisible($wh)) { $fail += '模态关掉后全局热键失灵（退出没复位 g_dlgOpen）' }
+
+                # 再开一次，保持捕获框在前台时走主窗口的退出命令。
+                $ch = Open-HotkeyCapture $dh $ph.Id
+                if ($ch -eq [IntPtr]::Zero) { $fail += '热键：退出前未能重新打开捕获框' }
             }
             [void][W]::PostMessageW($wh, 0x0111, [IntPtr]1010, [IntPtr]::Zero)
-            if (-not $ph.WaitForExit(6000)) { $fail += '热键：收尾退出卡住' }
+            if (-not $ph.WaitForExit(6000)) { $fail += '热键：捕获框打开时退出卡住' }
         }
     } finally {
         if (-not $ph.HasExited) { $ph.Kill(); [void]$ph.WaitForExit(3000) }

@@ -14,6 +14,14 @@ static void Chk(BOOL c, const char *what)
     if (!c) { printf("FAIL %s\n", what); fflush(stdout); g_fail = 1; }
 }
 
+// 建窗时可能已有普通消息排队，按产品顺序派发直到看到退出或读取错误。
+static int ReadUntilQuit(MSG *msg)
+{
+    int result;
+    while ((result = ModalGetMessage(msg)) > 0) DispatchMessageW(msg);
+    return result;
+}
+
 int main(void)
 {
     HWND w = CreateWindowExW(0, L"STATIC", L"wmt", WS_OVERLAPPEDWINDOW,
@@ -36,6 +44,24 @@ int main(void)
     }
     g_curGroup = 0;
     ViewDirty();
+
+    // 模态循环取到 WM_QUIT 时，只有主窗已销毁才应把退出消息交还外层循环。
+    // 直接测消息队列边界，不建第二个模态窗口，避免探针抢桌面。
+    {
+        MSG qm;
+        g_hwnd = NULL;
+        PostQuitMessage(17);
+        int got = ReadUntilQuit(&qm);
+        Chk(got == 0 && qm.message == WM_QUIT && qm.wParam == 17,
+            "模态取 WM_QUIT 没返回退出状态");
+        Chk(PeekMessageW(&qm, NULL, WM_QUIT, WM_QUIT, PM_REMOVE) && qm.wParam == 17,
+            "主窗已销毁时模态循环吞掉 WM_QUIT");
+        g_hwnd = w;
+        PostQuitMessage(23);
+        got = ReadUntilQuit(&qm);
+        Chk(got == 0 && !PeekMessageW(&qm, NULL, WM_QUIT, WM_QUIT, PM_NOREMOVE),
+            "模态正常关闭却重新投递 WM_QUIT");
+    }
 
     // 1) 鼠标离开：悬停态必须清干净，否则卡片与标题栏按钮停在最后一格
     g_hoverCell = 2;

@@ -1298,6 +1298,17 @@ if (!$gateAnalyze -or !$buildHas) {
     $fail += "69. 静态分析没接进门禁（gate 传 -Analyze=$gateAnalyze，build.ps1 收 -Analyze=$buildHas）——它只在 manually 跑的时候有用就不叫门禁"
 }
 
+# 74 模态循环只消费自己的退出消息。GetMessageW 返回 0 时循环体不会执行。
+$modalRead = Get-Body ModalGetMessage
+if ($modalRead -notmatch 'result == 0 && !IsWindow\(g_hwnd\)' -or $modalRead -notmatch 'PostQuitMessage\(\(int\)msg->wParam\)') {
+    $fail += '模态循环未转发主窗退出码'
+}
+if ($rmBody -notmatch 'ModalGetMessage\(&msg\) > 0' -or
+    (Get-Body HookThread) -notmatch 'GetMessageW\(&msg, NULL, 0, 0\) > 0' -or
+    (Get-Body AppMain) -notmatch 'GetMessageW\(&msg, NULL, 0, 0\)\) > 0') {
+    $fail += '消息循环仅应派发读取成功的消息'
+}
+
 # 73 变异和桌面测试仅能修改本次副本、回收本次实例。
 foreach ($script in 'tests/mutate.ps1', 'docs/canary.ps1') {
     $mutationSource = [IO.File]::ReadAllText((Join-Path $root $script))
