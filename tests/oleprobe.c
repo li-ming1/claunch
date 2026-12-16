@@ -210,9 +210,15 @@ int main(void)
     CreateDirectoryW(L"ol", NULL);
     wcpy(g_ini, MAX_PATH, L"ol\\claunch.ini");
     DeleteFileW(g_ini);
-    g_cfShellIdList = RegisterClipboardFormatW(CFSTR_SHELLIDLIST);
-    Chk(g_cfShellIdList != 0, "注册 CFSTR_SHELLIDLIST 失败");
-    g_drop.lpVtbl = &g_dtVtbl;                 // Dt* 需要一个 vtbl 才能被直接调用
+    // 走主窗首次显示和销毁的真实入口，反复进入/退出各保持一份注册。
+    InitOleDrop(h);
+    InitOleDrop(h);
+    Chk(s_oleInit && s_dropOn && g_cfShellIdList, "重复注册后 OLE 目标不可用");
+    CloseOleDrop(h);
+    CloseOleDrop(h);
+    Chk(!s_oleInit && !s_dropOn, "重复关闭后 OLE 注册仍在");
+    InitOleDrop(h);
+    Chk(s_oleInit && s_dropOn, "关闭后无法重新注册 OLE 目标");
 
     // 真 PIDL：一个文件系统项（必然能取出路径）
     LPCITEMIDLIST fs = NULL, par = NULL, kid = NULL, emptyP = NULL;
@@ -468,6 +474,7 @@ int main(void)
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"ol");
+    CloseOleDrop(h);
     DestroyWindow(h);
     if (g_fail) { puts("== 有失败项 =="); return 1; }
     puts("oleprobe: 全部通过");

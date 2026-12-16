@@ -46,13 +46,25 @@ function Get-SourceIndex([string]$Src) {
             Calls = [Collections.Generic.List[string]]::new()
         })
     }
+    # 函数级保留每个调用点，段级按目标去重。同段边只参与函数级检查。
+    $dependencies = [ordered]@{}
+    foreach ($section in $sections) {
+        $dependencies[$section.Groups[1].Value] = [pscustomobject]@{
+            Calls = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        }
+    }
     foreach ($fn in $functions.Values) {
         foreach ($call in [regex]::Matches($fn.Code, '\b(\w+)\s*\(')) {
             $target = $call.Groups[1].Value
-            if ($functions.ContainsKey($target)) { $fn.Calls.Add($target) }
+            if (!$functions.ContainsKey($target)) { continue }
+            $fn.Calls.Add($target)
+            $callee = $functions[$target]
+            if ($fn.Seg -and $callee.Seg -and $fn.Seg -ne $callee.Seg) {
+                [void]$dependencies[$fn.Seg].Calls.Add($callee.Seg)
+            }
         }
     }
-    [pscustomobject]@{ Functions = $functions; Sections = $sections; Code = $code }
+    [pscustomobject]@{ Functions = $functions; Sections = $sections; Dependencies = $dependencies; Code = $code }
 }
 
 function Get-CallCycles($Functions) {

@@ -45,6 +45,8 @@ $canaries = @(
     @{ N = '8 私有状态'; M = 'append'; F = 'claunch.c'; V = 'static void Canary(void) { s_dlgHot = 0; }'; E = '段私有状态越界' }
     @{ N = '9 契约归属'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI SaveConfig`'; E = '契约归属不符' }
     @{ N = '9  契约名存在性';   M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '`wcpy wcat SplitField SameTextI`'; Rep = '`wcpy wcat SplitField SameTextI CanaryContractFn`'; E = '契约名在代码里找不到' }
+    @{ N = '9 跨段调用未登记'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = 'AddItemRaw ItemSetText'; Rep = 'ItemSetText'; E = '跨段调用未公开' }
+    @{ N = '9 依赖倒置'; M = 'replace'; F = 'docs/ARCHITECTURE.md'; Find = '| 工具 | L1 |'; Rep = '| 工具 | L6 |'; E = '跨层依赖倒置' }
     @{ N = '10 设置页四路径';   M = 'replace'; F = 'claunch.c'; Find = 'case IDS_THEME_DARK:'; Rep = 'case IDS_THEME_DARKX:'; E = '设置页控件建了但没行为' }
     @{ N = '10 滚轮手写步长'; M = 'replace'; F = 'claunch.c'; Find = 'ApplyCellBase(d > 0);'; Rep = 'g_cellBase += 4;'; E = '设置页和滚轮须共用格子缩放规则' }
     @{ N = '10 转发丢修饰键'; M = 'replace'; F = 'claunch.c'; Find = 'MAKEWPARAM(keys, HIWORD(p->mouseData))'; Rep = 'p->mouseData'; E = '滚轮转发应保留事件发生时的修饰键' }
@@ -54,8 +56,8 @@ $canaries = @(
     @{ N = '12 容量字面量';     M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *p) { wcpy(p, 64, p); }';      E = '容量实参是字面量' }
     @{ N = '12b memcpy 尺寸字面量'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(WCHAR *a, WCHAR *b) { memcpy(a, b, 48); }'; E = '裸字面量当容量' }
     @{ N = '13 前置声明归位';   M = 'prepend'; F = 'claunch.c'; V = 'static void CanaryForward(void);';               E = '前置声明必须只在' }
-    @{ N = '13b 契约段不重复声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void ClampToWorkArea(void);'; Rep = "static void ClampToWorkArea(void);`nstatic void ClampToWorkArea(void);"; E = '跨段契约段重复声明' }
-    @{ N = '13 多余声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void ClampToWorkArea(void);'; Rep = "static void ClampToWorkArea(void);`nstatic void ApplyAlpha(void);"; E = '多余前置声明' }
+    @{ N = '13b 契约段不重复声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void SaveConfig(void);'; Rep = "static void SaveConfig(void);`nstatic void SaveConfig(void);"; E = '跨段契约段重复声明' }
+    @{ N = '13 多余声明'; M = 'replace'; F = 'claunch.c'; Find = 'static void SaveConfig(void);'; Rep = "static void SaveConfig(void);`nstatic void ClampToWorkArea(void);"; E = '多余前置声明' }
     @{ N = '13c 契约段不放实现'; M = 'replace'; F = 'claunch.c'; Find = 'static void SaveConfig(void);'; Rep = "static void SaveConfig(void);`nstatic void CanaryBody(void) { }"; E = '跨段契约段里出现函数体' }
     @{ N = '14 构建开关 SSOT';  M = 'append';  F = 'README.md'; V = 'cl /c claunch.c /link';                          E = '抄了一份编译命令行' }
     @{ N = '15 单行文字入口';   M = 'prepend'; F = 'claunch.c'; V = 'void canary(int dc) { SetBkMode(dc, TRANSPARENT); }'; E = '手写单行文字绘制' }
@@ -154,6 +156,7 @@ $canaries = @(
 # 56 的雷：把函数改个名。以前这会让 Match 失败→函数体变空串→所有 -notmatch 全过→全绿
 @{ N = '72 单行环路'; M = 'replace'; F = 'claunch.c'; Find = 'static int AlphaMax(void) { return'; Rep = 'static int AlphaMax(void) { StepFade(); return'; E = '调用环' }
 @{ N = '72 直接递归'; M = 'replace'; F = 'claunch.c'; Find = 'static int AlphaMax(void) { return'; Rep = 'static int AlphaMax(void) { AlphaMax(); return'; E = '调用环' }
+@{ N = '72 段间环无递归'; M = 'replace'; F = 'claunch.c'; Find = 'static int ViewCount(void)'; Rep = ("static void CanaryCross(void) { ItemSetGroup(0, 0); }`r`nstatic int ViewCount(void)"); E = '分段依赖环' }
 @{ N = '72 跨段循环'; M = 'replace'; F = 'claunch.c'; Find = '    if (!g_hwnd) return;'; Rep = '    SyncAndSave(); if (!g_hwnd) return;'; E = '调用环' }
 @{ N = '72 指针返回值'; M = 'replace'; F = 'claunch.c'; Find = '    BYTE *base = (BYTE *)HeapAlloc('; Rep = '    SnapSave(); BYTE *base = (BYTE *)HeapAlloc('; E = '调用环' }
 @{ N = '56 函数改名后摘取式空转'; M = 'replace'; F = 'claunch.c'; Find = 'static void UpdateCell(void)'; Rep = 'static void UpdateCellX(void)'; E = '摘取式没命中' }

@@ -419,8 +419,6 @@ static POINT g_oleAutoPt;       // 自动滚动期间复算落点的最后光标
 static int  g_dragAutoDir;      // -1 上 +1 下，0 停
 static int  g_dragAutoSide;     // 1 = 侧栏分组列表（g_grpScroll），0 = 格子区（g_scroll）
 static POINT g_dragAutoPt;      // 最后光标（客户端坐标）：滚动后按它复算落点
-static BOOL g_dropOn;           // IDropTarget 已注册主窗（销毁时 Revoke）
-static BOOL g_oleInit;          // OleInitialize 已成功（销毁时配对 Uninitialize）
 static UINT g_cfShellIdList;    // CFSTR_SHELLIDLIST 格式原子（0=注册失败：虚拟项不可收）
 static int  g_pressGroup = -1;  // 按下的分组行（侧栏重排用）
 static BOOL g_dragGroup;        // 分组重排中（已越过拖动阈值）
@@ -472,11 +470,8 @@ typedef struct {
 // 前向声明：只保留使用点早于定义的函数。这是单编译单元里唯一允许的「反向依赖」
 // 形状，所以全部集中在这一个段——想知道某个后面的段被谁提前使上，只读这里
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetText 在定义之前用（有空路径就取名的兜底）
-static void UndoPush(void);   // MoveGroup 在定义之前用（分组重排也要能 Ctrl+Z）
-static void ClampToWorkArea(void);
-static void MoveToPoint(POINT pt);
-static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h);   // ShowDocked 在定义之前用
 static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒首绘重建
+static void ApplyAlpha(void);
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
 static void ModsName(WCHAR *out, int cch, UINT mods);   // 仅修饰键部分（捕获框预览用）
@@ -491,12 +486,10 @@ static void InvalidateTitle(void);
 static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
 static int  Rows(void);
-static int  TargetGroup(void);
 static void UpdateBtnRects(void);
 static void RefreshHoverView(void);   // 视图变了：悬停文字与卡片一起重算
-static void ClearFilter(void);    // 撤销恢复时清瞬态过滤（定义在过滤区）
+static void ClearFilter(void);    // 在完整视图中插格前清过滤
 static void UpdateTrayTip(void);
-static BOOL RunDialog(HWND owner, const WCHAR *title, const DlgField *f, int n);
 static void CloseSettings(void);              // 主面板收起/退出时一并关设置页
 static void RefreshSettings(void);            // 外部改动状态后刷新设置页控件（缩放/主题落地也走它）
 static void SetThemePreset(int preset);
@@ -504,9 +497,6 @@ static void ShowAppearanceDialog(HWND owner);  // owner 分层：设置页里再
 static void ToggleAutostart(void);
 static BOOL QueryAutostart(WCHAR *pathOut, int cch);
 static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk);
-
-// 退出：先落盘再销毁主窗（定义在程序入口段，菜单的“退出”是唯一调用方）
-static void ExitApp(void);
 
 // ---------------------------------------------------------------- 工具
 // DPI 缩放：96 为基准、四舍五入（与 MulDiv 同语义，正数域逐值等价）。
@@ -1216,13 +1206,6 @@ static void RestoreGroupView(void)
     EnsureGroupVisible(g_curGroup);
 }
 
-static void RefreshGroupView(void)
-{
-    RefreshHoverView();
-    UpdateTrayTip();
-    InvalidateRect(g_hwnd, NULL, FALSE);
-}
-
 // 只切换模型和布局。数据命令会自行刷新显示，避免中途重绘。
 static BOOL SwitchGroup(int gi)
 {
@@ -1231,13 +1214,6 @@ static BOOL SwitchGroup(int gi)
     g_curGroup = gi;
     RestoreGroupView();
     return TRUE;
-}
-
-static void SelectGroup(int gi)
-{
-    if (!SwitchGroup(gi)) return;
-    RefreshGroupView();
-    UpdateWindow(g_hwnd);   // 滚轮连发时 WM_PAINT 会被消息饿死，立即同步重绘
 }
 
 static RECT GroupRect(int i)
@@ -1833,13 +1809,6 @@ static void EnsureIcon(int i)
 }
 
 // ---------------------------------------------------------------- 条目与分组
-// 内容改变时刷新视图与托盘，再提交配置。纯切组只更新显示。
-static void SyncAndSave(void)
-{
-    RefreshGroupView();
-    SaveConfig();
-}
-
 // 条目文本字段的唯一写入口：新建/换目标/粘贴三条路径共用，截断规则只此一处
 static void ItemSetText(Item *it, const WCHAR *name, const WCHAR *path,
                         const WCHAR *args, const WCHAR *tip)
@@ -1866,14 +1835,6 @@ static int AddItemRaw(const WCHAR *name, const WCHAR *path, int group,
     g_nItems++;
     ViewDirty();
     return g_nItems - 1;
-}
-
-// 条目容量到顶：插入格子 / 粘贴新格两条静默失败共用一句。
-// 刻意不放进 AddItemRaw——配置装载也走它，装不下的行另有 .bak 兜底，
-// 启动时弹一条「格子已满」是噪音，而用户手动加格子时一声不吭才是缺陷
-static void NotifyItemsFull(void)
-{
-    NotifyFmt(L"格子已满（最多 %d 个）：先删掉一些再加", MAX_ITEMS);
 }
 
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch)
@@ -1908,24 +1869,6 @@ static void ItemSetGroup(int ii, int group)
     ViewDirty();
 }
 
-// 侧栏接收一格。搜索结果可能来自别组，拖到当前组时也要刷新。
-static BOOL MoveItemToGroup(int ii, int group)
-{
-    if (ii < 0 || ii >= g_nItems || group < 0 || group >= g_nGroups || g_items[ii].group == group) return FALSE;
-    UndoPush();
-    ItemSetGroup(ii, group);
-    ClampScroll();
-    SwitchGroup(group);
-    for (int v = 0; v < ViewCount(); v++) {
-        if (ItemAtView(v) == ii) {
-            ScrollCellIntoView(v);
-            break;
-        }
-    }
-    SyncAndSave();
-    return TRUE;
-}
-
 static void RemoveItemAt(int k)
 {
     if (k < 0 || k >= g_nItems) return;
@@ -1936,33 +1879,55 @@ static void RemoveItemAt(int k)
     ViewDirty();
 }
 
-// 同一个置换同时作用于条目和当前分组。
-static int MovedGroupIndex(int group, int from, int to)
+// 分组名的唯一写入口：新建 / 重命名两处共用（空名落成「未命名」只此一处）
+static void GroupSetName(int gi, const WCHAR *name)
 {
-    if (group == from) return to;
-    if (from < group && group <= to) return group - 1;
-    if (to <= group && group < from) return group + 1;
-    return group;
+    wcpy(g_groups[gi].name, ACNT(g_groups[gi].name),
+         (name && name[0]) ? name : L"未命名");   // 空名字＝看不见的分组页签
 }
 
-static void MoveGroup(int from, int to)
+static int AddGroup(const WCHAR *name)
 {
-    if (from < 0 || to < 0 || from >= g_nGroups || to >= g_nGroups || from == to) return;
-    UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次
-    Group tmp = g_groups[from];
-    if (from < to)
-        memmove(&g_groups[from], &g_groups[from + 1], (size_t)(to - from) * sizeof(Group));
-    else
-        memmove(&g_groups[to + 1], &g_groups[to], (size_t)(from - to) * sizeof(Group));
-    g_groups[to] = tmp;
-    for (int i = 0; i < g_nItems; i++) {
-        int group = MovedGroupIndex(g_items[i].group, from, to);
-        if (group != g_items[i].group) ItemSetGroup(i, group);
-    }
-    g_curGroup = MovedGroupIndex(g_curGroup, from, to);
-    ViewDirty();
-    ClampScroll();
-    SyncAndSave();
+    if (g_nGroups >= MAX_GROUPS) return -1;
+    GroupSetName(g_nGroups, name);
+    g_groups[g_nGroups].scroll = 0;
+    return g_nGroups++;
+}
+
+// 默认落组：第一分组；一个分组都没有时兜底建“常用”（删光后拖入仍可落）
+static int DefaultGroup(void)
+{
+    if (g_nGroups <= 0) AddGroup(L"常用");
+    return 0;
+}
+
+// 新增条目的落组：当前分组（当前组失效——如删空——则回落首组）
+static int TargetGroup(void)
+{
+    if (g_curGroup >= g_nGroups) return DefaultGroup();
+    return g_curGroup;
+}
+
+// ---------------------------------------------------------------- 分组视图
+static void RefreshGroupView(void)
+{
+    RefreshHoverView();
+    UpdateTrayTip();
+    InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
+static void SelectGroup(int gi)
+{
+    if (!SwitchGroup(gi)) return;
+    RefreshGroupView();
+    UpdateWindow(g_hwnd);   // 滚轮连发时 WM_PAINT 会被消息饿死，立即同步重绘
+}
+
+// 内容改变时刷新视图与托盘，再提交配置。纯切组只更新显示。
+static void SyncAndSave(void)
+{
+    RefreshGroupView();
+    SaveConfig();
 }
 
 // ---------------------------------------------------------------- 撤销
@@ -2108,6 +2073,61 @@ static void RedoCmd(void) { if (RedoPop()) Notify(L"已重做"); }
 // ---------------------------------------------------------------- 槽位操作
 // 槽位模型：格子是固定槽位，条目住在槽位里。清空不挪其他格子；插入/删除才挪。
 
+// 条目容量到顶：插入格子 / 粘贴新格两条静默失败共用一句。
+// 刻意不放进 AddItemRaw——配置装载也走它，装不下的行另有 .bak 兜底，
+// 启动时弹一条「格子已满」是噪音，而用户手动加格子时一声不吭才是缺陷
+static void NotifyItemsFull(void)
+{
+    NotifyFmt(L"格子已满（最多 %d 个）：先删掉一些再加", MAX_ITEMS);
+}
+
+// 侧栏接收一格。搜索结果可能来自别组，拖到当前组时也要刷新。
+static BOOL MoveItemToGroup(int ii, int group)
+{
+    if (ii < 0 || ii >= g_nItems || group < 0 || group >= g_nGroups || g_items[ii].group == group) return FALSE;
+    UndoPush();
+    ItemSetGroup(ii, group);
+    ClampScroll();
+    SwitchGroup(group);
+    for (int v = 0; v < ViewCount(); v++) {
+        if (ItemAtView(v) == ii) {
+            ScrollCellIntoView(v);
+            break;
+        }
+    }
+    SyncAndSave();
+    return TRUE;
+}
+
+// 同一个置换同时作用于条目和当前分组。
+static int MovedGroupIndex(int group, int from, int to)
+{
+    if (group == from) return to;
+    if (from < group && group <= to) return group - 1;
+    if (to <= group && group < from) return group + 1;
+    return group;
+}
+
+static void MoveGroup(int from, int to)
+{
+    if (from < 0 || to < 0 || from >= g_nGroups || to >= g_nGroups || from == to) return;
+    UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次
+    Group tmp = g_groups[from];
+    if (from < to)
+        memmove(&g_groups[from], &g_groups[from + 1], (size_t)(to - from) * sizeof(Group));
+    else
+        memmove(&g_groups[to + 1], &g_groups[to], (size_t)(from - to) * sizeof(Group));
+    g_groups[to] = tmp;
+    for (int i = 0; i < g_nItems; i++) {
+        int group = MovedGroupIndex(g_items[i].group, from, to);
+        if (group != g_items[i].group) ItemSetGroup(i, group);
+    }
+    g_curGroup = MovedGroupIndex(g_curGroup, from, to);
+    ViewDirty();
+    ClampScroll();
+    SyncAndSave();
+}
+
 // 在调用方压栈后才创建分组和空格。位置超过剩余容量时优先留一格给实际内容。
 // 搜索结果不是完整的组，过滤时只能替换命中项或追加，不能向结果集补空格。
 static int ReserveSlot(int vi, int group)
@@ -2235,21 +2255,6 @@ static void SweepCmd(void)
     Notify(msg);
 }
 
-// 分组名的唯一写入口：新建 / 重命名两处共用（空名落成「未命名」只此一处）
-static void GroupSetName(int gi, const WCHAR *name)
-{
-    wcpy(g_groups[gi].name, ACNT(g_groups[gi].name),
-         (name && name[0]) ? name : L"未命名");   // 空名字＝看不见的分组页签
-}
-
-static int AddGroup(const WCHAR *name)
-{
-    if (g_nGroups >= MAX_GROUPS) return -1;
-    GroupSetName(g_nGroups, name);
-    g_groups[g_nGroups].scroll = 0;
-    return g_nGroups++;
-}
-
 static void DeleteGroup(int i)
 {
     if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）
@@ -2275,41 +2280,6 @@ static void DeleteGroup(int i)
         ClampGrpScroll();
     }
     SyncAndSave();
-}
-
-// 默认落组：第一分组；一个分组都没有时兜底建“常用”（删光后拖入仍可落）
-static int DefaultGroup(void)
-{
-    if (g_nGroups <= 0) AddGroup(L"常用");
-    return 0;
-}
-
-// 新增条目的落组：当前分组（当前组失效——如删空——则回落首组）
-static int TargetGroup(void)
-{
-    if (g_curGroup >= g_nGroups) return DefaultGroup();
-    return g_curGroup;
-}
-
-// 新建分组：先弹命名框（预填默认名），取消=不建；清空=回落默认名。
-// 建出来再"重命名分组"要多点一次右键，创建这一步直接把名字定了
-static void NewGroup(void)
-{
-    if (g_nGroups >= MAX_GROUPS) {             // 预检：别弹了框再静默失败
-        NotifyFmt(L"分组已满（最多 %d 个）", MAX_GROUPS);
-        return;
-    }
-    WCHAR name[48];
-    wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
-    DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
-    if (!RunDialog(g_hwnd, L"新建分组", f, ACNT(f))) return;
-    if (!name[0]) wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
-    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次
-    int ni = AddGroup(name);
-    if (ni < 0) return;
-    SelectGroup(ni);      // 切过去：滚动位/侧栏可见性/悬停/卡片全套收尾
-                        // （新建组 appended 在末尾，EnsureGroupVisible 保证选中行看得见）
-    SaveConfig();
 }
 
 // ---------------------------------------------------------------- 启动
@@ -2721,7 +2691,7 @@ static void LoadConfig(void)
         WCHAR bak[MAX_PATH];
         if (IniSibling(bak, ACNT(bak), BAKNAME)) CopyFileW(g_ini, bak, TRUE);
     }
-    if (g_nGroups < 1) AddGroup(L"常用");   // 空配置/全删光：兜底建首组
+    DefaultGroup();     // 空配置和删光后的首次添加共用默认组
     g_curGroup = ClampGroup(g_curGroup);
     ViewDirty();
 
@@ -2963,7 +2933,7 @@ static BOOL PasteItem(int vi, const ClipItem *ci)
     return TRUE;
 }
 
-// ---------------------------------------------------------------- 显示/隐藏
+// ---------------------------------------------------------------- 窗口定位
 static void ForceForeground(HWND h)
 {
     HWND fg = GetForegroundWindow();
@@ -2982,14 +2952,62 @@ static void ForceForeground(HWND h)
     SetForegroundWindow(h);
 }
 
-// 窗口不透明度唯一写入口：g_alpha 是状态的唯一所有者，窗口只是它的渲染。
-// 从前 6 处各写一遍 SetLayeredWindowAttributes，其中两处还各自算 AlphaMax()，
-// 于是「状态里是 0、窗口上是满不透明」（OnCreate）这种不一致能悄悄活下来
-static void ApplyAlpha(void)
+// 点所在显示器的工作区（已去掉任务栏）。flags 用 MONITOR_DEFAULT*；取不到返回 FALSE。
+// MONITORINFO 的填法全文件只在这里写一遍——曾有五处各填一次，改一处就漏掉其余
+static BOOL WorkAreaAt(POINT pt, DWORD flags, RECT *out)
 {
-    SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+    MONITORINFO mi;
+    ZeroMemory(&mi, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromPoint(pt, flags), &mi)) return FALSE;
+    *out = mi.rcWork;
+    return TRUE;
 }
 
+// 把窗口矩形收进工作区：先缩到装得下，再四边推进去（各定位路径共用）。
+// 尺寸由这里算 right/bottom——调用方只给「想要的左上角 + 现有尺寸」，
+// 不用先自己摆一遍矩形字段再让下一步读回宽高（那样漏改一处就静默错位）。
+static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h)
+{
+    if (w > wa.right - wa.left) w = wa.right - wa.left;
+    if (h > wa.bottom - wa.top) h = wa.bottom - wa.top;
+    if (x < wa.left) x = wa.left;
+    if (y < wa.top) y = wa.top;
+    if (x + w > wa.right) x = wa.right - w;
+    if (y + h > wa.bottom) y = wa.bottom - h;
+    RECT wr = { x, y, x + w, y + h };
+    return wr;
+}
+
+static void ClampToWorkArea(void)
+{
+    RECT cur;
+    GetWindowRect(g_hwnd, &cur);
+    // 收进"窗口中心所在显示器"的工作区（多显示器：副屏上的面板不该被
+    // 钳回主屏——SPI_GETWORKAREA 只报主屏）。中心点不在任何显示器上
+    // （窗口被拖到屏外）时 MONITOR_DEFAULTTONEAREST 取最近的那个
+    POINT c = { (cur.left + cur.right) / 2, (cur.top + cur.bottom) / 2 };
+    RECT wa;
+    if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
+    RECT wr = FitRectToWorkArea(wa, cur.left, cur.top,
+                                cur.right - cur.left, cur.bottom - cur.top);
+    SetWindowPos(g_hwnd, NULL, wr.left, wr.top,
+                 wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void MoveToPoint(POINT pt)
+{
+    RECT wa;
+    if (!WorkAreaAt(pt, MONITOR_DEFAULTTOPRIMARY, &wa)) return;
+    RECT cur;
+    GetWindowRect(g_hwnd, &cur);
+    int w = cur.right - cur.left, h = cur.bottom - cur.top;
+    // 以光标为中心，再收进该显示器工作区（拖到边上时被推回可视区内）
+    RECT wr = FitRectToWorkArea(wa, pt.x - w / 2, pt.y - h / 2, w, h);
+    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// ---------------------------------------------------------------- 显示/隐藏
 // 淡入就位（唤醒与首启共用）：透明度从 0 起、淡入定时器启动、移出宽限清零
 static void StartFadeIn(void)
 {
@@ -3075,18 +3093,6 @@ static void ShowLauncher(void)
 // 贴边停靠弹出（issue #1）：面板在触发沿口所在屏滑出，沿边落位在用户拖定的地方
 // （g_dockPos，-1=未拖过则居中）、不跟光标、不抢前台（SW_SHOWNA：鼠标唤出，点下
 // 哪格哪格自然激活）。隐藏与自动隐藏仍走 TIMER_HIDE 心跳，收尾与热键呼出共用同一套
-// 点所在显示器的工作区（已去掉任务栏）。flags 用 MONITOR_DEFAULT*；取不到返回 FALSE。
-// MONITORINFO 的填法全文件只在这里写一遍——曾有五处各填一次，改一处就漏掉其余
-static BOOL WorkAreaAt(POINT pt, DWORD flags, RECT *out)
-{
-    MONITORINFO mi;
-    ZeroMemory(&mi, sizeof mi);
-    mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(MonitorFromPoint(pt, flags), &mi)) return FALSE;
-    *out = mi.rcWork;
-    return TRUE;
-}
-
 static void ShowDocked(POINT pt)
 {
     RECT wa;
@@ -3213,48 +3219,6 @@ static void StepFade(void)
     }
 }
 
-// 把窗口矩形收进工作区：先缩到装得下，再四边推进去（各定位路径共用）。
-// 尺寸由这里算 right/bottom——调用方只给「想要的左上角 + 现有尺寸」，
-// 不用先自己摆一遍矩形字段再让下一步读回宽高（那样漏改一处就静默错位）。
-static RECT FitRectToWorkArea(RECT wa, int x, int y, int w, int h)
-{
-    if (w > wa.right - wa.left) w = wa.right - wa.left;
-    if (h > wa.bottom - wa.top) h = wa.bottom - wa.top;
-    if (x < wa.left) x = wa.left;
-    if (y < wa.top) y = wa.top;
-    if (x + w > wa.right) x = wa.right - w;
-    if (y + h > wa.bottom) y = wa.bottom - h;
-    RECT wr = { x, y, x + w, y + h };
-    return wr;
-}
-
-static void ClampToWorkArea(void)
-{
-    RECT cur;
-    GetWindowRect(g_hwnd, &cur);
-    // 收进"窗口中心所在显示器"的工作区（多显示器：副屏上的面板不该被
-    // 钳回主屏——SPI_GETWORKAREA 只报主屏）。中心点不在任何显示器上
-    // （窗口被拖到屏外）时 MONITOR_DEFAULTTONEAREST 取最近的那个
-    POINT c = { (cur.left + cur.right) / 2, (cur.top + cur.bottom) / 2 };
-    RECT wa;
-    if (!WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) return;
-    RECT wr = FitRectToWorkArea(wa, cur.left, cur.top,
-                                cur.right - cur.left, cur.bottom - cur.top);
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top,
-                 wr.right - wr.left, wr.bottom - wr.top, SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
-static void MoveToPoint(POINT pt)
-{
-    RECT wa;
-    if (!WorkAreaAt(pt, MONITOR_DEFAULTTOPRIMARY, &wa)) return;
-    RECT cur;
-    GetWindowRect(g_hwnd, &cur);
-    int w = cur.right - cur.left, h = cur.bottom - cur.top;
-    // 以光标为中心，再收进该显示器工作区（拖到边上时被推回可视区内）
-    RECT wr = FitRectToWorkArea(wa, pt.x - w / 2, pt.y - h / 2, w, h);
-    SetWindowPos(g_hwnd, NULL, wr.left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-}
 // 离松手点最近的那条工作区边（DOCK_SNAP 内），垂直于边的一侧贴齐，沿边位置取用户
 // 松手处并记忆（DockPos=）——拖到哪条边就贴哪条，配置里的 Dock= 跟着改，不必先去
 // 设置页选边。纯点击不开拖动循环里的移动：热键呼出的临时位置不会被误吸走
@@ -3289,6 +3253,14 @@ static void SettleDocked(void)
 }
 
 // ---------------------------------------------------------------- 资源
+// 窗口不透明度唯一写入口：g_alpha 是状态的唯一所有者，窗口只是它的渲染。
+// 从前 6 处各写一遍 SetLayeredWindowAttributes，其中两处还各自算 AlphaMax()，
+// 于是「状态里是 0、窗口上是满不透明」（OnCreate）这种不一致能悄悄活下来
+static void ApplyAlpha(void)
+{
+    SetLayeredWindowAttributes(g_hwnd, 0, (BYTE)g_alpha, LWA_ALPHA);
+}
+
 static void ScaleMetrics(void)
 {
     g_titleH = TITLEBAR_H;
@@ -3597,9 +3569,8 @@ static void ApplyFilter(void)
 {
     ViewDirty();
     ClampScroll();
-    UpdateHoverText();
+    RefreshHoverView();
     InvalidateRect(g_hwnd, NULL, FALSE);
-    RefreshCard();
 }
 
 static void ClearFilter(void)
@@ -3770,6 +3741,7 @@ static void InvalidateSidebar(void)
     InvalidateRect(g_hwnd, &r, FALSE);
 }
 
+// ---------------------------------------------------------------- 交互反馈
 // 标题栏闪现一条消息 FLASH_MS（时间戳驱动，不占新定时器；过期重绘由 TIMER_HIDE 顺带做）
 // 绘制原语：通道选择不在这里（见 Notify），所以它只有 Notify 一个调用点。
 static void FlashMsg(const WCHAR *text)
@@ -3825,19 +3797,6 @@ static void LaunchView(int vi)
     int ii = ItemAtView(vi);
     if (ii >= 0 && !IsBlank(ii))
         FlashLaunch(Launch(ii, FALSE), g_items[ii].name);
-}
-
-// 置顶开关：标题栏图钉点击与托盘菜单共用。置顶 = 常驻不自动隐藏 + HWND_TOPMOST
-static void TogglePin(void)
-{
-    g_pinned = !g_pinned;
-    SetWindowPos(g_hwnd, g_pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
-                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SaveConfig();
-    UpdateHoverText();
-    InvalidateTitle();
-    UpdateTrayTip();      // 托盘提示里的“置顶”标记跟着变
-    RefreshSettings();
 }
 
 // ---------------------------------------------------------------- 标题栏按钮图形
@@ -3959,6 +3918,32 @@ static void PaintTitleButtons(HDC dc)
 }
 
 // ---------------------------------------------------------------- 整窗绘制
+// 离屏双缓冲：隐藏即释放（~2MB commit，挂托盘时纯占窝），
+// 首绘/尺寸变化时惰性重建（OnSize 必重建保尺寸配对，OnPaint 兜底）
+static void ReleaseMemBuffer(void)
+{
+    if (g_memDC) { DeleteDC(g_memDC); g_memDC = NULL; }
+    if (g_memBmp) { DeleteObject(g_memBmp); g_memBmp = NULL; }
+}
+
+static void EnsureMemBuffer(HWND h)
+{
+    if (g_memDC) return;
+    HDC scr = GetDC(h);
+    HDC dc = CreateCompatibleDC(scr);
+    HBITMAP bmp = CreateCompatibleBitmap(scr, g_cw, g_ch);
+    ReleaseDC(h, scr);
+    if (dc && bmp) {
+        SelectObject(dc, bmp);
+        g_memDC = dc;
+        g_memBmp = bmp;
+        g_memFresh = TRUE;
+    } else {                          // 建不起：退回直接绘制路径（OnPaint 有兜底）
+        if (dc) DeleteDC(dc);
+        if (bmp) DeleteObject(bmp);
+    }
+}
+
 static void PaintSidebar(HDC dc, const RECT *clip)
 {
     RECT sr = { 0, 0, g_sideW, g_ch };
@@ -4250,6 +4235,97 @@ static void BrowseForFile(HWND edit)
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
     PFN_GetOpenFileNameW fn = GetOpenFileProc();
     if (fn && fn(&of)) SetWindowTextW(edit, file);
+}
+
+// 小窗的建窗骨架：居中于宿主 → 建窗 → 圆角外形（与主面板同一视觉语言，系统裁剪，
+// 子控件都内缩在区域内）。模态小窗（RunModal）与常驻的设置页只差「建完之后做什么」，
+// 所以建窗这一段只有这一个实现。建窗失败返回 NULL
+static HWND CreateCenteredPopup(HWND owner, const WCHAR *cls, const WCHAR *title,
+                                int w, int h, void *param)
+{
+    RECT or_;
+    GetWindowRect(owner, &or_);
+    int x = or_.left + ((or_.right - or_.left) - w) / 2;
+    int y = or_.top + ((or_.bottom - or_.top) - h) / 2;
+    // owner 自己就在边上（贴边停靠 + 小面板）时，按它居中算出来的框会有一截落在工作区
+    // 外：1536x816 上实测设置页右下各出界 79px/94px，底部那排按钮点不到。收进 owner
+    // 中心所在显示器的工作区（工作区比框还小时只能收窄——那种分辨率下整页本来就装不下）
+    RECT wa;
+    POINT c = { x + w / 2, y + h / 2 };
+    if (WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) {
+        RECT fit = FitRectToWorkArea(wa, x, y, w, h);
+        x = fit.left; y = fit.top;
+        w = fit.right - fit.left; h = fit.bottom - fit.top;
+    }
+    HWND dlg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
+                               cls, title, WS_POPUP | WS_CLIPCHILDREN,
+                               x, y, w, h, owner, NULL, g_inst, param);
+    if (!dlg) return NULL;
+    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, WIN_RADIUS, WIN_RADIUS), TRUE);
+    return dlg;
+}
+
+// 模态小窗的公共骨架：建窗 → 置前 → 禁用宿主 → 自己的消息循环 → 恢复宿主。
+// 属性框与热键捕获框只差窗口类、尺寸、是否走 IsDialogMessage
+//（对话框要 Tab/方向键导航，捕获框自己吃 WM_KEYDOWN）
+// 模态期置 g_dlgOpen：心跳冻结自动隐藏、shell 调用回避，面板不会在窗下溜走
+static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
+                     int w, int h, BOOL tabNav)
+{
+    HWND dlg = CreateCenteredPopup(owner, cls, title, w, h, NULL);
+    if (!dlg) return NULL;
+
+    g_dlgOpen = TRUE;
+    ShowWindow(dlg, SW_SHOW);
+    ForceForeground(dlg);
+    EnableWindow(owner, FALSE);          // 等价于 DisableWindow（SDK 未声明后者）
+    // 另一扇窗也要禁：主面板与设置页可以同时在屏上，只遮 owner 时那一扇照样能点。
+    // 而属性框/外观框/热键框写的是打开那一刻的整份配置快照，落地时会把它在这段
+    // 时间里改的东西整片覆写（外观框改主题 → 设置页刚调好的缩放/钉住悄悄回退）。
+    HWND other = (owner == g_hwnd) ? g_set.hwnd : g_hwnd;
+    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0)) {
+        // 模态期间主窗被销毁（托盘「退出」）→ 这条 WM_QUIT 属于进程，转发出去再退。
+        // 不转发则外层循环永远等不到退出消息，留下无窗无托盘的僵尸进程
+        if (msg.message == WM_QUIT) {
+            if (!IsWindow(g_hwnd)) PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        if (!tabNav || !IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(owner, TRUE);
+    if (other && other != owner && IsWindow(other)) EnableWindow(other, TRUE);
+    g_dlgOpen = FALSE;
+    return dlg;
+}
+
+// 属性框/重命名框共用：模态小窗（IsDialogMessage 处理 Tab/方向键），
+// 关闭后由调用方读 g_dlg.ok 决定是否应用。字段值直接写回调用方的缓冲
+static BOOL RunDialog(HWND owner, const WCHAR *title, const DlgField *f, int n)
+{
+    ZeroMemory(&g_dlg, sizeof g_dlg);
+    // 先夹计数再拷：只夹拷贝循环而 g_dlg.n 照旧，建控件/取值/校验三个循环都还按原 n 跑
+    if (n > DLG_MAX_FIELDS) n = DLG_MAX_FIELDS;
+    for (int i = 0; i < n; i++) g_dlg.f[i] = f[i];
+    g_dlg.n = n;
+    wcpy(g_dlg.title, ACNT(g_dlg.title), title);
+    g_dlg.dlgW   = S_(540);
+    g_dlg.titleH = TITLEBAR_H;
+    g_dlg.rowH   = S_(32);
+    g_dlg.labW   = DLG_LABEL_W;
+    g_dlg.browseW = S_(86);
+
+    int dlgH = g_dlg.titleH + DLG_PAD_TOP + n * g_dlg.rowH + DLG_GAP_BTN + DLG_BTN_H + DLG_PAD;
+    // 对话框窗口类已在 wWinMain 注册一次，这里不再重复注册
+    g_dlg.hwnd = RunModal(owner, DLG_CLASS, title, g_dlg.dlgW, dlgH, TRUE);
+    if (!g_dlg.hwnd) return FALSE;
+    BOOL ok = g_dlg.ok;
+    g_dlg.hwnd = NULL;
+    return ok;
 }
 
 // ---------------------------------------------------------------- 设置页
@@ -4545,6 +4621,28 @@ static BOOL ApplyCellBase(BOOL increase)
     return TRUE;
 }
 
+// 置顶开关：标题栏图钉点击与托盘菜单共用。置顶 = 常驻不自动隐藏 + HWND_TOPMOST
+static void TogglePin(void)
+{
+    g_pinned = !g_pinned;
+    SetWindowPos(g_hwnd, g_pinned ? HWND_TOPMOST : HWND_NOTOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SaveConfig();
+    UpdateHoverText();
+    InvalidateTitle();
+    UpdateTrayTip();      // 托盘提示里的“置顶”标记跟着变
+    RefreshSettings();
+}
+
+static void CloseSettings(void)
+{
+    if (g_set.hwnd && IsWindow(g_set.hwnd))
+        DestroyWindow(g_set.hwnd);     // WM_DESTROY 里清句柄
+}
+
+// ---------------------------------------------------------------- 对话框：消息处理
+// 与主窗同一风格：每条消息一个小函数，DlgProc 只做分发
+
 // 设置页即时生效：改一项落一项，对话框不关闭
 static void HandleSettingsCommand(HWND h, int id, int code)
 {
@@ -4618,9 +4716,6 @@ static void HandleSettingsCommand(HWND h, int id, int code)
     }
     }
 }
-
-// ---------------------------------------------------------------- 对话框：消息处理
-// 与主窗同一风格：每条消息一个小函数，DlgProc 只做分发
 
 static void OnDlgCreate(HWND h)
 {
@@ -4809,97 +4904,6 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     return DefWindowProcW(h, m, w, l);
 }
-// 小窗的建窗骨架：居中于宿主 → 建窗 → 圆角外形（与主面板同一视觉语言，系统裁剪，
-// 子控件都内缩在区域内）。模态小窗（RunModal）与常驻的设置页只差「建完之后做什么」，
-// 所以建窗这一段只有这一个实现。建窗失败返回 NULL
-static HWND CreateCenteredPopup(HWND owner, const WCHAR *cls, const WCHAR *title,
-                                int w, int h, void *param)
-{
-    RECT or_;
-    GetWindowRect(owner, &or_);
-    int x = or_.left + ((or_.right - or_.left) - w) / 2;
-    int y = or_.top + ((or_.bottom - or_.top) - h) / 2;
-    // owner 自己就在边上（贴边停靠 + 小面板）时，按它居中算出来的框会有一截落在工作区
-    // 外：1536x816 上实测设置页右下各出界 79px/94px，底部那排按钮点不到。收进 owner
-    // 中心所在显示器的工作区（工作区比框还小时只能收窄——那种分辨率下整页本来就装不下）
-    RECT wa;
-    POINT c = { x + w / 2, y + h / 2 };
-    if (WorkAreaAt(c, MONITOR_DEFAULTTONEAREST, &wa)) {
-        RECT fit = FitRectToWorkArea(wa, x, y, w, h);
-        x = fit.left; y = fit.top;
-        w = fit.right - fit.left; h = fit.bottom - fit.top;
-    }
-    HWND dlg = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_CONTROLPARENT,
-                               cls, title, WS_POPUP | WS_CLIPCHILDREN,
-                               x, y, w, h, owner, NULL, g_inst, param);
-    if (!dlg) return NULL;
-    SetWindowRgn(dlg, CreateRoundRectRgn(0, 0, w + 1, h + 1, WIN_RADIUS, WIN_RADIUS), TRUE);
-    return dlg;
-}
-
-// 模态小窗的公共骨架：建窗 → 置前 → 禁用宿主 → 自己的消息循环 → 恢复宿主。
-// 属性框与热键捕获框只差窗口类、尺寸、是否走 IsDialogMessage
-//（对话框要 Tab/方向键导航，捕获框自己吃 WM_KEYDOWN）
-// 模态期置 g_dlgOpen：心跳冻结自动隐藏、shell 调用回避，面板不会在窗下溜走
-static HWND RunModal(HWND owner, const WCHAR *cls, const WCHAR *title,
-                     int w, int h, BOOL tabNav)
-{
-    HWND dlg = CreateCenteredPopup(owner, cls, title, w, h, NULL);
-    if (!dlg) return NULL;
-
-    g_dlgOpen = TRUE;
-    ShowWindow(dlg, SW_SHOW);
-    ForceForeground(dlg);
-    EnableWindow(owner, FALSE);          // 等价于 DisableWindow（SDK 未声明后者）
-    // 另一扇窗也要禁：主面板与设置页可以同时在屏上，只遮 owner 时那一扇照样能点。
-    // 而属性框/外观框/热键框写的是打开那一刻的整份配置快照，落地时会把它在这段
-    // 时间里改的东西整片覆写（外观框改主题 → 设置页刚调好的缩放/钉住悄悄回退）。
-    HWND other = (owner == g_hwnd) ? g_set.hwnd : g_hwnd;
-    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);
-    MSG msg;
-    while (GetMessageW(&msg, NULL, 0, 0)) {
-        // 模态期间主窗被销毁（托盘「退出」）→ 这条 WM_QUIT 属于进程，转发出去再退。
-        // 不转发则外层循环永远等不到退出消息，留下无窗无托盘的僵尸进程
-        if (msg.message == WM_QUIT) {
-            if (!IsWindow(g_hwnd)) PostQuitMessage((int)msg.wParam);
-            break;
-        }
-        if (!tabNav || !IsDialogMessageW(dlg, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    EnableWindow(owner, TRUE);
-    if (other && other != owner && IsWindow(other)) EnableWindow(other, TRUE);
-    g_dlgOpen = FALSE;
-    return dlg;
-}
-
-// 属性框/重命名框共用：模态小窗（IsDialogMessage 处理 Tab/方向键），
-// 关闭后由调用方读 g_dlg.ok 决定是否应用。字段值直接写回调用方的缓冲
-static BOOL RunDialog(HWND owner, const WCHAR *title, const DlgField *f, int n)
-{
-    ZeroMemory(&g_dlg, sizeof g_dlg);
-    // 先夹计数再拷：只夹拷贝循环而 g_dlg.n 照旧，建控件/取值/校验三个循环都还按原 n 跑
-    if (n > DLG_MAX_FIELDS) n = DLG_MAX_FIELDS;
-    for (int i = 0; i < n; i++) g_dlg.f[i] = f[i];
-    g_dlg.n = n;
-    wcpy(g_dlg.title, ACNT(g_dlg.title), title);
-    g_dlg.dlgW   = S_(540);
-    g_dlg.titleH = TITLEBAR_H;
-    g_dlg.rowH   = S_(32);
-    g_dlg.labW   = DLG_LABEL_W;
-    g_dlg.browseW = S_(86);
-
-    int dlgH = g_dlg.titleH + DLG_PAD_TOP + n * g_dlg.rowH + DLG_GAP_BTN + DLG_BTN_H + DLG_PAD;
-    // 对话框窗口类已在 wWinMain 注册一次，这里不再重复注册
-    g_dlg.hwnd = RunModal(owner, DLG_CLASS, title, g_dlg.dlgW, dlgH, TRUE);
-    if (!g_dlg.hwnd) return FALSE;
-    BOOL ok = g_dlg.ok;
-    g_dlg.hwnd = NULL;
-    return ok;
-}
-
 // 设置页入口：标题栏齿轮、托盘「设置...」、WM_COMMAND 三处共用。
 // 非模态：打开期间主面板照常可用（点格子启动/切组/拖放），设置页只是同屏常驻
 static void ShowSettingsDialog(void)
@@ -4930,12 +4934,6 @@ static void ShowSettingsDialog(void)
     if (!c->hwnd) return;
     ShowWindow(c->hwnd, SW_SHOW);
     ForceForeground(c->hwnd);
-}
-
-static void CloseSettings(void)
-{
-    if (g_set.hwnd && IsWindow(g_set.hwnd))
-        DestroyWindow(g_set.hwnd);     // WM_DESTROY 里清句柄
 }
 
 // ---------------------------------------------------------------- 外观设置
@@ -5298,6 +5296,33 @@ static BOOL RunHotkeyCapture(HWND owner, UINT *mods, UINT *vk)
 }
 
 // ---------------------------------------------------------------- 菜单
+// 新建分组：先弹命名框（预填默认名），取消=不建；清空=回落默认名。
+// 建出来再"重命名分组"要多点一次右键，创建这一步直接把名字定了
+static void NewGroup(void)
+{
+    if (g_nGroups >= MAX_GROUPS) {             // 预检：别弹了框再静默失败
+        NotifyFmt(L"分组已满（最多 %d 个）", MAX_GROUPS);
+        return;
+    }
+    WCHAR name[48];
+    wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
+    DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
+    if (!RunDialog(g_hwnd, L"新建分组", f, ACNT(f))) return;
+    if (!name[0]) wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
+    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次
+    int ni = AddGroup(name);
+    if (ni < 0) return;
+    SelectGroup(ni);      // 切过去：滚动位/侧栏可见性/悬停/卡片全套收尾
+                        // （新建组 appended 在末尾，EnsureGroupVisible 保证选中行看得见）
+    SaveConfig();
+}
+
+static void ExitApp(void)
+{
+    SaveConfig();
+    DestroyWindow(g_hwnd);
+}
+
 // 四个菜单弹出前的动作完全一样，收拢一处。用 ForceForeground 而非裸
 // SetForegroundWindow——输入队列没挂反时菜单会秒关，像没反应
 static int PopupAt(HMENU m)
@@ -5781,32 +5806,6 @@ static void OnCreate(HWND h)
         HotkeyName(t, ACNT(t));
         wfmt(msg, ACNT(msg), L"claunch 已驻留托盘：单击图标显示面板，%s 随时唤醒，双击桌面空白也可以", t);
         Notify(msg);
-    }
-}
-
-// 离屏双缓冲：隐藏即释放（~2MB commit，挂托盘时纯占窝），
-// 首绘/尺寸变化时惰性重建（OnSize 必重建保尺寸配对，OnPaint 兜底）
-static void ReleaseMemBuffer(void)
-{
-    if (g_memDC) { DeleteDC(g_memDC); g_memDC = NULL; }
-    if (g_memBmp) { DeleteObject(g_memBmp); g_memBmp = NULL; }
-}
-
-static void EnsureMemBuffer(HWND h)
-{
-    if (g_memDC) return;
-    HDC scr = GetDC(h);
-    HDC dc = CreateCompatibleDC(scr);
-    HBITMAP bmp = CreateCompatibleBitmap(scr, g_cw, g_ch);
-    ReleaseDC(h, scr);
-    if (dc && bmp) {
-        SelectObject(dc, bmp);
-        g_memDC = dc;
-        g_memBmp = bmp;
-        g_memFresh = TRUE;
-    } else {                          // 建不起：退回直接绘制路径（OnPaint 有兜底）
-        if (dc) DeleteDC(dc);
-        if (bmp) DeleteObject(bmp);
     }
 }
 
@@ -6641,10 +6640,6 @@ static BOOL OleAccepts(IDataObject *d)
     return ok || g1 || g2;
 }
 
-// IDropTarget：进程级单例（静态对象，引用计数空转，随进程存活）。
-// 只在 Drop/DragEnter 里区分格式，DragOver 只做高亮跟随。
-// QI 里要返回自己，对象先占位声明，lpVtbl 由下方 vtbl 定义后、注册前填好
-static IDropTarget g_drop;
 // 拖入时必须清过滤（否则高亮算的是过滤视图的格位、实际落点算的是全量视图），
 // 但那是为了让落点对齐。拖到一半改变主意（Esc / 拖出窗口）就是取消——用户的
 // 搜索词得原样还回去，否则“看了一眼又缩手”就把搜索结果弄丢了
@@ -6653,7 +6648,6 @@ static DWORD s_oleEffect;              // 进入时选定的效果，NONE 同时
 
 static HRESULT __stdcall DtQueryInterface(IDropTarget *self, REFIID riid, void **out)
 {
-    UNREF(self);
     // IID_IUnknown / IID_IDropTarget 是 COM ABI 的固定值，自己定义即可（不引
     // uuid.lib）；逐字节比 16 字节与 IsEqualIID 完全等价
     static const IID kIID_IUnknown    = { 0x00000000, 0x0000, 0x0000,
@@ -6661,7 +6655,7 @@ static HRESULT __stdcall DtQueryInterface(IDropTarget *self, REFIID riid, void *
     static const IID kIID_IDropTarget = { 0x00000122, 0x0000, 0x0000,
                                           { 0xC0,0,0,0,0,0,0,0x46 } };
     if (out && (memcmp(riid, &kIID_IUnknown, 16) == 0 || memcmp(riid, &kIID_IDropTarget, 16) == 0)) {
-        *out = (void *)&g_drop;
+        *out = self;
         return S_OK;
     }
     if (out) *out = NULL;
@@ -6757,6 +6751,13 @@ static HRESULT __stdcall DtDrop(IDropTarget *self, IDataObject *d, DWORD keys,
     return S_OK;
 }
 
+// ---------------------------------------------------------------- OLE 生命周期
+static BOOL s_dropOn;           // IDropTarget 已注册主窗（销毁时 Revoke）
+static BOOL s_oleInit;          // OleInitialize 已成功（销毁时配对 Uninitialize）
+// IDropTarget：进程级单例（静态对象，引用计数空转，随进程存活）。
+// 只在 Drop/DragEnter 里区分格式，DragOver 只做高亮跟随。
+// 注册前安装回调表，回调收到的 self 就是注册的实例。
+static IDropTarget g_drop;
 static IDropTargetVtbl g_dtVtbl = {
     DtQueryInterface, DtAddRef, DtRelease,
     DtDragEnter, DtDragOver, DtDragLeave, DtDrop,
@@ -6766,12 +6767,18 @@ static IDropTargetVtbl g_dtVtbl = {
 // OleInitialize 失败（COM 不可用）就留在 DragAcceptFiles 老路，功能不倒退
 static void InitOleDrop(HWND h)
 {
-    if (g_oleInit) return;            // 幂等：延迟初始化下每次唤醒都会走到这
+    if (s_oleInit) return;            // 幂等：延迟初始化下每次唤醒都会走到这
     if (FAILED(OleInitialize(NULL))) return;
-    g_oleInit = TRUE;
+    s_oleInit = TRUE;
     g_drop.lpVtbl = &g_dtVtbl;
-    g_dropOn = SUCCEEDED(RegisterDragDrop(h, &g_drop));
+    s_dropOn = SUCCEEDED(RegisterDragDrop(h, &g_drop));
     g_cfShellIdList = RegisterClipboardFormatW(CFSTR_SHELLIDLIST);
+}
+
+static void CloseOleDrop(HWND h)
+{
+    if (s_dropOn) { RevokeDragDrop(h); s_dropOn = FALSE; }
+    if (s_oleInit) { s_oleInit = FALSE; OleUninitialize(); }   // Revoke 必须在 Uninitialize 之前
 }
 
 // ---------------------------------------------------------------- 窗口过程：生命周期与分发
@@ -6856,8 +6863,7 @@ static void OnDestroy(HWND h)
 {
     SaveConfig();
     TrayRemove();
-    if (g_dropOn) { RevokeDragDrop(h); g_dropOn = FALSE; }
-    if (g_oleInit) { g_oleInit = FALSE; OleUninitialize(); }   // Revoke 必须在 Uninitialize 之前
+    CloseOleDrop(h);
     if (g_hookH) {
         PostThreadMessageW(g_hookTid, WM_QUIT, 0, 0);
         WaitForSingleObject(g_hookH, 1000);
@@ -7030,12 +7036,6 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS *ep)
 }
 
 // ---------------------------------------------------------------- 程序入口
-static void ExitApp(void)
-{
-    SaveConfig();
-    DestroyWindow(g_hwnd);
-}
-
 static BOOL CALLBACK FindLauncherCb(HWND h, LPARAM lp)
 {
     WCHAR cls[64];

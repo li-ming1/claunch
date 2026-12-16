@@ -35,6 +35,7 @@ function Get-Body([string]$name) {
 
 # 72 直接调用必须无环，跨段契约只能解决定义顺序。
 foreach ($cycle in Get-CallCycles $functions) { $fail += "调用环: $cycle" }
+foreach ($cycle in Get-CallCycles $index.Dependencies) { $fail += "分段依赖环: $cycle" }
 
 # 59 每个注册的窗口类，测试里至少被提到一次。
 # 零引用不一定漏测（可能直接用类名），但零引用一定是这个窗口没人碰过：R97 就是靠人数
@@ -258,15 +259,21 @@ foreach ($fn in $functions.Values) {
 
 # 9 §2 契约名存在性：分段表「对外契约」列里写的每个标识符必须在代码里真存在。
 #   契约名是并行开发的路由表，改名不改表 = 下一个人按图索骥扑空
+$public = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$layers = @{}
 $missing = @()
 foreach ($l in ($arch -split "`r?`n")) {
     if ($l -notmatch '^\|\s*\d+\s*\|') { continue }
     $cells = $l -split '\|'
     if ($cells.Count -lt 6) { continue }
+    $owner = $cells[2].Trim()
+    if ($cells[3].Trim() -notmatch '^L([0-7])$') { $fail += "分段层号无效: $owner"; continue }
+    $layers[$owner] = [int]$Matches[1]
     foreach ($m in [regex]::Matches($cells[5], '`([^`]+)`')) {
         foreach ($t in ($m.Groups[1].Value -split '\s+')) {
             if ($t -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
-            if ($functions.ContainsKey($t) -and $functions[$t].Seg -cne $cells[2].Trim()) {
+            if ($functions.ContainsKey($t)) { [void]$public.Add($t) }
+            if ($functions.ContainsKey($t) -and $functions[$t].Seg -cne $owner) {
                 $fail += "契约归属不符: $t 位于 $($functions[$t].Seg)，表中登记在 $($cells[2].Trim())"
             }
             if ($index.Code -cnotmatch "\b$([regex]::Escape($t))\b") {
@@ -276,6 +283,19 @@ foreach ($l in ($arch -split "`r?`n")) {
     }
 }
 if ($missing.Count) { $fail += "契约名在代码里找不到: $($missing -join ' ')" }
+
+foreach ($fn in $functions.Values) {
+    foreach ($callee in $fn.Calls) {
+        $owner = $functions[$callee].Seg
+        if ($fn.Seg -eq $owner) { continue }
+        if (!$public.Contains($callee)) {
+            $fail += "跨段调用未公开: $($fn.Seg).$($fn.Name) -> $owner.$callee"
+        }
+        if ($layers[$fn.Seg] -lt $layers[$owner]) {
+            $fail += "跨层依赖倒置: $($fn.Seg).$($fn.Name) -> $owner.$callee"
+        }
+    }
+}
 
 # 10 设置页四条路径同步：自绘控件是在 CreateSettingsPage 里逐个建的，行为在
 #    HandleSettingsCommand 的 switch 里分派。漏一个 case = 点了没反应的死按钮，

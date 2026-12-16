@@ -20,11 +20,14 @@ $calls = foreach ($fn in $functions.Values) {
 if ($Edges) { return $calls }
 $forward = @($calls | Where-Object Forward)
 $cycles = @(Get-CallCycles $functions)
-"函数数: $($functions.Count)  段数: $($index.Sections.Count)  调用边: $($calls.Count)  跨到后面段的边: $($forward.Count)  直接调用环: $($cycles.Count)"
+$sectionCycles = @(Get-CallCycles $index.Dependencies)
+"函数数: $($functions.Count)  段数: $($index.Sections.Count)  调用边: $($calls.Count)  跨到后面段的边: $($forward.Count)  直接调用环: $($cycles.Count)  分段依赖环: $($sectionCycles.Count)"
 foreach ($cycle in $cycles) { "调用环 $cycle" }
+foreach ($cycle in $sectionCycles) { "分段依赖环 $cycle" }
 if ($All) {
-    $calls | Where-Object { $_.CallerSeg -ne $_.CalleeSeg } | Group-Object CallerSeg | ForEach-Object {
-        '{0} -> {1}' -f $_.Name, (($_.Group.CalleeSeg | Sort-Object -Unique) -join ', ')
+    foreach ($name in $index.Dependencies.Keys) {
+        $targets = $index.Dependencies[$name].Calls
+        if ($targets.Count) { '{0} -> {1}' -f $name, (($targets | Sort-Object) -join ', ') }
     }
 } else {
     $forward | Group-Object Caller | Sort-Object Count -Descending | ForEach-Object {
