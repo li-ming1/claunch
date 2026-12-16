@@ -139,6 +139,7 @@ $canaries = @(
 @{ N = '48 ItemSetGroup 不作废缓存'; M = 'replace'; F = 'claunch.c'; Find = ('    g_items[ii].group = group;' + "`r`n" + '    ViewDirty();'); Rep = '    g_items[ii].group = group;'; E = '改了归属却没作废视图缓存' }
 @{ N = '49 RunModal 不接 IsDialogMessage'; M = 'replace'; F = 'claunch.c'; Find = 'if (!tabNav || !IsDialogMessageW(dlg, &msg)) {'; Rep = 'if (!tabNav || FALSE) {'; E = '没把 IsDialogMessage 接上' }
 @{ N = '49 捕获框没有 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; Rep = 'if (vk == 0 && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }'; E = '没有 Esc 分支' }
+@{ N = '50 分组改名误用字节数'; M = 'replace'; F = 'claunch.c'; Find = 'WCHAR nm[CCH_GROUP_NAME]'; Rep = 'WCHAR nm[sizeof(g_groups[gi].name)]'; E = '分组编辑必须使用组名字符容量' }
 @{ N = '50 编辑框不设容量上限'; M = 'replace'; F = 'claunch.c'; Find = '        SendMessageW(ed, EM_SETLIMITTEXT, (WPARAM)(c->f[i].cch - 1), 0);'; Rep = ''; E = '有字段会静默截断输入' }
 @{ N = '50 编辑框上限写死数字'; M = 'replace'; F = 'claunch.c'; Find = '(WPARAM)(c->f[i].cch - 1)'; Rep = '(WPARAM)255'; E = '编辑框容量上限不是按字段容量算的' }
 @{ N = '51 失败路径'; M = 'replace'; F = 'claunch.c'; Find = 'if (!TrySaveConfig()) { CfgSaveFailed(); return; }'; Rep = 'if (!TrySaveConfig()) return;'; E = '保存失败没有走 CfgSaveFailed' }

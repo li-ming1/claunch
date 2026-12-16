@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R127 探针并发隔离验证通过。核对文本字段容量、快照与私有剪贴板的数据契约。
+R128 完成。复核两类变异的基线和失败回执，再检查工作区缩放及退出保存。
 
 ## Current Phase
 Phase 3

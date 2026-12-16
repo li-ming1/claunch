@@ -81,6 +81,15 @@ int wmain(void)
     Check(strcmp(tipUtf8, tip) == 0, "tip 字段逐字节完整");
     Check(strcmp(pathUtf8, path) == 0, "path 字段逐字节完整");
 
+    // 旧版允许手写行占满 3607 个 WCHAR。用三字节字符跨越两次 RdRefill。
+    {
+        static char legacy[3607 * 3];
+        for (i = 0; i < 3607; i++) memcpy(legacy + i * 3, "\xe9\x95\xbf", 3);
+        Check(LINE_BYTES >= 10825, "保留旧版 UTF-8 行缓冲下限");
+        Check(ReadBack(legacy, sizeof legacy, out, ACNT(out)) && wcslen(out) == 3607 &&
+              out[3606] == L'长', "完整读取旧版最长中文行");
+    }
+
     // ---- 超出行缓冲上限的手工行：缓冲在字节边界上截断，会不会切在半个 UTF-8 字里？
     //      切了 → MB_ERR_INVALID_CHARS 拒绝整行 → 退回 CP_ACP → 整行变乱码。
     {

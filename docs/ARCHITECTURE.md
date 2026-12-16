@@ -164,6 +164,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     `SZ_* ((int)sizeof(...))` 从 `Item`/`Group` 派生，改字段尺寸不会再三处错位）。
     每个用到的宽度都必须是 `#define SZ_*` 定义表的成员：两端同时换成字面量 `4` 时
     两侧依然「同构」，但尺寸的真源头从 `sizeof` 退化成两份抄写。
+    `ClaunchItem` 是独立的私有剪贴板协议。`ClipItem` 固定四个字段的容量与顺序，
+    `ItemToClip` 先清零整个载荷。`cliptest` 以历史字节布局验证输出。
 12. 容量参数不写字面量：形参名 `int cch/cap` 的函数（`wcpy/wcat/wfmt/wfmtv/EscField/
     NameInitials/NameFromPath/SelfPath/AbsPath/RdLine/RegValueToPath/QueryAutostart/
     BuildTrayTip/ModsName/HotkeyName`）其容量实参、`DlgField` 初始化的容量列、
@@ -239,8 +241,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     `SplitField`/`EscField`/`UnescField` 三处（别处手写分隔符就是分、合各记一遍）。
     CR/LF 一并在表里：一个字段占一行是这个格式唯一的硬约束，写侧不自己守就是「条目
     被拆成两行」——后半截成孤儿行，下次落盘永久抹掉（粘一列路径就是这种输入）。
-    行长 `LINE_MAX` 也随之从字段声明派生（`ESC_MAX`=3×字宽）：转义会把一行拉长到
-    三倍，旧的手写 1200 会静默截掉最长那个参数——同样是数据丢失而不是显示问题。
+    `LINE_MAX` 取转义后四字段所需的字符容量和历史读行下限 `LEGACY_LINE_CCH` 中的较大者。
+    `LINE_BYTES` 按 UTF-8 最大字节数留足空间，`rdlinetest` 验证 3607 个中文字符可完整读回。
 28. 人工验证清单不得悬空：`docs/MANUAL.md` 里反引号中的标识符必须在代码里真存在，
     且清单不能为空。这份清单装的是「CI 测不了、只能人手验」的断言（UAC 安全桌面
     丢事件、钩子线程退出时序、首次唤醒接拖放、回钐落点、转义字段实机往返）。
@@ -396,7 +398,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 50. 对话框的编辑框上限 = 字段容量（`EM_SETLIMITTEXT cch - 1`），不设就是 Win32 默认
     的 32767。字段只有 48/260/192/96 字，超长输入在 OK 时被 `GetWindowTextW` **静默
     截断**——屏幕上看到一个值、存下去是另一个（参数可能被截在引号中间，启动就错）。
-    上限按 `c->f[i].cch` 算而不是写死数字：加字段时带对容量，不用再想这件事。
+    分组新建和改名共用 `CCH_GROUP_NAME`，从组名字段的 WCHAR 个数派生。
 51. 配置落盘失败不可静默（`TrySaveConfig` 的失败统一由 `SaveConfig` 交给 `CfgSaveFailed`）：置脏让心跳
     重试，并且**只解释一次**。磁盘满、目录只读、安全软件锁住时，不写盘没人知道；
     用户看到的是「设置都生效了」，重启后全变回去，只会以为这程序记不住东西。
@@ -528,7 +530,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
   的入口。反引号里的名字必须真实存在（不变量 22）。
 - **加一个 `Item` 字段**：四处代码 + 两处持久化。代码侧是 `Item` 声明（尺寸的
   唯一来源，`AddItemRaw`/`ItemToClip`/`PasteItem` 的容量全取 `ACNT`）、
-  `AddItemRaw` 的参数与赋值、`ClipItem` 结构 + `ItemToClip`/粘贴两侧赋值、
+  `AddItemRaw` 的参数与赋值、`ItemToClip`/粘贴两侧赋值与历史载荷兼容性、
   `SnapSave`/`SnapLoad` 的 `SZ_*` 与读写、属性对话框的 `DlgField f[...]`；
   持久化侧是 `WriteConfig`/`LoadConfig` 的 `Items` 五字段行。抄错其中任意一处都是
   静默数据丢失，所以不变量 2/11/12 与 `_Static_assert` 各自卡一段。

@@ -1144,6 +1144,12 @@ if ($src -notmatch 'EM_SETLIMITTEXT, \(WPARAM\)\(c->f\[i\]\.cch - 1\)') {
     $fail += '编辑框容量上限不是按字段容量算的（写死数字会和字段容量走偏）'
 }
 
+foreach ($entry in 'NewGroup', 'ShowGroupMenu') {
+    if ((Get-Body $entry) -notmatch 'WCHAR \w+\[CCH_GROUP_NAME\]') {
+        $fail += "$entry 分组编辑必须使用组名字符容量"
+    }
+}
+
 # 51 只有原子保存成功才能清除脏位。写入、刷盘和替换失败都归同一条重试路径。
 $saveBody = Get-Body SaveConfig
 if ($saveBody -notmatch 'if \(!TrySaveConfig\(\)\)\s*\{\s*CfgSaveFailed\(\);\s*return;\s*\}') {

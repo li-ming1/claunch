@@ -124,7 +124,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define HEARTBEAT_MS    120    // 心跳拍长（TIMER_HIDE）：隐藏/淡出/拖放判定的共同节拍
 #define HIDE_DELAY_MS   30     // 光标移出多久开始淡出（心跳 HEARTBEAT_MS 一拍才是主要延迟）
 #define WHEEL_ROWS      3      // 滚轮一格＝几行（格子区的滚动手感；箭头键则是一屏）
-// LINE_MAX/LINE_BYTES 见下方 SZ_* 容量派生出（要按字段声明算最坏转义后的行长）
+// 配置行的字符容量和 UTF-8 字节容量见配置 I/O 段。
 #define FLASH_MS        1200   // 标题栏反馈消息的停留时间
 #define CURSOR_SLOP     2      // 光标在窗口判定上的外扩：贴边时不“卡”在边缘
 #define EDGE_TOUCH      2      // 触边唤出：光标离工作区边多近算“贴上”
@@ -302,32 +302,27 @@ typedef struct {
     int scroll;             // 组内滚位随组移动，只进内存快照
 } Group;
 
-// 字段宽度只在 Item/Group 里声明一次，其余全部派生。R112 把它提到所有使用者之前：
-// ClipItem（剪贴板载荷，在 L311）、快照的三处布局算式（算长/写/读）、行缓冲都靠它。
-// 本来就该如此：写死 48/192/96 的第二份副本不会报错，只会默默截断。
+// 快照按字节复制，编辑框容量按 WCHAR 计（含终止符）。
 #define SZ_ITEM_NAME  ((int)sizeof(((Item *)0)->name))
 #define SZ_ITEM_PATH  ((int)sizeof(((Item *)0)->path))
 #define SZ_ITEM_ARGS  ((int)sizeof(((Item *)0)->args))
 #define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
 #define SZ_GROUP      ((int)sizeof(Group))
-#define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
+#define CCH_GROUP_NAME ACNT(((Group *)0)->name)
 
-// UndoPush 的快照布局按字节宽硬编码（name=96 / args=384 / tip=192 / 组名=96）：
-// 字段改尺寸这里先炸，别等撤销恢复时静默错位
-_Static_assert(sizeof(((Item *)0)->name) == 96 && sizeof(((Item *)0)->args) == 384 &&
-               sizeof(((Item *)0)->tip) == 192 && sizeof(((Group *)0)->name) == 96,
-               "Item/Group 字段尺寸与 UndoPush 快照布局不一致，需同步快照序列化");
-
-// 剪贴板条目：只含可序列化的文本字段。组号不复制——粘到哪格就入哪组；
-// icon/ownIcon/iconTried 是运行期字段，不进剪贴板。
-// 四个宽度取自 Item 自己的声明（SZ_* 宏从 Item 派生）：写死 48/192/96 是同一个宽度的
-// 第二份副本，Item 一改宽这里就默默截断——复制→粘贴丢字符，谁也不报错。
+// 已发布的 ClaunchItem 格式。旧版本把字节数当作 WCHAR 数量，因此每个字段
+// 都有额外空间。字段顺序和偏移属于剪贴板协议，不能随内存中的 Item 改变。
 typedef struct {
-    WCHAR name[SZ_ITEM_NAME];
-    WCHAR path[SZ_ITEM_PATH];
-    WCHAR args[SZ_ITEM_ARGS];
-    WCHAR tip[SZ_ITEM_TIP];
+    WCHAR name[96];
+    WCHAR path[520];
+    WCHAR args[384];
+    WCHAR tip[192];
 } ClipItem;
+_Static_assert(sizeof(((ClipItem *)0)->name) >= SZ_ITEM_NAME &&
+               sizeof(((ClipItem *)0)->path) >= SZ_ITEM_PATH &&
+               sizeof(((ClipItem *)0)->args) >= SZ_ITEM_ARGS &&
+               sizeof(((ClipItem *)0)->tip) >= SZ_ITEM_TIP,
+               "ClaunchItem 必须容纳完整条目");
 
 static Item  g_items[MAX_ITEMS];
 static int   g_nItems = 0;
@@ -2389,11 +2384,13 @@ static void OpenLocation(const WCHAR *path)
 // （读回的路径/参数损坏），这是数据丢失而不是显示问题。
 // 最坏情况：每个字符都落进转义表变成 %XX（3 个 WCHAR）
 #define ESC_MAX(n)    ((n) * 3)
-// 保留旧版本可读的行长（历来按字段字节数预留 WCHAR）。输出转义按实际字符数分配。
-#define LINE_MAX (ESC_MAX(SZ_ITEM_NAME) + ESC_MAX(SZ_ITEM_PATH) + \
-                  ESC_MAX(SZ_ITEM_ARGS) + ESC_MAX(SZ_ITEM_TIP) + 32)
+// 旧版按字段字节数预留 WCHAR。保留可读行长下限，字段增长时按实际字符数扩容。
+#define ITEM_LINE_CCH (ESC_MAX(ACNT(((Item *)0)->name) + ACNT(((Item *)0)->path) + \
+                               ACNT(((Item *)0)->args) + ACNT(((Item *)0)->tip)) + 32)
+#define LEGACY_LINE_CCH 3608
+#define LINE_MAX      (ITEM_LINE_CCH > LEGACY_LINE_CCH ? ITEM_LINE_CCH : LEGACY_LINE_CCH)
 #define LINE_BYTES    (LINE_MAX * 3 + 1)   // UTF-8 最坏字节数，含 NUL
-_Static_assert(LINE_MAX >= ESC_MAX(SZ_GROUP_NAME) + 16, "LINE_MAX 要容得下组名行");
+_Static_assert(LINE_MAX >= ESC_MAX(CCH_GROUP_NAME) + 16, "LINE_MAX 要容得下组名行");
 
 static void IniPath(void)
 {
@@ -2797,6 +2794,7 @@ static void SaveConfig(void)
 // 没有悬停格就追加到当前组
 static void ItemToClip(const Item *it, ClipItem *ci)
 {
+    ZeroMemory(ci, sizeof *ci);
     wcpy(ci->name, ACNT(ci->name), it->name);
     wcpy(ci->path, ACNT(ci->path), it->path);
     wcpy(ci->args, ACNT(ci->args), it->args);
@@ -5307,7 +5305,7 @@ static void NewGroup(void)
         NotifyFmt(L"分组已满（最多 %d 个）", MAX_GROUPS);
         return;
     }
-    WCHAR name[48];
+    WCHAR name[CCH_GROUP_NAME];
     wfmt(name, ACNT(name), L"新分组%d", g_nGroups + 1);
     DlgField f[1] = { { L"名称(N):", name, ACNT(name), 0 } };
     if (!RunDialog(g_hwnd, L"新建分组", f, ACNT(f))) return;
@@ -5449,7 +5447,7 @@ static void ShowGroupMenu(int gi)
     if (cmd == IDM_GRP_RENAME && gi >= 0 && gi < g_nGroups) {
         // 改副本、确认才落地：模态框直接写分组名字的话，「先压栈」就压在了改动之前，
         // 不压栈则重命名永远不可撤销（Ctrl+Z 会越过它去撤上一次）
-        WCHAR nm[SZ_GROUP_NAME];
+        WCHAR nm[CCH_GROUP_NAME];
         wcpy(nm, ACNT(nm), g_groups[gi].name);
         DlgField f[1] = { { L"名称(N):", nm, ACNT(nm), 0 } };
         if (RunDialog(g_hwnd, L"重命名分组", f, ACNT(f))) {
