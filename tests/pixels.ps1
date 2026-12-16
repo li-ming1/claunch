@@ -247,16 +247,7 @@ function PixelDiff($a, $b, [int]$x0, [int]$y0, [int]$x1, [int]$y1) {
 $fail = @()
 $shotNo = 0
 $script:sawHidden = $false
-# 上一轮遗留的进程会拿着全局单实例互斥体（claunch_single_instance），让新进程起了就退。
-# 清的范围是所有**测试实例**（临时目录下的），不只是本脚本自己那个：e2e/smoke 跑完可能留
-# 一个在驻留（e2e 有一条就是测驻留），它既抢互斥体，又会自己跳出来抢前台——面板被抢
-# 前台后会隐藏，而隐藏窗口的 PrintWindow 只有旧帧，所有差异变 0%（R72 实录）。
-# 用户真正在跑的那个不进临时目录，不会被动到。
-$tmpRoot = [IO.Path]::GetTempPath()
-Get-Process claunch -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -and $_.Path.StartsWith($tmpRoot, 'OrdinalIgnoreCase') } |
-    Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 200
+# 本脚本只在 finally 中回收自己启动的实例。
 $old = New-Object PX+POINT
 [PX]::GetCursorPos([ref]$old) | Out-Null
 $proc = $null

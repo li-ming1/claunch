@@ -245,7 +245,7 @@ finally {
         Write-Host "  注意：鼠标从 $($old.X),$($old.Y) 变成了 $($now.X),$($now.Y)（本脚本没动它，是你的操作）" -ForegroundColor Yellow
     }
     Get-Process claunch -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith($dir, 'OrdinalIgnoreCase') } |
+        Where-Object { $_.Path -eq (Join-Path $dir 'claunch.exe') } |
         Stop-Process -Force -ErrorAction SilentlyContinue
     if ($Keep) { Write-Host "  保留现场：$dir" } else { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }

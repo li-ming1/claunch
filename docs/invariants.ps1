@@ -22,6 +22,8 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
 $src = Get-Content claunch.c -Raw
 . (Join-Path $PSScriptRoot 'source.ps1')
+. (Join-Path $root 'tools/workcopy.ps1')
+$inputs = @(Get-ProjectInputs $root)
 $index = Get-SourceIndex $src
 $functions = $index.Functions
 
@@ -379,8 +381,7 @@ if (!(Test-Path $wf)) {
 }
 # 扫全部源码与文档（不调 git：这条判定只关心「仓里有没有第二份命令行」，
 # 而不在于它是否被提交；顺带让本脚本能在任意副本目录里跑，canary 才能隔离运行）
-$srcFiles = Get-ChildItem -Path $root -Recurse -File -Include *.md, *.yml, *.ps1, *.c |
-            Where-Object { $_.FullName -notmatch '\\\.git\\' }
+$srcFiles = $inputs | Where-Object { $_.Extension -in '.md', '.yml', '.yaml', '.ps1', '.c' }
 foreach ($f in $srcFiles) {
     $rel = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
     if ($rel -eq 'build.ps1') { continue }
@@ -1227,8 +1228,7 @@ foreach ($tf in Get-ChildItem (Join-Path $root 'tests\*.c')) {
 # `powershell -File build.ps1` 就是语法错（实测 Unexpected token 'ml64'），全仓 17 个脚本一起哑。
 # 纯 ASCII 的文件免检（不需要 BOM 也不含歧义字节）；tmp/ 是本地草稿，不入库
 $noBom = @()
-foreach ($f in (Get-ChildItem -Path $root -Recurse -File -Filter *.ps1 |
-                Where-Object { $_.FullName -notmatch '\\(?:\.git|tmp)\\' })) {
+foreach ($f in ($inputs | Where-Object Extension -eq '.ps1')) {
     $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
     $ascii = $true
     foreach ($x in $bytes) { if ($x -gt 0x7F) { $ascii = $false; break } }
@@ -1250,6 +1250,26 @@ $gateAnalyze = $gateSrc -match "n\s*=\s*'build'[^\}]*-Analyze"
 $buildHas = $buildSrc -match 'param\([^)]*\$Analyze'
 if (!$gateAnalyze -or !$buildHas) {
     $fail += "69. 静态分析没接进门禁（gate 传 -Analyze=$gateAnalyze，build.ps1 收 -Analyze=$buildHas）——它只在 manually 跑的时候有用就不叫门禁"
+}
+
+# 73 变异和桌面测试仅能修改本次副本、回收本次实例。
+foreach ($script in 'tests/mutate.ps1', 'docs/canary.ps1') {
+    $mutationSource = [IO.File]::ReadAllText((Join-Path $root $script))
+    if ($mutationSource -notmatch '\$work = New-TestCopy \$root' -or $mutationSource -notmatch 'Remove-TestCopy \$work') {
+        $fail += "$script 缺少独立变异副本或清理"
+    }
+}
+$mutationSource = [IO.File]::ReadAllText((Join-Path $root 'tests/mutate.ps1'))
+if ($mutationSource -notmatch '\$sourcePath = Join-Path \$work ''claunch\.c''' -or $mutationSource -match 'WriteAllText\(\(Join-Path \$root') {
+    $fail += '行为变异必须写副本里的 claunch.c'
+}
+if ($mutationSource -notmatch 'if \(\$LASTEXITCODE -ne 0\) \{ throw' -or $mutationSource -notmatch '\$rc -eq 1 -and \$m.E') {
+    $fail += '行为变异必须检查编译结果和预期断言'
+}
+foreach ($script in 'tests/pixels.ps1', 'tests/mutate.ps1') {
+    if ([IO.File]::ReadAllText((Join-Path $root $script)) -match 'Get-Process\s+claunch\b') {
+        $fail += "$script 禁止扫描并清理同名进程"
+    }
 }
 
 # 70 构建、行为探针、二进制检查用同一套 MSVC。每个脚本仍可单独调用。

@@ -3,7 +3,7 @@
 # 而行为断言最危险的失效形态是「产品坏了它照样绿」——那种绿没法从源码看出来，只能真的把
 # 产品弄坏一次，看测试会不会叫。
 #
-# 每颗变异：改 claunch.c → 重建 → 跑它指定的测试 → 期望 rc!=0 → 还原。
+# 每颗变异从同一份原始源码生成，在独立临时副本内编译和验证。
 # 不进测试门禁（每颗 ~30-40s），按需跑：
 #   pwsh -NoProfile -File tests/mutate.ps1                 # 跑全部
 #   pwsh -NoProfile -File tests/mutate.ps1 -Test pixels    # 只跑 pixels 那几颗
@@ -15,16 +15,7 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)
-$c = 'claunch.c'
-# 开工体检：上一次被强杀（Ctrl+C / 工具超时）时 finally 不会跑，源码就停在变异态。
-# 那种状态下再跑，所有锚点都悄悄错位，「红了」还会被当成「抓住了」——所以先对 HEAD。
-$hNow = (& git -C $root hash-object $c 2>$null | Out-String).Trim()
-$hHead = (& git -C $root rev-parse "HEAD:$c" 2>$null | Out-String).Trim()
-if ($hNow -and $hHead -and $hNow -ne $hHead) {
-    Write-Host "claunch.c 与 HEAD 不一致：上次变异多半没还原（先 git checkout -- $c）"
-    exit 2
-}
-$src = [IO.File]::ReadAllText((Join-Path $root $c))
+. (Join-Path $root 'tools/workcopy.ps1')
 
 # 锚点必须唯一命中：锚点撞了，变异就没落在想改的那一行上。宁可报「锚点了」也不要悄悄改错。
 $muts = @(
@@ -136,72 +127,65 @@ $muts = @(
        Find = '    int vi = c->slot < 0 ? -1 : c->slot + c->applied;'
        Rep = "    for (int i = 0; i < g_nItems; i++) if (!wcmp_(g_items[i].path, path)) return;`n    int vi = c->slot < 0 ? -1 : c->slot + c->applied;" }
 )
-$bad = 0
-$done = 0
-foreach ($m in $muts) {
-    # 比前缀：-Only M3 要能选中「M3 原子替换」。写成 -notcontains 就永远匹配不上，
-    # 工具会安静地一颗都不跑（而这种「什么都没跑」跟「全部通过」在输出上很难分）
-    if ($Only -and -not ($Only | Where-Object { $m.N.StartsWith($_) })) { continue }
-    if ($Test -and $m.T -ne $Test) { continue }
-    # 锚点用 Matches 而不是 Match：`[regex]::Match(...)` 返回的是单个 Match 对象，它的 .Count
-    # 在 PowerShell 里恒为 1——写成那样，**根本没命中的锚点也会被判成「恰好命中 1 处」**，于是
-    # 「变异没改任何字节」被报成「产品被改坏了而测试还是绿的」。这个假红我吃了两颗。
-    # 另一层：仓库是 CRLF，脚本里的多行锚点写出来是 LF——这里按文件的行尾统一锚点。
-    $f = $m.Find
-    if ($src.Contains("`r`n") -and $f.Contains("`n") -and -not $f.Contains("`r")) { $f = $f.Replace("`n", "`r`n") }
-    $n = ([regex]::Matches($src, [regex]::Escape($f))).Count
-    if ($n -ne 1) { Write-Host "SKIP $($m.N)：锚点命中 $n 处（要恰好 1 处）"; continue }
-    if ($m.ContainsKey('Find2')) {
-        $f2 = $m.Find2
-        if ($src.Contains("`r`n") -and $f2.Contains("`n") -and -not $f2.Contains("`r")) { $f2 = $f2.Replace("`n", "`r`n") }
-        if (([regex]::Matches($src, [regex]::Escape($f2))).Count -ne 1) { Write-Host "SKIP $($m.N)：第二锚点没命中"; continue }
+# 保留按前缀筛选的用法，每个前缀在筛完测试类型后仍须匹配至少一项。
+$selected = @($muts | Where-Object { !$Test -or $_.T -eq $Test })
+if ($Only) {
+    $names = foreach ($prefix in $Only) {
+        $matchesForPrefix = @($selected | Where-Object { $_.N.StartsWith($prefix) })
+        if (!$matchesForPrefix.Count) { throw "-Only 未匹配变异 $prefix" }
+        $matchesForPrefix.N
     }
-    $new = $src.Replace($f, $m.Rep)
-    if ($m.ContainsKey('Find2')) { $new = $new.Replace($f2, $m.Rep2) }
-    # 真正的保险：改了等于没改，就是什么都没测
-    if ($new -eq $src) { Write-Host "SKIP $($m.N)：变异没有改动任何字节（锚点与文件对不上）"; continue }
-    $done++
-    Write-Host "== $($m.N) =="
-    try {
-        [IO.File]::WriteAllText((Join-Path $root $c), $new, $utf8)
-        $b = & pwsh -NoProfile -File (Join-Path $root 'build.ps1') 2>&1 | Out-String
-        if ($LASTEXITCODE) { Write-Host "SKIP $($m.N)：变异后编译不过（改坏的不是行为）"; continue }
-        $o = if ($m.T -like 'probes*') {
-            # `probes` 默认跑 seqtest（历史写法）；`probes:cliptest` 指名跑某一个探针。
-            # R112 加 cliptest 时才发现这里把探针名写死了——一条探针拿不到属于自己的变异。
-            $which = if ($m.T.Contains(':')) { $m.T.Split(':')[1] } else { 'seqtest' }
-            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'run.ps1') -Only $which 2>&1 | Out-String
-        } else {
-            & pwsh -NoProfile -File (Join-Path $PSScriptRoot "$($m.T).ps1") 2>&1 | Out-String
-        }
-        $rc = $LASTEXITCODE
-        $hits = @([regex]::Matches($o, '(?m)^FAIL.*') | ForEach-Object { $_.Value })
-        if ($rc -eq 0) {
-            if ($m.ContainsKey('Why')) {
-                Write-Host "ok   $($m.N)：产品不受影响（$($m.Why)）"
-            } else {
-                $bad++
-                Write-Host "FAIL $($m.N)：产品被改坏了，$($m.T) 还是绿的——这条行为没有断言"
-            }
-        } else {
-# 断言之间有重叠：改了 A，红的是 B，那 A 仍然是没牙的。只要求「有红」等于给重叠放行。
-            if ($m.ContainsKey('E') -and -not ($hits | Where-Object { $_ -match [regex]::Escape($m.E) })) {
-                $bad++
-                Write-Host "FAIL $($m.N)：红了，但不是该红的那条（要含「$($m.E)」，实得 $(($hits | Select-Object -First 2) -join ' / ')）"
-            } else {
-                Write-Host "ok   $($m.N)：$($m.T) 红了（$(($hits | Select-Object -First 2) -join ' / ')）"
-            }
-        }
-    } finally {
-        # H1 那种变异会把消息泵卡死：e2e 失败退出后，claunch 孙子进程还在跑，
-        # 而且它握着单实例互斥体——下一颗变异、下一次手跑都跟着奇怪。按路径前缀扫干净，
-        # 只杀临时目录里的那份，不碰用户的 claunch.exe。
-        Get-Process claunch -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$tmp\*" } |
-            ForEach-Object { try { $_.Kill() } catch { } }
-        [IO.File]::WriteAllText((Join-Path $root $c), $src, $utf8)
-        & pwsh -NoProfile -File (Join-Path $root 'build.ps1') *> $null
-    }
+    $selected = @($selected | Where-Object { $_.N -in $names })
 }
-if (-not $done) { Write-Host '没有一颗变异被执行（-Only / -Test 写法不对？）'; exit 1 }
-Write-Host $(if ($bad) { "mutate FAILED: $bad 颗变异没被抓住" } else { "mutate: $done 颗变异全部被抓住" })
-exit $(if ($bad) { 1 } else { 0 })
+if (!$selected.Count) { throw '没有选中变异，请核对 -Test 和 -Only' }
+
+function Edit-Mutation([string]$Text, [string]$Find, [string]$Replacement) {
+    $eol = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $needle = $Find -replace '\r?\n', $eol
+    $n = [regex]::Matches($Text, [regex]::Escape($needle)).Count
+    if ($n -ne 1) { throw "锚点命中 $n 处，预期恰好 1 处" }
+    $result = $Text.Replace($needle, ($Replacement -replace '\r?\n', $eol))
+    if ($result -ceq $Text) { throw '变异未改变源码' }
+    return $result
+}
+
+$bad = 0
+$work = New-TestCopy $root
+try {
+    $sourcePath = Join-Path $work 'claunch.c'
+    $src = [IO.File]::ReadAllText($sourcePath)
+    foreach ($m in $selected) {
+        Write-Host "== $($m.N) =="
+        try {
+            $new = Edit-Mutation $src $m.Find $m.Rep
+            if ($m.ContainsKey('Find2')) { $new = Edit-Mutation $new $m.Find2 $m.Rep2 }
+            [IO.File]::WriteAllText($sourcePath, $new, $utf8)
+            $build = & pwsh -NoProfile -File (Join-Path $work 'build.ps1') 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { throw "变异后编译失败`n$build" }
+            if ($m.T -like 'probes*') {
+                $which = if ($m.T.Contains(':')) { $m.T.Split(':')[1] } else { 'seqtest' }
+                $out = & pwsh -NoProfile -File (Join-Path $work 'tests/run.ps1') -Only $which 2>&1 | Out-String
+            } else {
+                $out = & pwsh -NoProfile -File (Join-Path $work "tests/$($m.T).ps1") 2>&1 | Out-String
+            }
+            $rc = $LASTEXITCODE
+            $hits = @($out -split '\r?\n' | Where-Object { $_ -match '^FAIL' })
+            if ($m.Why) {
+                if ($rc -ne 0) { throw "等价变异意外失败，退出码 $rc`n$out" }
+                Write-Host "ok   $($m.N) $($m.Why)"
+            } elseif ($rc -eq 1 -and $m.E -and ($hits -join "`n").Contains($m.E)) {
+                Write-Host "ok   $($m.N) 命中 $($m.E)"
+            } else {
+                throw "$($m.T) 未命中预期失败「$($m.E)」，退出码 $rc`n$out"
+            }
+        } catch {
+            $bad++
+            Write-Host "FAIL $($m.N) $($_.Exception.Message)"
+        }
+    }
+} finally {
+    Remove-TestCopy $work
+}
+if ($bad) { Write-Host "mutate FAILED: $bad/$($selected.Count)"; exit 1 }
+Write-Host "mutate: $($selected.Count) 项全部符合预期"
+exit 0

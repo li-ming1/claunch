@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R121 分组和滚位收敛完成。复现并修正变异测试干扰工作树及回执误报。
+R122 变异隔离已完成。核对架构条目、段间依赖方向及设置页与滚轮的共用规则。
 
 ## Current Phase
 Phase 3

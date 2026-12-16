@@ -7,7 +7,7 @@
 # 本身也变成一条可执行的断言。
 #
 # 用法（本地与 CI 同一条命令）：
-#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行（95 颗雷：~126 秒）
+#   pwsh -File docs/canary.ps1                  # 默认分 4 片并行
 #   pwsh -File docs/canary.ps1 -Shards 1        # 不分片，便于看完整顺序
 #   pwsh -File docs/canary.ps1 -Only 8,22       # 只跑指定几条
 #
@@ -24,78 +24,12 @@ $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $root = Split-Path -Parent $PSScriptRoot
 $utf8 = New-Object System.Text.UTF8Encoding($false)     # *.c/*.asm/*.md 无 BOM；*.ps1 必须有（不变量 68），所以改 ps1 的雷天然会踩到它
 
-# 分片并行：一轮 89 颗雷 × (拷树 + 跑不变量) 曾是 13 分钟，太贵，于是我曾在某轮只跑单颗雷——
-# 这就是门禁被绕开的标准开端。每片一个子进程、各自一份副本（副本名带 PID，天然隔离），
-# 输出按片分组打印；父进程只验一件事：各片跑到的雷数之和 == 总雷数，否则算漏片/重片。
-if ($Shards -le 0) { $Shards = 4 }   # 默认分片：不分片的 13 分钟会让人开始「挑着跑」
-if ($Shards -gt 1 -and $Shard -lt 0) {
-    # 先把全部子进程拉起来再等：早先写成 ``& pwsh @child``——它同步，四个分片排队跑，
-    # 一点也没快，还白白把「并行」写进了日志。
-    $kids = @()
-    for ($k = 0; $k -lt $Shards; $k++) {
-        $f = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID-$k.txt"
-        # `-WindowStyle Hidden` 起的子进程没有控制台，它会把 Write-Host 写进文件的字节按
-        # **ANSI 代码页（这里 936/GBK）**编码，父进程再按 UTF-8 读 → 中文全变乱码。
-        # 判定逻辑只看 ASCII，所以乱码不报红，只是人看 FAIL 理由时全是问号。
-        # 用 -Command 包一层把子进程的输出编码定成 UTF-8。
-        $onlyArg = if ($Only.Count) { " -Only '$($Only -join ',')'" } else { '' }
-        $cmd = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); & '$(Join-Path $PSScriptRoot 'canary.ps1')' -Shard $k -Shards $Shards$onlyArg"
-        $kids += [pscustomobject]@{ k = $k; f = $f; p = (Start-Process pwsh -ArgumentList @('-NoProfile', '-Command', $cmd) -RedirectStandardOutput $f -RedirectStandardError "$f.err" -PassThru -WindowStyle Hidden) }
-    }
-    $done = 0; $total = -1; $badShard = 0
-    foreach ($kid in $kids) {
-        $kid.p.WaitForExit()
-        if ($kid.p.ExitCode -ne 0) { $badShard++ }
-        $out = @(Get-Content $kid.f -ErrorAction SilentlyContinue)
-        Remove-Item $kid.f, "$($kid.f).err" -Force -ErrorAction SilentlyContinue
-        Write-Host "== 分片 $($kid.k + 1)/$Shards =="
-        $out | Where-Object { $_ -notmatch '^#' } | ForEach-Object { Write-Host $_ }
-        foreach ($l in $out) {
-            if ($l -match '^#DONE (\d+)') { $done += [int]$Matches[1] }
-            if ($l -match '^#TOTAL (\d+)') { $total = [int]$Matches[1] }
-        }
-        if ($kid.p.ExitCode -ne 0) { Write-Host "FAIL: 分片 $($kid.k + 1) 自己报错退出" }
-    }
-    if ($total -lt 0) { Write-Host 'FAIL: 分片没报总雷数（子进程都没跑起来？）'; exit 1 }
-    if ($done -ne $total) {
-        Write-Host "FAIL: 分片漏了或重了——各片共跑了 $done 颗，应有 $total 颗（雷被静默跳过等于门禁不存在）"
-        exit 1
-    }
-    if ($badShard) { Write-Host "canary FAILED: $badShard 个分片内有失败的雷"; exit 1 }
-    Write-Host "canary: $total 颗雷全部能炸（分 $Shards 片并行，门禁有效）"
-    exit 0
-}
-
-# 副本：所有源码与文档（不要 .git、不要产物，也不要 .gitignore 里那几类）。
-# 这里曾写着「仓库不到 1MB，拷一份比写备份/回滚逻辑便宜得多」——然后 tmp/ 里攒了 115MB
-# 探针垃圾（verify/sf1/sf2/size），89 颗雷每颗都在拷它：canary 从 ~2 分钟涨到 8 分钟，
-# 而耗时涨了不会报红，只会让人开始挑着跑。所以下面还带一条体积自检。
-$work = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID"
-$skip = '\\.git\\|\\obj\\|\\bin\\|\\tmp\\|\\.vs\\|\\.vscode\\|\.exe$|\.obj$|\.pdb$|\.ilk$|\.exp$|\.lib$|\.bmp$'
-if (Test-Path $work) { Remove-Item $work -Recurse -Force }
-foreach ($f in @(Get-ChildItem -Path $root -Recurse -File | Where-Object { $_.FullName -notmatch $skip })) {
-    $dst = Join-Path $work $f.FullName.Substring($root.Length + 1)
-    New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
-    Copy-Item $f.FullName $dst
-}
-# 不变量 1（导入表）与 5（体积预算）看的是编译产物。这里以前没有 exe，于是 canary 一律
-# `-SkipBinary`，那两条就永远没雷可种，noCanary 里写着「每颗雷几秒×两条，收益极小」。
-# 于是「小程序」这个卖点的唯一硬约束（99328 距 100000 只剩 672 B）从没被证明拦得住人。
-$workExe = Join-Path $work 'claunch.exe'
-if (Test-Path (Join-Path $root 'claunch.exe')) { Copy-Item (Join-Path $root 'claunch.exe') $workExe }
-$copied = @(Get-ChildItem -Path $work -Recurse -File)
-$copiedMB = [math]::Round((($copied | Measure-Object Length -Sum).Sum / 1MB), 1)
-# 副本应当是「源码 + 文档」量级（~1MB）。爆了就是 skip 规则漏了新的产物目录，
-# 而那不会报红、只会拖慢每一颗雷——耗时没人盯着，人就开始挑着跑。
-if ($copiedMB -gt 8 -or $copied.Count -gt 400) {
-    Write-Host "注意：副本有 $copiedMB MB / $($copied.Count) 个文件，skip 规则可能漏了产物目录（不影响结论，只是每一颗雷都在多拷）" -ForegroundColor Yellow
-}
-$inv = Join-Path $work 'docs/invariants.ps1'
-Set-Location $work
+. (Join-Path $root 'tools/workcopy.ps1')
+$inv = Join-Path $PSScriptRoot 'invariants.ps1'
 
 # Mode：prepend / append / replace / create
 #   prepend/append 不用锚点：文件首尾天然唯一，不写正则也不怕锚点改名
-#   replace 用于必须落在结构体/表格里的雷（锚点是那句原文，改了就报 SKIP 提醒同步）
+#   replace 用于必须落在结构体/表格里的雷（锚点是那句原文，改了就报失败提醒同步）
 $canaries = @(
     @{ N = '2 同名键漏写'; M = 'replace'; F = 'claunch.c'; Find = '    FmtLine(out, L"Cell=%d\r\n", g_cellBase);'; Rep = ''; E = 'Main.Cell' }
     @{ N = '2 跨小节写错'; M = 'replace'; F = 'claunch.c'; Find = 'FmtLine(out, L"[Theme]\r\n");'; Rep = 'FmtLine(out, L"[Main]\r\n");'; E = 'ini key drift' }
@@ -228,6 +162,9 @@ $canaries = @(
 @{ N = '67 探针自带产品副本'; M = 'replace'; F = 'tests/nametest.c'; Find = '#include "../claunch.c"                    // 产品自己的头文件顺序不能被我打乱'; Rep = 'static void NameFromPath(const WCHAR *p, WCHAR *o, int c) { (void)p; (void)o; (void)c; }'; E = '测的是副本' }
 @{ N = '68 ps1 带 BOM'; M = 'create'; F = 'tests/canary_bomless.ps1'; V = 'Write-Host "金丝雀的无 BOM 雷"'; E = '无 BOM 的 .ps1' }
 # 仅有的两颗看编译产物的雷：改的是副本里的 exe 字节，不是源码（种源码跑不出体积/导入表）
+@{ N = '73 变异写回原树'; M = 'replace'; F = 'tests/mutate.ps1'; Find = '$sourcePath = Join-Path $work'; Rep = '$sourcePath = Join-Path $root'; E = '行为变异必须写副本里的 claunch.c' }
+@{ N = '73 变异编译失败跳过'; M = 'replace'; F = 'tests/mutate.ps1'; Find = 'if ($LASTEXITCODE -ne 0) { throw'; Rep = 'if ($LASTEXITCODE -ne 0) { continue'; E = '行为变异必须检查编译结果和预期断言' }
+@{ N = '73 像素测试清理同名进程'; M = 'append'; F = 'tests/pixels.ps1'; V = 'Get-Process claunch'; E = '禁止扫描并清理同名进程' }
 @{ N = '5 体积预算'; M = 'grow';   F = 'claunch.exe'; V = ''; E = 'size budget exceeded' }
 @{ N = '1 导入表与实现同步'; M = 'garble'; F = 'claunch.exe'; V = ''; E = 'import table' }
 )
@@ -252,6 +189,63 @@ foreach ($n in $implNums) {
 
 $unknown = @($Only | Where-Object { $_ -notin $mineNums })
 if ($unknown) { throw "-Only 未知 canary: $($unknown -join ',')" }
+# 同一轮只由父进程保存完整失败清单，其他分片和并行任务各自独立。
+function Write-CanaryFailure([string[]]$Lines) {
+    $log = Join-Path $root "tmp/canary-$PID.log"
+    New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+    Set-Content -LiteralPath $log -Value $Lines
+    Write-Host "失败清单已写入 $log"
+}
+
+# 每片各用独立副本。父进程校验执行总数并汇总失败日志。
+if ($Shards -le 0) { $Shards = 4 }
+if ($Shard -ge $Shards -or $Shard -lt -1) { throw "无效分片 $Shard/$Shards" }
+if ($Shards -gt 1 -and $Shard -lt 0) {
+    # 先把全部子进程拉起来再等：早先写成 ``& pwsh @child``——它同步，四个分片排队跑，
+    # 一点也没快，还白白把「并行」写进了日志。
+    $kids = @()
+    $failures = @()
+    $childScript = $PSCommandPath.Replace("'", "''")
+    for ($k = 0; $k -lt $Shards; $k++) {
+        $f = Join-Path ([IO.Path]::GetTempPath()) "claunch-canary-$PID-$k.txt"
+        # `-WindowStyle Hidden` 起的子进程没有控制台，它会把 Write-Host 写进文件的字节按
+        # **ANSI 代码页（这里 936/GBK）**编码，父进程再按 UTF-8 读 → 中文全变乱码。
+        # 判定逻辑只看 ASCII，所以乱码不报红，只是人看 FAIL 理由时全是问号。
+        # 用 -Command 包一层把子进程的输出编码定成 UTF-8。
+        $onlyArg = if ($Only.Count) { " -Only '$($Only -join ',')'" } else { '' }
+        $cmd = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); & '$childScript' -Shard $k -Shards $Shards$onlyArg"
+        $kids += [pscustomobject]@{ k = $k; f = $f; p = (Start-Process pwsh -ArgumentList @('-NoProfile', '-Command', $cmd) -RedirectStandardOutput $f -RedirectStandardError "$f.err" -PassThru -WindowStyle Hidden) }
+    }
+    $done = 0; $total = -1; $badShard = 0
+    foreach ($kid in $kids) {
+        $kid.p.WaitForExit()
+        if ($kid.p.ExitCode -ne 0) { $badShard++ }
+        $out = @(Get-Content $kid.f -ErrorAction SilentlyContinue)
+        $errLines = @(Get-Content -LiteralPath "$($kid.f).err" -ErrorAction SilentlyContinue)
+        if ($kid.p.ExitCode -ne 0) {
+            $failures += @($out | Where-Object { $_ -match '^FAIL' }) + $errLines
+            $errLines | ForEach-Object { Write-Host $_ }
+        }
+        Remove-Item -LiteralPath $kid.f, "$($kid.f).err" -Force -ErrorAction SilentlyContinue
+        Write-Host "== 分片 $($kid.k + 1)/$Shards =="
+        $out | Where-Object { $_ -notmatch '^#' } | ForEach-Object { Write-Host $_ }
+        foreach ($l in $out) {
+            if ($l -match '^#DONE (\d+)') { $done += [int]$Matches[1] }
+            if ($l -match '^#TOTAL (\d+)') { $total = [int]$Matches[1] }
+        }
+        if ($kid.p.ExitCode -ne 0) { Write-Host "FAIL: 分片 $($kid.k + 1) 自己报错退出" }
+    }
+    if ($failures) { Write-CanaryFailure $failures }
+    if ($total -lt 0) { Write-Host 'FAIL: 分片没报总雷数（子进程都没跑起来？）'; exit 1 }
+    if ($done -ne $total) {
+        Write-Host "FAIL: 分片漏了或重了——各片共跑了 $done 颗，应有 $total 颗（雷被静默跳过等于门禁不存在）"
+        exit 1
+    }
+    if ($badShard) { Write-Host "canary FAILED: $badShard 个分片内有失败的雷"; exit 1 }
+    Write-Host "canary: $total 颗雷全部能炸（分 $Shards 片并行，门禁有效）"
+    exit 0
+}
+
 $bad = 0
 $ran = 0
 $why = @()
@@ -272,7 +266,12 @@ $invoke = {
     # $red[0].GetType() 变成 Object[]、$red -join "`n" 得到 "System.Object[]"，Contains 永远 False。
     @($fail) + @($canaryEx) | Where-Object { $_ }
 }
+$previous = Get-Location
+$work = New-TestCopy $root -IncludeExe
 try {
+$workExe = Join-Path $work 'claunch.exe'
+$inv = Join-Path $work 'docs/invariants.ps1'
+Set-Location -LiteralPath $work
 foreach ($c in $canaries) {
     $idx++
     if ($Only -and ($Only -notcontains ($c.N -split '\s+')[0])) { continue }
@@ -347,26 +346,15 @@ foreach ($c in $canaries) {
     }
 }
 } finally {
-    Set-Location $root
-    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    Set-Location -LiteralPath $previous
+    Remove-TestCopy $work
 }
 Write-Host "#DONE $ran"
 # -Only 写错了一个都跑不了的话，上面的循环会安静地报绿——同一个假绿陷阱换了地方。
 # 分片时空片是正常的，只在「一条都没选中」时才报
 if (-not $ran -and $totalAll -eq 0) { $bad++; Write-Host 'FAIL: 没有一条 canary 被选中执行（-Only 写法不对？）' }
 
-# 失败清单先落盘再看：历史上有一次「24 条全红」是一次性的，而当时我把输出只用
-# Select-Object -Last 1 看了最后一行（还差点被 Select-Object -First 提前掐死进程），
-# 事后完全无法复盘。红的时候原因必须留得住
-$log = Join-Path $root 'tmp/canary-last.log'
-if ($bad) {
-    New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
-    $lines = @($why | Where-Object { $_ })
-    if ($lines.Count -eq 0) { $lines = @('（没有 mine 级条目：-Only 写法不对，或进程在早期就退出了）') }
-    $lines | Set-Content $log
-    Write-Host "（失败清单已写入 $log）"
-}
-elseif (Test-Path $log) { Remove-Item $log -Force -ErrorAction SilentlyContinue }
+if ($bad -and $Shard -lt 0) { Write-CanaryFailure $why }
 
 # 一次红一半以上 = 副本/编译坏了，不是不变量集体腐坏。这两种红的处置方向完全相反：
 # 前者去查门禁自己，后者去改代码——不分开就会被「反正红了」混过去
