@@ -58,13 +58,13 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
-| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH RememberGroupScroll RestoreGroupView SwitchGroup SelectGroup RefreshGroupView` |
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L2 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons` |
-| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw ItemSetText ItemSetGroup RemoveItemAt MoveGroup` |
+| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw ItemSetText ItemSetGroup RemoveItemAt MoveGroup MoveItemToGroup SyncAndSave` |
 | 14 | 撤销 | L3 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop` |
-| 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems` |
+| 15 | 槽位操作 | L3 | 视图槽位的插入/清空/删除与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems DeleteGroup` |
 | 16 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation` |
 | 17 | 配置 I/O | L3 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath` |
 | 18 | 配置 | L3 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig CommitSettings PaletteField kPalKeys PresetPalette` |
@@ -128,7 +128,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
 |---|---|
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
 | 数据 | `g_items g_nItems g_groups g_nGroups g_viewIdx g_viewN g_viewEnd g_viewValid` |
-| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_scrollMemo g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
+| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_dropOn g_oleInit g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_trayIcon g_traySz g_msgTaskbarCreated g_nid` |
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
@@ -260,10 +260,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     零头）——后者算出的终点落在半行上，首行被切开、目标格底部被截断。
 31. `tests/run.ps1` 编译前移除旧 exe，探针必须同时满足编译进程成功结束、产生新 exe、
     运行退出码为零。指定子集时所有名称都须存在。
-32. 撤销快照包含「分组滚动位」：`SnapSave`/`SnapLoad` 把 `g_scrollMemo`（`MAX_GROUPS*4`
-    字节）写进快照。删组会把备忘录整体顺移，快照里没有它就回不去——撤销后切组
-    停在前一个组的滚动位，看着像没撤销。新组由 `AddGroup` 清零，不继承顺移留下的
-    尾巴。`tests/cfgtest.c` 第 10 组用 `UndoCmd()`/`RedoCmd()` 真入口验往返。
+32. `Group.scroll` 保存上次离组或进入搜索前的位置。`SnapSave` 先同步组内实际滚位，
+    再按有效组数保存整组。`SnapLoad` 恢复同一布局。`AddGroup` 将滚位清零。
+    `cfgtest` 验证后台组，`undotest` 验证当前组和未离组时的撤销。
 33. 直启必须带工作目录：`CreateRun` 在调用方没给工作目录时回退到**目标自己的目录**
     （`DirOf`，Explorer 的惯例）；`ShellExecuteW` 兜底带同一个目录。继承本进程的
     CWD 是一类静默错结果：自启时 CWD 是 `System32`，便携程序会在 `System32` 里找
@@ -377,16 +376,14 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     各自补，那正是上一条禁止的形状）。分组同理：`G0=` 空一个就是看不见的页签，
     `AddGroup` 必须落成 `未命名`。
 
-44. 分组顺序变了，它的“上次看到哪”也得跟着变。`g_scrollMemo` 按下标存滚动位；
-    删组那条路已经搬了它（否则剩下的组全继承邻组的滚动位置），拖动排序却只搬
-    `g_groups`——同一个坑的另一半：排完序两组互换滚动位置，切组时跳到别人的位置。
-    凡是重排 `g_groups` 的地方，`g_scrollMemo` 必须按同样的位移搬一次。
+44. 分组重排和删除整体移动 `Group`，组名和滚位一同移动。`MovedGroupIndex` 将同一
+    置换应用到条目和当前组。`RestoreGroupView` 在最终成员表上定位并确保侧栏可见。
 
 45. 视图变了，悬停托管的两样得一起重算。标题栏文字与悬停卡片都在回答“当前这个
     下标里现在是谁”；滚动缓动一拍、Ctrl+滚轮缩放、窗口改尺寸、删组——这四处都会
     在不换悬停下标的前提下把内容换人。若只刷卡片，文字就停在旧条目名上，而回车
     启动的是新条目（`g_hoverText` 的唯一写入点是 `SetHover`，不重算就一定不变）。
-    四处只许走 `RefreshHoverView`（= `UpdateHoverText` + `RefreshCard`）。
+    四处经 `RefreshHoverView` 同步标题与卡片。`RefreshGroupView` 同时刷新托盘与窗口。
     数据变更（增/删/换/互换/清理）另走 `SyncAndSave`（那两样 + 托盘提示 + 重绘 +
     落盘）；拖入文件落到当前组也算——`DropFinish` 只刷卡片就是第三节手搓组合。
 46. 撤销栈是整份状态的快照，不是操作日志。某个入口改了快照里的状态却没 `UndoPush`，
@@ -410,7 +407,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     `group` 再读 `ViewCount`/`ItemAtView` 就拿到旧成员表。`SelectGroup` 在「拖进的
     正是当前组」时早退（不换组就不收尾），所以「过滤视图下把别组条目拖到当前组行」
     这条路没人兜：归属变了、屏幕还是旧排布。裸写 `g_items[].group =` 只准出现在
-    `ItemSetGroup` 体内；`AddItemRaw`/`UndoRestore` 的 `it->group =` 是给刚分配/
+    `ItemSetGroup` 体内；`AddItemRaw`/`SnapLoad` 的 `it->group =` 是给刚分配/
     刚恢复的槽赋值，各自随后 `ViewDirty()`。
 49. 模态框的键盘闭环靠 `IsDialogMessage`（`RunModal` 里 `!tabNav || IsDialogMessageW`）：
     Tab 换焦点、回车点默认按钮、Esc 发 `WM_COMMAND(IDCANCEL)`，全在它肚子里。
@@ -442,15 +439,9 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     这条只能做形状门禁：本机只有一块 96dpi 屏，而 `WM_DPICHANGED` 的 `lParam` 是进程内
     `RECT*`，跨进程塞不进去。
 
-54. 滚位是「行高中子 × 内容长度」的派生量，两处写点都要重算：
-    - `UpdateCell()`：换栅格（改单元格大小 / 改窗宽 / 换 DPI）后行高变了，旧滚位停在
-      旧行高的中间 → 顶行被切一半，鼠标往下指永远是错位的一行，得盲滚一格才对齐。
-      `g_scroll = g_scroll / RowPitch() * RowPitch();` 往下对齐到新行高。
-    - `ItemSetGroup()`：把条目挪出当前组（删组重编号、拖去别组）后视图变短、滚动上限
-      变小，旧滚位没人收 → 整屏空白，要自己滚回去才看得见东西。和 `ViewDirty()` 一起收钳。
-    两条都由 `tests/seqtest.c` 的随机操作序列守着（它不看画面，但「滚位不是行高的整数倍」
-    与「滚位越过滚动上限」都是纯算术事实）。`UpdateCell` 那条单靠 52 的成对检查发现不了：
-    `OnSize` 里那一对只保证「收到尺寸就收钳」，收钳到一个非整行倍的位置仍然是错的。
+54. `UpdateCell` 在行距变化时对齐滚位。`ItemSetGroup` 只写归属并作废缓存，
+    逐条改号时可能出现临时空组。换组、重排、删组与槽位命令在归属确定后再钳制，
+    由 `seqtest` 和 `undotest` 核对整行、上限和操作前后的位置。
 
 55. 真机门禁不得抢占用户的桌面。以前的画面门禁会 `SetCursorPos` 把鼠标拽走、用
     `IDM_TRAY_SHOW` 抢前台——测的东西是对的，代价是人还在打字就跳出一个大窗口、
@@ -466,7 +457,7 @@ L7 入口        崩溃取证 · 程序入口 · 无 CRT 入口
     多行、指针返回、带调用约定或签名末尾注释的定义。缺失或同名重复定义直接失败。
 57. 滚位只有一套对齐口径。`RowPitch()` 是 `g_cell + g_gap`，而 `g_cell` 由列数反推——
     每拉一下窗宽行距就变，于是「行距的整数倍」这个口径同时过期在**三份**副本上：当前值
-    `g_scroll`、缓动目标 `g_scrollTo`、切组备忘 `g_scrollMemo[]`（撤销快照里存的也是备忘）。
+    `g_scroll`、缓动目标 `g_scrollTo`、切组备忘 `Group.scroll`（撤销快照里存的也是备忘）。
     54 条以前只有 `UpdateCell` 对齐了当前值，于是「拉宽窗口 → 切到另一组 / Ctrl+Z」会把
     旧行距的滚位原样恢复回来：首行被切掉一截，而且滚轮步长也是行距的整数倍，怎么滚都
     平移不掉这个偏移（只有滚回 0 才消失）。现在口径只有 `AlignScrolls()` 一个实现，

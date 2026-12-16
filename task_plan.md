@@ -4,7 +4,7 @@
 保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
 
 ## Next Step
-R120 三类落位收敛完成。验证分组滚位与撤销、批量重编号、变异隔离。
+R121 分组和滚位收敛完成。复现并修正变异测试干扰工作树及回执误报。
 
 ## Current Phase
 Phase 3

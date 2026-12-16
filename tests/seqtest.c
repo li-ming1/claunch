@@ -75,8 +75,8 @@ static void CheckAll(void)
     // I：切组备忘里存的也是滚位，会被原样恢复成 g_scroll——它也得是行距整数倍。
     // 只查当前及之前的组：新组的 0 天然合法
     for (int i = 0; i < g_nGroups && i < MAX_GROUPS; i++)
-        if (g_scrollMemo[i] % RowPitch()) {
-            Chk(FALSE, "切组备忘里的滚位不在行边界上", i, g_scrollMemo[i]);
+        if (g_groups[i].scroll % RowPitch()) {
+            Chk(FALSE, "切组备忘里的滚位不在行边界上", i, g_groups[i].scroll);
             break;
         }
     if (g_scroll % RowPitch())
@@ -229,7 +229,7 @@ static void DoOp(int op)
                    ARGS_POOL[RndInt(NARGS)], ARGS_POOL[RndInt(NARGS)]);
         break;
     case 3:                                 // 改组号（R69 的写入口）
-        if (g_nItems) ItemSetGroup(i, RndInt(g_nGroups));
+        if (g_nItems) MoveItemToGroup(i, RndInt(g_nGroups));
         break;
     case 4:                                 // 改文本（名字/路径影响 g_viewEnd）
         // 按产品协议成对用：名字/路径/提示一改就得重算视图（R73 的 dialog 路径、

@@ -160,16 +160,12 @@ int main(void)
         g_slots = g_cols * Rows();                  // 可视格数缓存的唯一出处是 Layout，探针里手投
         g_curGroup = 5;
         ViewDirty();                                // 视图缓存是脏标记：“当前组换到 5”不会自己失效
-        for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = 0;
-        g_scroll = g_scrollMemo[5] = ScrollMax();   // 当时停在底
+        for (int i = 0; i < MAX_GROUPS; i++) g_groups[i].scroll = 0;
+        g_scroll = g_scrollTo = ScrollMax();         // 刚滚到底，尚未离组，备忘仍为零
         int want = g_scroll;
         Chk(want > 0, "夹具没造出格子滚位（ScrollMax 为 0）");
 
-        UndoPush();
-        // 删掉当前组的那一下：当前组顺移到 0，格子滚位也跟着取 0 组的备忘
-        g_curGroup = 0;
-        g_scroll = g_scrollMemo[0] = 0;
-
+        DeleteGroup(5);
         Chk(UndoPop() == TRUE, "删组后撤销失败");
         Chk(g_curGroup == 5, "撤销没把当前组换回来");
         Chk(g_scroll == want, "格子滚位没按当前组的备忘重投（停在上一组的位置）");
@@ -177,6 +173,34 @@ int main(void)
         RECT r = GroupRect(5);
         Chk(g_grpScroll > 0 && r.top >= g_titleH && r.bottom <= g_ch,
             "侧栏没把撤销回来的当前组滚进视野");
+
+        g_scroll = g_scrollTo = want;
+        MoveGroup(5, 1);
+        Chk(g_curGroup == 1 && g_scroll == want && g_scrollTo == want, "重排分组使当前滚位回顶");
+        g_scroll = g_scrollTo = want;
+        DeleteGroup(0);
+        Chk(g_curGroup == 0 && g_scroll == want && g_scrollTo == want, "删掉前面的组使当前滚位回顶");
+        SelectGroup(1);
+        SelectGroup(0);
+        Chk(g_scroll == want, "删组后切走再切回丢失滚位");
+
+        g_scroll = g_scrollTo = want;
+        SelectGroup(1);
+        DeleteGroup(1);
+        SelectGroup(0);
+        Chk(g_scroll == want, "删组后保留组的滚位丢失");
+        SelectGroup(1);
+        MoveGroup(0, 2);
+        SelectGroup(2);
+        Chk(g_scroll == want, "后台组重排后滚位串组");
+
+        OnChar(L'z');               // 没有匹配，搜索投影回到顶部
+        Chk(g_scroll == 0 && g_filter[0], "搜索夹具没有回顶");
+        UndoPush();
+        Chk(UndoPop() && !g_filter[0] && g_scroll == want, "搜索滚位污染组内快照");
+        SelectGroup(1);
+        DeleteGroup(1);             // 当前组被删，跟随紧邻的有内容的组
+        Chk(g_curGroup == 1 && g_scroll == want && g_scrollTo == want, "删组后没恢复接替组的滚位");
     }
 
     DeleteFileW(g_ini);

@@ -297,7 +297,10 @@ typedef struct {
     WCHAR tip[96];         // 冷：仅悬停文字
 } Item;
 
-typedef struct { WCHAR name[48]; } Group;
+typedef struct {
+    WCHAR name[48];
+    int scroll;             // 组内滚位随组移动，只进内存快照
+} Group;
 
 // 字段宽度只在 Item/Group 里声明一次，其余全部派生。R112 把它提到所有使用者之前：
 // ClipItem（剪贴板载荷，在 L311）、快照的三处布局算式（算长/写/读）、行缓冲都靠它。
@@ -306,6 +309,7 @@ typedef struct { WCHAR name[48]; } Group;
 #define SZ_ITEM_PATH  ((int)sizeof(((Item *)0)->path))
 #define SZ_ITEM_ARGS  ((int)sizeof(((Item *)0)->args))
 #define SZ_ITEM_TIP   ((int)sizeof(((Item *)0)->tip))
+#define SZ_GROUP      ((int)sizeof(Group))
 #define SZ_GROUP_NAME ((int)sizeof(((Group *)0)->name))
 
 // UndoPush 的快照布局按字节宽硬编码（name=96 / args=384 / tip=192 / 组名=96）：
@@ -389,7 +393,7 @@ static WCHAR g_filter[24];   // 名称搜索过滤词（瞬态，不持久化）
 static int  g_scroll = 0;       // 格子区滚动（像素）：布局权威值，命中/绘制直读
 static int  g_scrollTo = 0;     // 滚动缓动终点：滚轮/翻页改它，TIMER_SCROLL 每拍收敛 g_scroll
 static int  g_grpScroll = 0;    // 侧栏滚动（像素）
-static int  g_scrollMemo[MAX_GROUPS];   // 每个分组各自的格子滚动位：切组时保存/恢复
+
 
 static int  g_hoverCell = -1, g_hoverGroup = -1, g_hoverBtn = 0; // btn: 1 钉 2 关 3 设置
 static WCHAR g_hoverText[80];
@@ -489,8 +493,6 @@ static void InvalidateCell(int vi);
 static int  Rows(void);
 static int  TargetGroup(void);
 static void UpdateBtnRects(void);
-static BOOL  UpdateHoverText(void);
-static void RefreshCard(void);
 static void RefreshHoverView(void);   // 视图变了：悬停文字与卡片一起重算
 static void ClearFilter(void);    // 撤销恢复时清瞬态过滤（定义在过滤区）
 static void UpdateTrayTip(void);
@@ -972,7 +974,7 @@ static void AlignScrolls(void)
     int p = RowPitch();
     g_scroll = g_scroll / p * p;
     g_scrollTo = g_scroll;       // 正在缓动的目标也得落在行上
-    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;
+    for (int i = 0; i < g_nGroups; i++) g_groups[i].scroll = g_groups[i].scroll / p * p;
 }
 
 static int Rows(void)
@@ -1197,25 +1199,46 @@ static void EnsureGroupVisible(int gi)
     ClampGrpScroll();
 }
 
-// 切换到指定分组（点击和滚轮共用）
+// 搜索投影跨组。进入搜索前、切组和拍快照时记住组内实际滚位。
+static void RememberGroupScroll(void)
+{
+    if (!g_filter[0] && g_curGroup >= 0 && g_curGroup < g_nGroups) {
+        int pitch = RowPitch();
+        g_groups[g_curGroup].scroll = g_scroll / pitch * pitch;
+    }
+}
+
+// 组号与数据已经稳定后再重投，缓动目标和侧栏可见性随当前组重置。
+static void RestoreGroupView(void)
+{
+    ViewDirty();
+    g_scroll = g_scrollTo = g_nGroups ? g_groups[g_curGroup].scroll : 0;
+    ClampScroll();
+    EnsureGroupVisible(g_curGroup);
+}
+
+static void RefreshGroupView(void)
+{
+    RefreshHoverView();
+    UpdateTrayTip();
+    InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
+// 只切换模型和布局。数据命令会自行刷新显示，避免中途重绘。
+static BOOL SwitchGroup(int gi)
+{
+    if (gi < 0 || gi >= g_nGroups || gi == g_curGroup) return FALSE;
+    RememberGroupScroll();
+    g_curGroup = gi;
+    RestoreGroupView();
+    return TRUE;
+}
+
 static void SelectGroup(int gi)
 {
-    if (gi < 0 || gi >= g_nGroups || gi == g_curGroup) return;
-    // 滚动位备忘的写入边界：g_curGroup 理论上恒在 [0, MAX_GROUPS)，
-    // 这里再收一道——数组写越界没有第二次机会
-    if (g_curGroup >= 0 && g_curGroup < MAX_GROUPS)
-        g_scrollMemo[g_curGroup] = g_scroll;    // 记住离开时的滚动位
-    g_curGroup = gi;
-    ViewDirty();
-    g_scroll = g_scrollMemo[gi];            // 恢复目标组上次的滚动位
-    g_scrollTo = g_scroll;                  // 切组瞬时定位：缓动不跨组内容
-    ClampScroll();                          // 内容可能变了：钳回范围
-    EnsureGroupVisible(gi);
-    UpdateHoverText();
-    InvalidateRect(g_hwnd, NULL, FALSE);   // 标题/侧栏/格子全区都变（原三个分区矩形的并集就是全窗）
-    RefreshCard();          // 视图换了：同一悬停格对应的条目可能变了，卡片重锚
+    if (!SwitchGroup(gi)) return;
+    RefreshGroupView();
     UpdateWindow(g_hwnd);   // 滚轮连发时 WM_PAINT 会被消息饿死，立即同步重绘
-    UpdateTrayTip();        // 托盘提示带当前分组名：切组后悬停信息同步
 }
 
 static RECT GroupRect(int i)
@@ -1811,14 +1834,10 @@ static void EnsureIcon(int i)
 }
 
 // ---------------------------------------------------------------- 条目与分组
-// 条目/分组数据变化后的统一收尾：悬停文字重算、卡片重锚、整窗重绘、落盘。
-// 所有数据变更路径共用这一套收尾，新增写数据的路径也必须走它
+// 内容改变时刷新视图与托盘，再提交配置。纯切组只更新显示。
 static void SyncAndSave(void)
 {
-    UpdateHoverText();
-    RefreshCard();
-    UpdateTrayTip();        // 提示文本是状态的派生视图（当前分组名等）：收尾时一并重算
-    InvalidateRect(g_hwnd, NULL, FALSE);
+    RefreshGroupView();
     SaveConfig();
 }
 
@@ -1882,19 +1901,30 @@ static void NameFromPath(const WCHAR *path, WCHAR *out, int cch)
     }
 }
 
-// 条目换组的唯一写入口：归属变了，视图缓存就得作废。视图是按组过滤出来的表，
-// 先改 group 再读 ViewCount/ItemAtView 会拿到旧成员表；而 SelectGroup 在
-// 「拖进的正是当前组」时早退（不换组就不收尾），兜不住这一手——过滤视图下把
-// 别组的条目拖到当前组行上正好走这条路（拖完屏幕上还是旧排布）
+// 写归属立即作废视图。批量改号期间成员表不完整，滚位由整个命令结束时钳制。
 static void ItemSetGroup(int ii, int group)
 {
     if (ii < 0 || ii >= g_nItems) return;
     g_items[ii].group = group;
     ViewDirty();
-    // 换组会改变当前组的成员数，而滚动上限是成员数的函数：条目被拖走/删组重编号
-    // 后视图变短，旧滚位就悬在内容上方（整屏空白，得自己滚回去才看得见东西）。
-    // R64/R68 的规矩在这里同样是“换内容→重算派生”，只是派生的第二样是滚位
+}
+
+// 侧栏接收一格。搜索结果可能来自别组，拖到当前组时也要刷新。
+static BOOL MoveItemToGroup(int ii, int group)
+{
+    if (ii < 0 || ii >= g_nItems || group < 0 || group >= g_nGroups || g_items[ii].group == group) return FALSE;
+    UndoPush();
+    ItemSetGroup(ii, group);
     ClampScroll();
+    SwitchGroup(group);
+    for (int v = 0; v < ViewCount(); v++) {
+        if (ItemAtView(v) == ii) {
+            ScrollCellIntoView(v);
+            break;
+        }
+    }
+    SyncAndSave();
+    return TRUE;
 }
 
 static void RemoveItemAt(int k)
@@ -1907,38 +1937,32 @@ static void RemoveItemAt(int k)
     ViewDirty();
 }
 
-// 侧栏分组重排：把第 from 组移到 to 位，中间顺移。
-// 条目的 group 编号与被移动组跨越的区间一起平移，当前组跟着走——
-// 否则组序变了、条目还挂在旧编号上
+// 同一个置换同时作用于条目和当前分组。
+static int MovedGroupIndex(int group, int from, int to)
+{
+    if (group == from) return to;
+    if (from < group && group <= to) return group - 1;
+    if (to <= group && group < from) return group + 1;
+    return group;
+}
+
 static void MoveGroup(int from, int to)
 {
     if (from < 0 || to < 0 || from >= g_nGroups || to >= g_nGroups || from == to) return;
     UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次
     Group tmp = g_groups[from];
-    // 滚位备忘录跟着分组走，不跟着行号走。删组那条路已经搬了 memo，这里是同一个
-    // 坑的另一半：漏了它，拖动排序后两组就互换了“上次看到哪”，切组时跳到别人的位置
-    int memo = g_scrollMemo[from];
-    if (from < to) {
+    if (from < to)
         memmove(&g_groups[from], &g_groups[from + 1], (size_t)(to - from) * sizeof(Group));
-        memmove(&g_scrollMemo[from], &g_scrollMemo[from + 1],
-                (size_t)(to - from) * sizeof g_scrollMemo[0]);
-    } else {
+    else
         memmove(&g_groups[to + 1], &g_groups[to], (size_t)(from - to) * sizeof(Group));
-        memmove(&g_scrollMemo[to + 1], &g_scrollMemo[to],
-                (size_t)(from - to) * sizeof g_scrollMemo[0]);
-    }
     g_groups[to] = tmp;
-    g_scrollMemo[to] = memo;
     for (int i = 0; i < g_nItems; i++) {
-        int g = g_items[i].group;
-        if (g == from) ItemSetGroup(i, to);
-        else if (from < to && g > from && g <= to) ItemSetGroup(i, g - 1);
-        else if (from > to && g >= to && g < from) ItemSetGroup(i, g + 1);
+        int group = MovedGroupIndex(g_items[i].group, from, to);
+        if (group != g_items[i].group) ItemSetGroup(i, group);
     }
-    if (g_curGroup == from) g_curGroup = to;
-    else if (from < to && g_curGroup > from && g_curGroup <= to) g_curGroup--;
-    else if (from > to && g_curGroup >= to && g_curGroup < from) g_curGroup++;
+    g_curGroup = MovedGroupIndex(g_curGroup, from, to);
     ViewDirty();
+    ClampScroll();
     SyncAndSave();
 }
 
@@ -1960,9 +1984,9 @@ static BYTE *SnapSave(void)
 {
     int nb = 0;
     for (int i = 0; i < g_nItems; i++) if (g_items[i].path[0]) nb++;
-    // 布局：3 个 int（nItems/nGroups/curGroup）+ 组名数组 + 每条目 2 字节头
+    // 布局：3 个 int（nItems/nGroups/curGroup）+ 分组数组 + 每条目 2 字节头
     //（内容标志+组号），非空条目再带 name/path/args/tip 全部文本
-    int size = 12 + MAX_GROUPS * 4 + g_nGroups * SZ_GROUP_NAME + g_nItems * 2
+    int size = 12 + g_nGroups * SZ_GROUP + g_nItems * 2
              + nb * (SZ_ITEM_NAME + SZ_ITEM_PATH + SZ_ITEM_ARGS + SZ_ITEM_TIP);
     BYTE *base = (BYTE *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size);
     if (!base) return NULL;             // 分配失败：本次操作不进撤销，功能降级不影响主流程
@@ -1970,8 +1994,9 @@ static BYTE *SnapSave(void)
     *(int *)w = g_nItems;   w += 4;
     *(int *)w = g_nGroups;  w += 4;
     *(int *)w = g_curGroup; w += 4;
-    for (int i = 0; i < MAX_GROUPS; i++) { *(int *)w = g_scrollMemo[i]; w += 4; }   // 滚动位也是状态
-    for (int i = 0; i < g_nGroups; i++) { memcpy(w, g_groups[i].name, SZ_GROUP_NAME); w += SZ_GROUP_NAME; }
+    RememberGroupScroll();
+    memcpy(w, g_groups, (size_t)g_nGroups * SZ_GROUP);
+    w += g_nGroups * SZ_GROUP;
     for (int i = 0; i < g_nItems; i++) {
         *w++ = g_items[i].path[0] ? 1 : 0;
         *w++ = (BYTE)g_items[i].group;
@@ -2038,8 +2063,9 @@ static void SnapLoad(const BYTE *r)
         g_nGroups = 0;
         g_curGroup = 0;
     }
-    for (int i = 0; i < MAX_GROUPS; i++) { g_scrollMemo[i] = *(const int *)r; r += 4; }   // 否则撤销后切组会停在邻组的滚动位
-    for (int i = 0; i < g_nGroups; i++) { memcpy(g_groups[i].name, r, SZ_GROUP_NAME); r += SZ_GROUP_NAME; }
+    g_curGroup = ClampGroup(g_curGroup);
+    memcpy(g_groups, r, (size_t)g_nGroups * SZ_GROUP);
+    r += g_nGroups * SZ_GROUP;
     for (int i = 0; i < g_nItems; i++) {
         BOOL has = *r++ != 0;
         int grp = *r++;
@@ -2053,24 +2079,9 @@ static void SnapLoad(const BYTE *r)
             memcpy(it->tip, r, SZ_ITEM_TIP);   r += SZ_ITEM_TIP;
         }
     }
-    ClearFilter();          // 状态整体回退：瞬态过滤一并清掉
-    ViewDirty();
-    // 当前组会被换回来（删组/换组操作后撤销）：滚位、侧栏、悬停、托盘、卡片全得按
-    // “刚切到这一组”重投。少了这一投就是一组静默错位——格子沿用上一组的滚位、
-    // 侧栏没把这组滚进视野（当前组高亮在屏外）、提示写着别的组名
-    if (g_curGroup >= 0 && g_curGroup < MAX_GROUPS) {
-        g_scroll   = g_scrollMemo[g_curGroup];
-        g_scrollTo = g_scroll;          // 瞬时定位：缓动不跨组内容
-    }
-    // 快照是行距变之前拍的：备忘里的值可能还是旧行距的整数倍。恢复前先对齐，
-    // 否则撤销一次就把“半行滚位”重新栽回来（R88 与 UpdateCell 同一处根因）
-    AlignScrolls();
-    ClampScroll();
-    ClampGrpScroll();
-    EnsureGroupVisible(g_curGroup);
-    UpdateHoverText();
-    RefreshCard();          // 悬停格对应的条目可能整批换了
-    UpdateTrayTip();        // 托盘提示带当前分组名
+    g_filter[0] = 0;        // 整体恢复只刷新最终视图，避免清过滤时提前刷新一遍
+    AlignScrolls();         // 快照可能使用了旧行距
+    RestoreGroupView();
     SyncAndSave();
 }
 
@@ -2236,7 +2247,7 @@ static int AddGroup(const WCHAR *name)
 {
     if (g_nGroups >= MAX_GROUPS) return -1;
     GroupSetName(g_nGroups, name);
-    g_scrollMemo[g_nGroups] = 0;   // 新组从顶上开：不清就继承删组顺移留下的尾巴
+    g_groups[g_nGroups].scroll = 0;
     return g_nGroups++;
 }
 
@@ -2250,20 +2261,21 @@ static void DeleteGroup(int i)
     }
     if (i + 1 < g_nGroups) {
         memmove(&g_groups[i], &g_groups[i + 1], (size_t)(g_nGroups - i - 1) * sizeof(Group));
-        // 滚动位备忘录跟着分组顺移：否则删掉一组后，剩下的组全继承邻组的滚动位置
-        memmove(&g_scrollMemo[i], &g_scrollMemo[i + 1],
-                (size_t)(MAX_GROUPS - i - 1) * sizeof g_scrollMemo[0]);
     }
     g_nGroups--;
     for (int k = 0; k < g_nItems; k++)
         if (g_items[k].group > i) ItemSetGroup(k, g_items[k].group - 1);
-    // 当前组跟着编号平移走：否则删掉前面的组后，视图会莫名跳到别的组
-    if (g_curGroup > i) g_curGroup--;
-    g_curGroup = ClampGroup(g_curGroup);
-    ViewDirty();
-    ClampScroll();
-    ClampGrpScroll();    // 分组少了：侧栏滚动位也要收（不收就停在越界位，列表整排画到窗上方＝看着像分组全没了）
-    RefreshHoverView();  // 视图/分组列表变了：悬停文字与卡片都要重算
+    if (g_curGroup == i && !g_filter[0]) {
+        g_curGroup = ClampGroup(i);
+        RestoreGroupView();
+    } else {
+        if (g_curGroup > i) g_curGroup--;
+        g_curGroup = ClampGroup(g_curGroup);
+        ViewDirty();
+        ClampScroll();
+        ClampGrpScroll();
+    }
+    SyncAndSave();
 }
 
 // 默认落组：第一分组；一个分组都没有时兜底建“常用”（删光后拖入仍可落）
@@ -5432,7 +5444,6 @@ static void ShowGroupMenu(int gi)
         }
     } else if (cmd == IDM_GRP_DEL) {
         DeleteGroup(gi);
-        SyncAndSave();       // 悬停行可能随删组失效：统一收尾重算（原手滚缺 UpdateHoverText）
     } else if (cmd == IDM_GRP_NEW) {
         NewGroup();
     }
@@ -6163,17 +6174,7 @@ static BOOL OnLButtonUp(void)
     if (!wasDrag) {
         LaunchView(from);
     } else if (toGrp >= 0) {               // 拖到侧栏分组行抬起：条目换组（外部落组同款语义）
-        int fi = ItemAtView(from);
-        if (fi >= 0 && toGrp != g_items[fi].group) {
-            UndoPush();
-            ItemSetGroup(fi, toGrp);
-            SelectGroup(toGrp);            // 视图跟过去：拖到哪组看哪组（内部含全套收尾）
-            for (int v = 0; v < ViewCount(); v++)   // 条目新位置滚进可视区，落在哪看得见
-                if (ItemAtView(v) == fi) { ScrollCellIntoView(v); break; }
-            // SelectGroup 在「拖进的正是当前组」时早退（不换组就不收尾），
-            // 而这一拖恰是内容换了：统一收尾靠它兜住
-            SyncAndSave();
-        } else {
+        if (!MoveItemToGroup(ItemAtView(from), toGrp)) {
             InvalidateCell(from);          // 原组落回：只擦源格与目标行高亮
             InvalidateGroup(toGrp);
         }
@@ -6376,6 +6377,7 @@ static void OnChar(WPARAM w)
     if (w >= '1' && w <= '9' && !g_filter[0]) return;   // 空过滤时数字键归 WM_KEYDOWN 快速启动
     int n = (int)wlen_(g_filter);
     if (n >= 20 || (n == 19 && w >= 0xD800 && w <= 0xDBFF)) return;   // 满了；或最后一位放不下整对（截在代理中间同上）
+    if (!n) RememberGroupScroll();
     g_filter[n++] = (WCHAR)w;
     g_filter[n] = 0;
     g_flashAt = 0;                                // 开始打字：搜索 supersede 启动反馈
@@ -6435,7 +6437,11 @@ static int DropFinish(HWND h, const DropCtx *c)
         return 0;
     }
     ViewDirty();
-    if (c->group >= 0) SelectGroup(c->group);
+    if (c->group >= 0) {
+        SwitchGroup(c->group);
+        SyncAndSave();
+        return c->applied;
+    }
     SaveConfig();
     ClampScroll();
     RefreshHoverView();                    // 落点那格可能换了目标：文字与卡片一起刷（只刷卡片会把标题停在旧条目名上）

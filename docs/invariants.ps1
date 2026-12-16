@@ -307,22 +307,22 @@ if (-not $built.Count -or -not $done.Count) {
 #    的一一对应。两边都是手写字节流，改一边忘了另一边编译器不报——读短了是静默
 #    截断，读长了是堆越界。宽度名字由 sizeof 派生（SZ_*），这里只比两侧用到的
 #    名字序列（含 memcpy 与指针推进），顺序或宽度不一致当场红。
-$wb = Get-Body SnapSave
-$rb = Get-Body SnapLoad
+$snapSaveBody = Get-Body SnapSave
+$snapLoadBody = Get-Body SnapLoad
 $tok = { param($t) @([regex]::Matches($t, '\bSZ_[A-Z_]+\b|\bMAX_PATH\b') |
                     ForEach-Object { $_.Value }) }
-$wi = $wb.IndexOf('memcpy'); $ri = $rb.IndexOf('memcpy')
+$wi = $snapSaveBody.IndexOf('memcpy'); $ri = $snapLoadBody.IndexOf('memcpy')
 if ($wi -lt 0 -or $ri -lt 0) {
     $fail += '撤销快照扫描不到 memcpy（结构变了？）'
 } else {
     # 只比 memcpy 之后的宽度名序列（前面的算长表达式是同一个列表的另一遍）
-    $w = & $tok $wb.Substring($wi)
-    $r = & $tok $rb.Substring($ri)
+    $w = & $tok $snapSaveBody.Substring($wi)
+    $r = & $tok $snapLoadBody.Substring($ri)
     if (($w -join ' ') -ne ($r -join ' ')) {
         $fail += "撤销快照读写不同构：写[$($w -join ' ')] 读[$($r -join ' ')]"
     }
     # 算长表达式必须把写进快照的每种宽度都算上，否则分配短一截 = 堆越界
-    $sizeLine = [regex]::Match($wb, 'int size = [^;]+;').Value
+    $sizeLine = [regex]::Match($snapSaveBody, 'int size = [^;]+;').Value
     foreach ($n in @($w | Sort-Object -Unique)) {
         if ($sizeLine -notmatch "\b$n\b") { $fail += "撤销快照算长表达式漏了 $n（分配会短一截）" }
     }
@@ -805,26 +805,22 @@ $rp = Join-Path $root 'tests/run.ps1'
 if (!(Test-Path $rp)) {
     $fail += '找不到 tests/run.ps1（探针门禁本体）'
 } else {
-    $rb = [IO.File]::ReadAllText($rp)
-    if ($rb -notmatch 'Remove-Item -LiteralPath \$exe') {
+    $runnerSource = [IO.File]::ReadAllText($rp)
+    if ($runnerSource -notmatch 'Remove-Item -LiteralPath \$exe') {
         $fail += 'run.ps1 编译前没删旧 exe：编译失败时会拿陈旧二进制报绿'
     }
-    if ($rb -notmatch '\.ExitCode\s*-ne\s*0' -or $rb -notmatch 'Test-Path -LiteralPath \$exe -PathType Leaf') {
+    if ($runnerSource -notmatch '\.ExitCode\s*-ne\s*0' -or $runnerSource -notmatch 'Test-Path -LiteralPath \$exe -PathType Leaf') {
         $fail += 'run.ps1 必须检查编译退出码和探针产物'
     }
 }
-# 32 撤销快照必须带「分组滚动位」：删组会整体顺移 g_scrollMemo，快照漏存它，
-#    Ctrl+Z 就回不到原样（切组停在前一个组的滚动位，看着像撤销没生效）。
-if ($src -notmatch 'int size = 12 \+ MAX_GROUPS \* 4 \+') {
-    $fail += '撤销快照长度没算上 g_scrollMemo（12 字节头后应是 MAX_GROUPS*4 的滚动位）'
+# 32 快照按实际组数保存整组。拍摄前同步当前滚位，搜索时沿用进入前的记录。
+if ($snapSaveBody -notmatch 'RememberGroupScroll\(\);\s*memcpy\(w, g_groups, \(size_t\)g_nGroups \* SZ_GROUP\)') {
+    $fail += 'SnapSave 没同步当前滚位并保存整组'
 }
-if ($src -notmatch '\*\(int \*\)w = g_scrollMemo\[i\]; w \+= 4;') {
-    $fail += 'SnapSave 没把 g_scrollMemo 写进快照'
+if ($snapLoadBody -notmatch 'memcpy\(g_groups, r, \(size_t\)g_nGroups \* SZ_GROUP\)') {
+    $fail += 'SnapLoad 没从快照恢复分组和滚位'
 }
-if ($src -notmatch 'g_scrollMemo\[i\] = \*\(const int \*\)r; r \+= 4;') {
-    $fail += 'SnapLoad 没从快照恢复 g_scrollMemo'
-}
-if ($src -notmatch 'g_scrollMemo\[g_nGroups\] = 0;') {
+if ((Get-Body AddGroup) -notmatch 'g_groups\[g_nGroups\]\.scroll = 0;') {
     $fail += 'AddGroup 没清零新组的滚动位（会继承删组顺移留下的尾巴）'
 }
 # 33 直启必须带工作目录：`CreateRun` 在调用方没给时回退到目标自己的目录，shell 兜底
@@ -960,12 +956,11 @@ $gsnBody = Get-Body GroupSetName
 if ($gsnBody -notmatch 'L"未命名"') {
     $fail += 'GroupSetName 允许空分组名（G0= 留空就是一个看不见的页签）'
 }
-# 44 滚位备忘录 g_scrollMemo 按分组号存“这一组上次看到哪”。删组那条路已经搬了
-#    memo（R？的注释写着“否则剩下的组全继承邻组的滚动位置”），拖动排序却只搬
-#    g_groups——同一个坑的另一半：排完序两组就互换了滚动位置，切组时跳到别人的位置
+# 44 组名和滚位一起移动，组号变换由当前组与条目共用。
 $mgBody = Get-Body MoveGroup
-if ($mgBody -notmatch 'g_scrollMemo\[from\]' -or $mgBody -notmatch 'g_scrollMemo\[to\] = memo') {
-    $fail += 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo（拖动排序后两组互换滚动位置）'
+if ($mgBody -notmatch 'g_groups\[to\] = tmp;' -or
+    $mgBody -notmatch 'MovedGroupIndex\(g_curGroup,' -or $mgBody -notmatch 'MovedGroupIndex\(g_items\[i\]\.group,') {
+    $fail += 'MoveGroup 应移动整组并同步映射当前组和条目组号'
 }
 # 45 悬停托管两样东西：标题栏文字（g_hoverText）与悬停卡片。它们讲的是“当前考察
 #    的下标里现在是谁”，所以视图一变（滚动/缩放/尺寸/删组）两样就得一起重算。
@@ -980,7 +975,7 @@ $viewSites = @{
     'TIMER_SCROLL' = [regex]::Match((Get-Body OnTimer), '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if').Groups[1].Value
     '回顶' = [regex]::Match((Get-Body OnLButtonDown), '(?s)if \(g_scroll \|\| g_scrollTo\) \{(.*?)\r?\n            \}').Groups[1].Value
 }
-foreach ($name in 'ApplyCellBase', 'DeleteGroup', 'OnLButtonUp', 'DropFinish') {
+foreach ($name in 'ApplyCellBase', 'RefreshGroupView', 'OnLButtonUp', 'DropFinish') {
     $viewSites[$name] = Get-Body $name
 }
 foreach ($k in $viewSites.Keys) {
@@ -992,9 +987,11 @@ foreach ($k in $viewSites.Keys) {
 # 45 的另一半：数据变更（增/删/换/互换）走 SyncAndSave——它体内就是这两样加落盘。
 # 只 SaveConfig 就等于只存盘不收尾：删掉的可能正是悬停格，屏幕上还画着死条目、
 # 标题写着它的名字，而回车启动的是顺移上来的下一个
-$ssBody = Get-Body SyncAndSave
-if ($ssBody -notmatch 'UpdateHoverText\(\)' -or $ssBody -notmatch 'RefreshCard\(\)') {
-    $fail += 'SyncAndSave 没有同时重算悬停文字与卡片（数据变更的统一收尾缺一半）'
+if ((Get-Body SyncAndSave) -notmatch 'RefreshGroupView\(\);\s*SaveConfig\(\);') {
+    $fail += 'SyncAndSave 缺少分组视图刷新或落盘'
+}
+foreach ($k in 'DeleteGroup', 'MoveGroup', 'MoveItemToGroup', 'SnapLoad') {
+    if ((Get-Body $k) -notmatch 'SyncAndSave\(\)') { $fail += "$k 完成后没走统一收尾" }
 }
 $sweepBody = Get-Body SweepCmd
 if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAndSave\(\)') {
@@ -1007,7 +1004,7 @@ if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAnd
 #    它们不在快照里，压了反而多出一层空撤销
 $undoSites = @('InsertSlotAt', 'ClearSlotAt', 'DeleteSlotAt', 'PruneInvalidItems', 'PasteItem', 'SwapSlots',
                'MoveGroup', 'NewGroup', 'DeleteGroup', 'HandleDroppedFiles', 'HandleShellIdList', 'ShowCellMenu',
-               'ShowGroupMenu', 'OnLButtonUp')
+               'ShowGroupMenu', 'MoveItemToGroup')
 foreach ($k in $undoSites) {
     $body = Get-Body $k
     # 落位核心在 DropApply 里按条懒压栈（整批一条都不收就不占撤销层），所以调 DropApply
@@ -1158,16 +1155,14 @@ if ($dpiBody -notmatch 'ClampScroll\(\);\s*\r?\n\s*ClampGrpScroll\(\);') {
 #    a) UpdateCell() 换栅格（改单元格大小 / 改窗宽 / 换 DPI）时行高变了，滚位停在
 #       旧行高的中间：顶行被切一半，鼠标一路往下都是错位的一行，直到盲滚一格才对齐。
 #       seqtest 随机序列 12001 步里就挂着这个错位（它不看画面，但滚位与行高不同余是纯算术）。
-#    b) ItemSetGroup() 把条目挪出当前组（删组重编号 / 拖去别组）后视图变短，滚动上限
-#       跟着变小，而旧滚位没人收：整屏空白，要自己滚回去才看得见东西。
-#    这两条是同一个规矩的两次露头：换内容或换几何 → 重算派生。
+#    b) 改组号时先作废缓存，命令完成整批变更后再钳制。
 $ucBody = Get-Body UpdateCell
 if ($ucBody -notmatch 'g_scroll = g_scroll / RowPitch\(\) \* RowPitch\(\);|AlignScrolls\(\);') {
     $fail += 'UpdateCell 不对齐滚动位（换行高后顶行被切一半，鼠标一路错位一行）'
 }
-$isgBody = Get-Body ItemSetGroup
-if ($isgBody -notmatch 'ViewDirty\(\);\s*\r?\n(?:\s*//.*\r?\n)*\s*ClampScroll\(\);') {
-    $fail += 'ItemSetGroup 不收钳滚动位（条目被挪走后整屏空白）'
+if ($isgBody -match 'ClampScroll\(') { $fail += 'ItemSetGroup 不得在重编号中途钳制滚位' }
+foreach ($k in 'MoveItemToGroup', 'MoveGroup', 'DeleteGroup', 'SlotOpRefresh', 'RestoreGroupView') {
+    if ((Get-Body $k) -notmatch 'ClampScroll\(\)') { $fail += "$k 没在变更后收钳滚动位" }
 }
 
 # 55 门禁不许抢占用户的桌面。之前的画面门禁会 SetCursorPos 把鼠标拽走、用 IDM_TRAY_SHOW
@@ -1199,7 +1194,7 @@ foreach ($f in Get-ChildItem (Join-Path $PSScriptRoot '..\tests') -Filter *.ps1 
 #    结果是“拉宽→切组”把旧行距的值恢复回来，首行被切一半且永久错位。
 #    所以口径只能有一个实现（AlignScrolls），两个入口都必须走它，它自己必须覆盖三份。
 $asBody = Get-Body AlignScrolls
-if ($asBody -notmatch 'g_scrollMemo\[') {
+if ($asBody -notmatch 'g_groups\[i\]\.scroll =') {
     $fail += 'AlignScrolls 没对齐切组备忘（拉宽后切组/撤销会把旧行距的滚位恢复回来）'
 }
 if ($asBody -notmatch 'g_scrollTo') {
@@ -1210,7 +1205,7 @@ if ($ucBody -notmatch 'AlignScrolls\(\);') {
     $fail += 'UpdateCell 没走 AlignScrolls（行距变了只对当前滚位不碰备忘）'
 }
 $urBody = Get-Body SnapLoad
-if ($urBody -notmatch 'AlignScrolls\(\);\s*\r?\n\s*ClampScroll\(\);') {
+if ($urBody -notmatch 'AlignScrolls\(\);\s*RestoreGroupView\(\);') {
     $fail += 'SnapLoad 没在恢复备忘前对齐行距（撤销一次就栽回半行滚位）'
 }
 

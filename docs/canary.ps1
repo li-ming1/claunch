@@ -151,7 +151,8 @@ $canaries = @(
     @{ N = '29b 装不下留底'; M = 'replace'; F = 'claunch.c'; Find = 'if (AddGroup(val) < 0) dropped++;'; Rep = 'AddGroup(val);'; E = '超 MAX_GROUPS）时没记进 dropped' }
     @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
-    @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'g_scrollMemo[i] = *(const int *)r; r += 4;'; Rep = 'r += 4;'; E = 'SnapLoad 没从快照恢复 g_scrollMemo' }
+    @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'memcpy(g_groups, r, (size_t)g_nGroups * SZ_GROUP);'; Rep = ''; E = 'SnapLoad 没从快照恢复分组和滚位' }
+    @{ N = '32 快照前同步当前滚位'; M = 'replace'; F = 'claunch.c'; Find = '    RememberGroupScroll();'; Rep = ''; E = 'SnapSave 没同步当前滚位' }
     @{ N = '33 直启工作目录'; M = 'replace'; F = 'claunch.c'; Find = 'if (!work[0]) work = DirOf(exe, dir, ACNT(dir));'; Rep = ''; E = 'CreateRun 没回退到目标目录' }
     @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item -LiteralPath $exe'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
@@ -175,7 +176,7 @@ $canaries = @(
 @{ N = '42 空名字退路径'; M = 'replace'; F = 'claunch.c'; Find = '    if (!out[0]) {'; Rep = '    if (0) {'; E = 'NameFromPath 缺“空名字退回路径”的兜底' }
 @{ N = '43 条目文字入口兜底名'; M = 'replace'; F = 'claunch.c'; Find = '    if (!it->name[0] && it->path[0]) NameFromPath'; Rep = '    if (0) NameFromPath'; E = 'ItemSetText 没有“有路径却没名字就取路径名”的兜底' }
 @{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'GroupSetName 允许空分组名' }
-@{ N = '44 拖动排序搬滚位备忘录'; M = 'replace'; F = 'claunch.c'; Find = '    g_scrollMemo[to] = memo;'; Rep = ''; E = 'MoveGroup 只搬了 g_groups 没搬 g_scrollMemo' }
+@{ N = '44 重排同步映射组号'; M = 'replace'; F = 'claunch.c'; Find = '    g_curGroup = MovedGroupIndex(g_curGroup, from, to);'; Rep = ''; E = 'MoveGroup 应移动整组' }
 @{ N = '45 缩放后刷新悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();       // 布局变了'; Rep = '    RefreshCard();       // 布局变了'; E = 'ApplyCellBase 视图变了却没走 RefreshHoverView' }
 @{ N = '45 拖拽互换后刷悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）'; Rep = '        RefreshCard();'; E = 'OnLButtonUp 视图变了却没走 RefreshHoverView' }
 @{ N = '45 清理失效项走统一收尾'; M = 'replace'; F = 'claunch.c'; Find = '    if (removed) SyncAndSave();'; Rep = '    if (removed) SaveConfig();'; E = 'SweepCmd 清了失效项却不收尾' }
@@ -187,7 +188,7 @@ $canaries = @(
 @{ N = '46 先补位再压栈'; M = 'replace'; F = 'claunch.c'; Find = ('    UndoPush();' + "`r`n" + '    int ii = ReserveSlot(vi, -1);'); Rep = '    int ii = ReserveSlot(vi, -1); UndoPush();'; E = 'PasteItem 落位前没压撤销栈' }
 @{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    if (!c->applied) UndoPush();'; Rep = ''; E = 'DropApply 落位前没压撤销栈' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
-@{ N = '47 删组钳侧栏'; M = 'replace'; F = 'claunch.c'; Find = '    ClampGrpScroll();    // 分组少了：侧栏滚动位也要收（不收就停在越界位，列表整排画到窗上方＝看着像分组全没了）'; Rep = ''; E = 'DeleteGroup 没钳侧栏滚动' }
+@{ N = '47 删组钳侧栏'; M = 'replace'; F = 'claunch.c'; Find = '        ClampGrpScroll();'; Rep = ''; E = 'DeleteGroup 没钳侧栏滚动' }
 @{ N = '47 侧栏写入点白名单'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { g_grpScroll = 0; }'; E = 'g_grpScroll 出现新的写入点' }
 @{ N = '47 OnSize 成对钳制'; M = 'replace'; F = 'claunch.c'; Find = ('    ClampScroll();' + "`r`n" + '    ClampGrpScroll();' + "`r`n" + '    RefreshHoverView();  // 尺寸变了'); Rep = ('    ClampScroll();' + "`r`n" + '    RefreshHoverView();  // 尺寸变了'); E = 'OnSize 不再同时钳两个滚动区' }
 @{ N = '48 条目换组裸写'; M = 'append'; F = 'claunch.c'; V = "`r`nstatic void canary(void) { g_items[0].group = 0; }`r`n"; E = '应只走 ItemSetGroup' }
@@ -206,7 +207,8 @@ $canaries = @(
 @{ N = '53 换屏不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = "    ClampScroll();`r`n    ClampGrpScroll();"; Rep = ''; E = 'OnDpiChanged 不收钳滚动位' }
 @{ N = '53 换屏不重算栅格'; M = 'replace'; F = 'claunch.c'; Find = "    UpdateCell();`r`n    // 行高与侧栏行高"; Rep = '    // 行高与侧栏行高'; E = 'OnDpiChanged 不重算栅格' }
 @{ N = '54 换栅格不对齐滚位'; M = 'replace'; F = 'claunch.c'; Find = "    AlignScrolls();`r`n    UpdateBtnRects();"; Rep = '    UpdateBtnRects();'; E = 'UpdateCell 不对齐滚动位' }
-@{ N = '54 换组不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = "只是派生的第二样是滚位`r`n    ClampScroll();"; Rep = '只是派生的第二样是滚位（雷）'; E = 'ItemSetGroup 不收钳滚动位' }
+@{ N = '54 换组不收钳滚动位'; M = 'replace'; F = 'claunch.c'; Find = ('    ItemSetGroup(ii, group);' + "`r`n" + '    ClampScroll();'); Rep = '    ItemSetGroup(ii, group);'; E = 'MoveItemToGroup 没在变更后收钳滚动位' }
+@{ N = '54 批量改号中途钳制'; M = 'replace'; F = 'claunch.c'; Find = '    g_items[ii].group = group;'; Rep = '    g_items[ii].group = group; ClampScroll();'; E = 'ItemSetGroup 不得在重编号中途钳制滚位' }
 @{ N = '55 移动鼠标不等空闲'; M = 'replace'; F = 'tests/pixels.ps1'; Find = '    Wait-UserIdle'; Rep = ''; E = '会移动物理鼠标却不等用户空闲' }
 # 56 的雷：把函数改个名。以前这会让 Match 失败→函数体变空串→所有 -notmatch 全过→全绿
 @{ N = '72 单行环路'; M = 'replace'; F = 'claunch.c'; Find = 'static int AlphaMax(void) { return'; Rep = 'static int AlphaMax(void) { StepFade(); return'; E = '调用环' }
@@ -215,7 +217,7 @@ $canaries = @(
 @{ N = '72 指针返回值'; M = 'replace'; F = 'claunch.c'; Find = '    BYTE *base = (BYTE *)HeapAlloc('; Rep = '    SnapSave(); BYTE *base = (BYTE *)HeapAlloc('; E = '调用环' }
 @{ N = '56 函数改名后摘取式空转'; M = 'replace'; F = 'claunch.c'; Find = 'static void UpdateCell(void)'; Rep = 'static void UpdateCellX(void)'; E = '摘取式没命中' }
 # 57 的雷：AlignScrolls 不再对切组备忘递归对齐——R78 只修了当前滚位，拉宽后切组首行依旧被切
-@{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < MAX_GROUPS; i++) g_scrollMemo[i] = g_scrollMemo[i] / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
+@{ N = '57 滚位只对齐当前值'; M = 'replace'; F = 'claunch.c'; Find = '    for (int i = 0; i < g_nGroups; i++) g_groups[i].scroll = g_groups[i].scroll / p * p;'; Rep = '    ;'; E = 'AlignScrolls 没对齐切组备忘' }
 @{ N = '58 清单里的名字在代码里不存在'; M = 'append'; F = 'docs/ARCHITECTURE.md'; V = '- 幽灵函数 `QqGhost9x` 查不到。'; E = 'ARCHITECTURE 里的' }
 # 探针型：不带 P 的雷都由不变量脚本给回执；带 P 的真跑一次探针。编号故意不用纯数字——# 它不与任何不变量一一对应（latprobe 量的是运行时预算，不是源码形状），起了数字就会把# `59 没有雷` 那条警告顶掉。
 @{ N = 'P1 交互延迟预算（探针型）'; M = 'replace'; F = 'claunch.c'; Find = "    if (!g_viewValid) ViewRebuild();`r`n    return (vi >= 0"; Rep = "    ViewRebuild();`r`n    return (vi >= 0"; E = '超出预算'; P = 'latprobe' }
