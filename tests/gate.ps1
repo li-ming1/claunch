@@ -1,19 +1,13 @@
-﻿# tests/gate.ps1 — 一轮完整门禁：把七道门顺序跑一遍，逐项计时，末尾给总账。
-#
-#   pwsh -File tests/gate.ps1            # 全量（含需要桌面会话的真机门禁）
-#   pwsh -File tests/gate.ps1 -NoReal    # 只跑到 19 个探针（CI 能跑的那部分）
-#
-# 为什么要有这个文件：门禁本来是六七个各自独立的脚本，没人知道“一轮”到底多久。
-# 于是为了快就挑着跑（R83 我自己干过四次），而挑着跑和全绿在日志里长得一样。
-# 耗时必须是个被印出来的数，不是一种感觉。
-#
-# 不上 CI：e2e/journey/pixels/cellpix/smoke 要能建窗口的桌面会话，还会真去点鼠标
-# （它们已经把光标位置存回来、跑完 SW_SHOWNA，不抢前台）。
+﻿# tests/gate.ps1 — 本地与 CI 共享的步骤清单。真机脚本需要交互式桌面。
+#   pwsh -File tests/gate.ps1             # 全量
+#   pwsh -File tests/gate.ps1 -NoReal     # CI
 param([switch]$NoReal)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if (!(Test-Path (Join-Path $root 'claunch.c'))) { throw "找不到 claunch.c，$root 不像仓库根" }
+
+& (Join-Path $root 'tools/msvc.ps1')
 
 $steps = @(
     # build 带 -Analyze：编译 + /analyze 静态分析（5~6 秒）。它不只看“能不能编过”，

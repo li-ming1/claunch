@@ -150,12 +150,16 @@ $canaries = @(
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
     @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'g_scrollMemo[i] = *(const int *)r; r += 4;'; Rep = 'r += 4;'; E = 'SnapLoad 没从快照恢复 g_scrollMemo' }
     @{ N = '33 直启工作目录'; M = 'replace'; F = 'claunch.c'; Find = 'if (!work[0]) work = DirOf(exe, dir, ACNT(dir));'; Rep = ''; E = 'CreateRun 没回退到目标目录' }
-    @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item $exe -ErrorAction SilentlyContinue'; Rep = '# noop'; E = '编译前没删旧 exe' }
+    @{ N = '31 陈旧 exe'; M = 'replace'; F = 'tests/run.ps1'; Find = 'Remove-Item -LiteralPath $exe'; Rep = '# noop'; E = '编译前没删旧 exe' }
     @{ N = '30c 整行滚动'; M = 'replace'; F = 'claunch.c'; Find = 'int view = Rows() * RowPitch() - g_gap;'; Rep = 'int view = g_ch - g_titleH;'; E = '可见带高不是整行' }
 
     # 69 的雷：把 -Analyze 从门禁里拿掉。不变量 69 是形状断言，它自己不会因为代码退化而红，
     # 只会因为有人把分析器拆下去而红——所以雷打在门禁上（F 指 tests/gate.ps1）
     @{ N = '69 静态分析接线'; M = 'replace'; F = 'tests/gate.ps1'; Find = "a = @('-Analyze')"; Rep = "a = @('')"; E = '静态分析没接进门禁' }
+    @{ N = '14 CI 单一入口'; M = 'replace'; F = '.github/workflows/build.yml'; Find = 'run: ./tests/gate.ps1 -NoReal'; Rep = 'run: ./build.ps1'; E = 'CI 必须经' }
+    @{ N = '31 探针编译退出码'; M = 'replace'; F = 'tests/run.ps1'; Find = '.ExitCode -ne 0'; Rep = '.ExitCode -eq 1'; E = '必须检查编译退出码' }
+    @{ N = '70 链接失败'; M = 'replace'; F = 'build.ps1'; Find = '$LASTEXITCODE -ne 0'; Rep = '$false'; E = '构建必须检查退出码' }
+    @{ N = '70 工具链定位'; M = 'replace'; F = 'tests/run.ps1'; Find = 'tools/msvc.ps1'; Rep = 'other.ps1'; E = '没有统一使用' }
 @{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
 @{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
 @{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }

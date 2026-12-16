@@ -11,35 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 构建：本仓库唯一的编译入口是 build.ps1，CI 跑的是同一份——本地与 CI 共享
-      # 同一组 /D 与 /link 开关，不会出现「CI 绿、本地悄悄编出另一个二进制」。
-      # 它自己找 cl.exe / vsdevcmd.bat（msvc-dev-cmd 已经把 cl 放进 PATH）。
-      - name: Build claunch.exe
+      - name: Build, analyze and test claunch
         shell: pwsh
-        run: ./build.ps1
-
-      # 架构护栏：把已经跑通的项目事实变成可执行断言。实现只有一份（docs/invariants.ps1）：
-      # 本地跑的是同一套判据。不变量 1（导入表恰好 7 个系统 DLL）已经覆盖了以前这里
-      # 单独跑一遍的 dumpbin CRT 检查，所以那道冗余的 CI 专有步骤已删——CI 不跑
-      # 本地跑不到的东西，是这套门禁的前提。
-      - name: Assert architecture invariants
-        shell: pwsh
-        run: ./docs/invariants.ps1
-
-      # 门禁的自检：每条不变量在临时副本里种一颗必炸的雷，炸不响就说明那条门禁
-      # 已经腐了（正则改字、段名改词、函数改名，都会让它静默地永远绿）。
-      # 没有这一步，「绿」只说明脚本跑完了，不说明它检查了东西。
-      - name: Canary the invariant gates
-        shell: pwsh
-        run: ./docs/canary.ps1
-
-      # 行为门禁：`#include "../claunch.c"` 的纯函数探针（不建窗口、不碰键鼠，换机器能跑）。
-      # 与 invariants 分工：那边查「形状」（分段表/契约/状态归属），这边查「行为」
-      # （名字推导、搜索打分、配置读写、行缓冲、格式化、解析器对抗）。同一条命令
-      # 本地也能跑：`pwsh -File tests\run.ps1`。
-      - name: Run behavior gates
-        shell: pwsh
-        run: ./tests/run.ps1
+        run: ./tests/gate.ps1 -NoReal
 
       - uses: actions/upload-artifact@v4
         with:

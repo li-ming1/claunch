@@ -1,0 +1,24 @@
+# Progress Log
+
+## Session: 2026-12-16
+
+### Current Status
+- **Phase:** 3 - Implementation
+- **Started:** 2026-12-16
+
+### Actions Taken
+- 从干净的 master（a1cfa67）开始，核对 README、构建入口、CI 和 ADR-001 至 ADR-063 的范围。已登记初步偏差。
+- R115 将 MSVC 初始化集中到 tools/msvc.ps1，三个调用方单独运行时可自行载入，整套门禁只载入一次。CI 和 README 使用 gate -NoReal。复审时去掉对命令清单书写顺序的检查，改验真实失败和各步产物。
+
+### Test Results
+| Test | Expected | Actual | Status |
+|------|----------|--------|--------|
+| a1cfa67 基线 gate -NoReal | 4 项 | 99328 B，97 项 canary、23 个探针，163.3 s | 通过 |
+| R115 隔离目录负例 | 旧 exe 无法掩盖失败 | 缺汇编源从 0 变为 1，错误汇编返回 1，混有拼错名称的探针子集被拒绝 | 通过 |
+| R115 gate -NoReal | 4 项 | 99328 B，静态分析清零，101 项 canary、23 个探针，111.7 s | 通过 |
+
+### Errors
+| Error | Resolution |
+|-------|------------|
+| CRLF 文件在默认 git diff --check 中被误判整行有尾空格 | 用 git -c core.whitespace=cr-at-eol diff --check 核对，保留原行尾 |
+| 临时目录清理操作被拒 | 原目录复用，另用独立目录复现汇编错误 |

@@ -101,40 +101,19 @@ elseif ($pxText -notmatch [regex]::Escape("Round($($kTitle.Groups[1].Value) * `$
     $fail += "pixels.ps1 的标题高不是从 TITLEBAR_H=S_($($kTitle.Groups[1].Value)) 派生的"
 }
 
-function Find-Dumpbin {
-    $c = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
-    if ($c) { return $c.Source }
-    $cand = Get-ChildItem "D:/Program Files/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" `
-                          -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cand) { return $cand.FullName }
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) {
-        $vs = & $vswhere -latest -products * -property installationPath
-        $cand = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" `
-                              -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cand) { return $cand.FullName }
-    }
-    return $null
-}
-
 if (-not $SkipBinary) {
     if (-not (Test-Path $Exe)) { throw "找不到 $Exe：先跑 pwsh -File build.ps1" }
 
     # 1 导入表恰好是这 7 个系统 DLL：多一个就是拖进了新的运行时
     $want = @('kernel32.dll', 'user32.dll', 'shell32.dll', 'gdi32.dll', 'imm32.dll',
               'advapi32.dll', 'ole32.dll')
-    $dumpbin = Find-Dumpbin
-    if (-not $dumpbin) { $fail += "import table: 找不到 dumpbin，无法检查（装 MSVC 或传 -SkipBinary）" }
-    else {
-        # 必须 @() 包一层：读不出导入表时管道是空的，$got 成 $null，Compare-Object 直接
-        # 抛「DifferenceObject is null」——门禁变成一条读不懂的崩溃，而不是「导入表不对」。
-        # （canary 的 garble 雷就是这么把它揭出来的：把 exe 头部写成 0xCC）
-        $got = @([regex]::Matches((& $dumpbin /nologo /dependents $Exe | Out-String),
-                                  '(?im)^\s+(\w+\.dll)\s*$') |
-                 ForEach-Object { $_.Groups[1].Value.ToLower() } | Sort-Object -Unique)
-        $diff = Compare-Object $want $got
-        if ($diff) { $fail += "import table drift: $($diff | Out-String)" }
-    }
+    & (Join-Path $root 'tools/msvc.ps1') -Tool dumpbin.exe
+    $imports = & dumpbin.exe /nologo /dependents $Exe 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { $fail += "import table: dumpbin 失败 ($LASTEXITCODE)" }
+    $got = @([regex]::Matches($imports, '(?im)^\s+(\S+\.dll)\s*$') |
+             ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } | Sort-Object -Unique)
+    $diff = Compare-Object $want $got
+    if ($diff) { $fail += "import table drift: $($diff | Out-String)" }
 
     # 5 体积预算：整程序小是卖点，慢一点漫涨看不出来，硬卡住
     $sz = (Get-Item $Exe).Length
@@ -423,7 +402,9 @@ if (!(Test-Path $wf)) {
     $fail += '找不到 .github/workflows/build.yml（构建 SSOT 断言需要它）'
 } else {
     $w = [IO.File]::ReadAllText($wf)
-    if ($w -notmatch '\./build\.ps1') { $fail += 'CI 必须调 build.ps1，不要把编译命令写回 workflow' }
+    if ($w -notmatch '(?m)^\s*run:\s*\./tests/gate\.ps1\s+-NoReal\s*$') {
+        $fail += 'CI 必须经 tests/gate.ps1 -NoReal 执行提交前门禁'
+    }
     if ($w -match '(?m)^\s*(cl|ml64)\s') { $fail += 'workflow 里出现了手写编译命令行（应只调 build.ps1）' }
 }
 # 扫全部源码与文档（不调 git：这条判定只关心「仓里有没有第二份命令行」，
@@ -858,11 +839,11 @@ if (!(Test-Path $rp)) {
     $fail += '找不到 tests/run.ps1（探针门禁本体）'
 } else {
     $rb = [IO.File]::ReadAllText($rp)
-    if ($rb -notmatch 'Remove-Item \$exe -ErrorAction SilentlyContinue') {
+    if ($rb -notmatch 'Remove-Item -LiteralPath \$exe') {
         $fail += 'run.ps1 编译前没删旧 exe：编译失败时会拿陈旧二进制报绿'
     }
-    if ($rb -notmatch 'if \(!\(Test-Path \$exe\)\)') {
-        $fail += 'run.ps1 编译后没判 exe 是否存在：编译失败会被当成功'
+    if ($rb -notmatch '\.ExitCode\s*-ne\s*0' -or $rb -notmatch 'Test-Path -LiteralPath \$exe -PathType Leaf') {
+        $fail += 'run.ps1 必须检查编译退出码和探针产物'
     }
 }
 # 32 撤销快照必须带「分组滚动位」：删组会整体顺移 g_scrollMemo，快照漏存它，
@@ -1316,6 +1297,17 @@ $gateAnalyze = $gateSrc -match "n\s*=\s*'build'[^\}]*-Analyze"
 $buildHas = $buildSrc -match 'param\([^)]*\$Analyze'
 if (!$gateAnalyze -or !$buildHas) {
     $fail += "69. 静态分析没接进门禁（gate 传 -Analyze=$gateAnalyze，build.ps1 收 -Analyze=$buildHas）——它只在 manually 跑的时候有用就不叫门禁"
+}
+
+# 70 构建、行为探针、二进制检查用同一套 MSVC。每个脚本仍可单独调用。
+foreach ($entry in 'build.ps1', 'tests/run.ps1', 'docs/invariants.ps1') {
+    $scriptText = Get-Content -LiteralPath $entry -Raw
+    if ($scriptText -notmatch "(?m)^\s*& .*'tools/msvc\.ps1'" -or $scriptText -match 'vswhere[.]exe') {
+        $fail += "70. $entry 没有统一使用 tools/msvc.ps1"
+    }
+}
+if ($buildSrc -notmatch '\$LASTEXITCODE -ne 0' -or $buildSrc -notmatch 'Remove-Item -LiteralPath \$outputPath') {
+    $fail += '70. 构建必须检查退出码并移除旧产物'
 }
 
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }

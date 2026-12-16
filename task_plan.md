@@ -1,0 +1,48 @@
+# claunch 架构治理
+
+## Goal
+保持现有契约和发布预算，在单编译单元内明确领域、状态和依赖边界，让多位开发者可独立修改并验证。架构、决策和待办分别归 docs/ARCHITECTURE.md、docs/DECISIONS.md、docs/BACKLOG.md。
+
+## Next Step
+恢复配置保全契约，按任务池复扫依赖与状态。
+
+## Current Phase
+Phase 3
+
+## Phases
+
+### Phase 1: Requirements & Discovery
+- [x] 核实源码、历史决策与生产约束
+- [x] 实测门禁、依赖、状态所有权和重复实现
+- **Status:** complete
+
+### Phase 2: Planning & Structure
+- [x] 按调用方和影响列任务池，比较替代方案，列出待确认决策
+- **Status:** complete
+
+### Phase 3: Implementation
+- [ ] 统一构建、验证和源代码分析口径，接入已有门禁
+- [ ] 沿依赖图分批收敛业务状态、数据和 UI 所有权，删除旧路径
+- [ ] 每批复审、验证、独立提交并更新进度
+- **Status:** in_progress
+
+### Phase 4: Testing & Verification
+- [ ] 复扫全库，核实防回归断言与完整门禁，记录证据和未验证项
+- **Status:** pending
+
+### Phase 5: Delivery
+- [ ] 对照目标复核提交、工作树及剩余待决项
+- **Status:** pending
+
+## Decisions Made
+| Decision | Rationale |
+|----------|-----------|
+| 沿用 ADR-001 与现有 43 段 | 保持零 CRT、7 个系统 DLL 和 100000 字节预算 |
+
+## Errors Encountered
+| Error | Resolution |
+|-------|------------|
+| PowerShell 未展开 rg 文件通配符 | 以目录和 -g 过滤 |
+| 无汇编源、保留旧 exe 时 build 返回 0 | R115 以退出码与新产物两项约束修复 |
+| 首轮构建检查未识别列表循环，空目录缺少旧产物 | 核验每一步的结果，清理前判断文件存在 |
+| PowerShell 不支持 Bash heredoc，CRLF 触发默认空白检查，临时目录清理被拒 | 改用 here-string、按 CRLF 检查并复用临时目录 |
