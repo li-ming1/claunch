@@ -25,7 +25,7 @@ and adds no runtime dependency beyond that.
 - **Five wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable in Settings;
   if taken, the original key is kept), double-click on empty desktop, holding the left
   mouse button and dragging the cursor into the panel, or touching a docked edge (pick the
-  edge under "Edge wake" in Settings).
+  edge in Settings → Advanced settings (高级设置) → Edge wake (贴边唤出)).
 - **Full keyboard support**: arrow keys to move the hover, Enter/number keys to launch, Del to
   clear a cell, Home/End/PageUp/PageDown to page, Ctrl+wheel zoom (40–160, remembered), and
   type-to-search across groups (prefix > word-start > substring > pinyin initials, `jsb` → Notepad),

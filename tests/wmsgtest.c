@@ -101,6 +101,35 @@ int main(void)
         } else Chk(FALSE, "读取工作区失败");
     }
 
+    // 用实际工作区模拟高缩放，展开后最后一排必须能完整点击。
+    {
+        RECT wa;
+        POINT pt = { 0, 0 };
+        g_inst = GetModuleHandleW(NULL);
+        Chk(RegClass(DLG_CLASS, DlgProc) != 0, "注册设置窗口类失败");
+        BOOL haveArea = WorkAreaAt(pt, MONITOR_DEFAULTTOPRIMARY, &wa);
+        Chk(haveArea, "读取设置页工作区失败");
+        const int logicalHeights[] = { 380, 320 };
+        for (int i = 0; haveArea && i < ACNT(logicalHeights); ++i) {
+            g_dpi = (wa.bottom - wa.top) * 96 / logicalHeights[i];
+            ScaleMetrics();
+            HWND page = CreateSettingsDialog();
+            Chk(page != NULL, "高缩放下创建设置页失败");
+            if (page) {
+                SendMessageW(page, WM_COMMAND, IDS_ADVANCED, 0);
+                RECT panel, last, previous;
+                Chk(!IsWindowVisible(page), "普通探针弹出了设置页");
+                Chk(GetWindowRect(page, &panel) && panel.top >= wa.top && panel.bottom <= wa.bottom &&
+                    GetWindowRect(GetDlgItem(page, IDS_OPACITY_INC), &last) &&
+                    GetWindowRect(GetDlgItem(page, IDS_AUTOSTART), &previous) && last.bottom <= panel.bottom &&
+                    last.top >= previous.bottom && last.right <= panel.right && last.bottom - last.top >= S_(24),
+                    "高缩放下高级设置最后一行被截断或重叠");
+                DestroyWindow(page);
+            }
+        }
+        g_dpi = 96;
+    }
+
     // 从实际按钮中心命中，关闭动作随托盘可用性变化。
     g_cw = 680; g_ch = 520;
     ScaleMetrics();

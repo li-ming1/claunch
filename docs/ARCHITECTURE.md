@@ -76,8 +76,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
 | 28 | 标题栏按钮图形 | L3 | 置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
 | 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏、网格和悬停卡片 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
-| 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal` |
-| 31 | 设置页 | L5 | 非模态设置页：创建、自绘、状态刷新与关闭 | `CreateSettingsPage CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings`、`RowLabel` |
+| 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf DlgControl DlgButton PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal` |
+| 31 | 设置页 | L5 | 非模态设置页的创建、高级选项展开、绘制和状态刷新 | `CreateSettingsDialog CreateSettingsPage ToggleAdvanced CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
 | 33 | 对话框：分发 | L5 | 对话框窗口过程与非模态设置页入口 | `DlgProc ShowSettingsDialog` |
 | 34 | 外观设置 | L5 | 自定义主题：表驱动颜色的录入 + 不透明度 | `ShowAppearanceDialog SetThemePreset` |
@@ -215,7 +215,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 23. `FitRectToWorkArea` 按工作区缩小并平移矩形，弹窗创建、面板定位和 DPI 建议矩形共用计算。
     `PlacePanel` 把矩形的位置与尺寸一起交给 `SetWindowPos`，将结果交还贴边偏移计算。
     光标唤醒、工作区变动、贴边唤醒、松手停靠四条路径均走此入口。`wmsgtest` 读取
-    隐藏窗口的实际边界，验证超大建议矩形、超大面板和普通面板的右下角定位。
+    隐藏窗口的实际边界，验证超大建议矩形、面板定位和高缩放下高级设置末行的可点击区域。
 24. 命令行容量单一来源：`CreateProcessW` 的 `lpCommandLine`、`HKCU Run` 里登记的启动串、
     以及 `explorer /select` 的参数，缓冲宽一律写 `CMD_MAX`——它由 `Item.path` / `Item.args`
     的**字段声明**派生（`ACNT(((Item *)0)->…)`）。此前四处各写一个手算值

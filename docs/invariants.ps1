@@ -307,6 +307,10 @@ $hm = Get-Body HandleSettingsCommand
 $built = @([regex]::Matches($mk,
              'SettingsBtn\([^;\r\n]*?,\s*(IDS_[A-Z0-9_]+)\s*\)') |
            ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+# 数值行共用三段布局，只有减、加两个按钮需要响应命令。
+foreach ($step in [regex]::Matches($mk, 'SettingsStep[(][^;]*?,\s*(IDS_\w+_DEC),\s*IDS_\w+_VAL,\s*(IDS_\w+_INC)[)]')) {
+    $built += @($step.Groups[1].Value, $step.Groups[2].Value)
+}
 # 五枚贴边胶囊是循环建的（`IDS_DOCK_OFF + i`），正则只能看到基址，手工展开
 if ($mk -match 'IDS_DOCK_OFF \+ i') {
     $built += @('IDS_DOCK_OFF', 'IDS_DOCK_TOP', 'IDS_DOCK_LEFT',

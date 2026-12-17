@@ -31,6 +31,7 @@ public static class W {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern IntPtr GetNextDlgTabItem(IntPtr h, IntPtr current, bool previous);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, string l);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
@@ -511,7 +512,7 @@ try {
         if (-not $pa.HasExited) { $pa.Kill(); [void]$pa.WaitForExit(3000) }
     }
     # ---- 场景 12：设置页能开、不重开、能关、不漏 GDI ----
-    # 它是唯一从没被端到端碰过的窗口：独立弹窗（不走模态循环）、八行控件、按 DPI 缩放。
+    # 通过真实按钮验证默认收起、展开、键盘导航以及收起后重新打开。
     # 开在屏幕外 / 点两次开两页（两页各写同一份 ini）/ 关不掉 / 每次漏一把刷子——
     # 这四种在现有门禁里都看不见。
     Remove-Item $ini -Force -ErrorAction SilentlyContinue
@@ -547,10 +548,10 @@ try {
                 if ($n -ne 1) { $fail += "设置页：连点两次开了 $n 页（同一份 ini 有两个写者）" }
                 $r = [W]::Rect($d1)
                 $dw = Phys ($r[2] - $r[0]) $d1; $dh = Phys ($r[3] - $r[1]) $d1
-                if ($dw -lt 400 -or $dh -lt 250) { $fail += "设置页尺寸 ${dw}x${dh} 不像八行页面（缩放了？）" }
+                if ($dw -lt 400 -or $dh -lt 250) { $fail += "设置页尺寸 ${dw}x${dh} 过小" }
                 $sdpi = [W]::GetDpiForWindow($d1)
                 if ($sdpi -gt 0) {
-                    $swant = [int][Math]::Round(540 * $sdpi / 96)
+                    $swant = [int][Math]::Round(440 * $sdpi / 96)
                     if ([Math]::Abs($dw - $swant) -gt 8) {
                         $fail += "设置页真宽 $dw，${sdpi}dpi 下应为 $swant（S_ 没生效或算错）"
                     }
@@ -558,6 +559,35 @@ try {
                 $scrW = [W]::GetSystemMetrics(0); $scrH = [W]::GetSystemMetrics(1)
                 if ($r[0] -lt 0 -or $r[1] -lt 0 -or $r[2] -gt $scrW -or $r[3] -gt $scrH) {
                     $fail += "设置页开在屏幕外：($($r -join ','))，屏幕 ${scrW}x${scrH}"
+                }
+                $more = [W]::GetDlgItem($d1, 3050)
+                $dock = [W]::GetDlgItem($d1, 3020)
+                if (![W]::IsWindowVisible($more) -or [W]::IsWindowVisible($dock)) {
+                    $fail += '设置页应默认收起高级选项并显示展开入口'
+                } elseif ($k -eq 0) {
+                    foreach ($id in 3001,3002,3003,3010,3012,3030,3043,3045,2) {
+                        if (![W]::IsWindowVisible([W]::GetDlgItem($d1, $id))) { $fail += "首屏缺少常用控件 $id" }
+                    }
+                    if ([W]::GetNextDlgTabItem($d1, $more, $false) -eq $dock) { $fail += '收起后仍可 Tab 到贴边选项' }
+                    [void][W]::SetWindowPos($d1, [IntPtr]::Zero, $r[0], $scrH - ($r[3] - $r[1]), 0, 0, 0x15)
+                    [void][W]::PostMessageW($more, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                    for ($i = 0; $i -lt 30 -and ![W]::IsWindowVisible($dock); $i++) { Start-Sleep -Milliseconds 60 }
+                    $expanded = [W]::Rect($d1)
+                    if ($expanded[3] -gt $scrH -or ($expanded[3] - $expanded[1]) -le ($r[3] - $r[1])) {
+                        $fail += '高级设置展开后高度不正确或下沿出屏'
+                    }
+                    foreach ($id in 3020,3024,3011,3040,3042,2) {
+                        $ctrl = [W]::GetDlgItem($d1, $id)
+                        $bounds = [W]::Rect($ctrl)
+                        if (![W]::IsWindowVisible($ctrl) -or $bounds[3] -gt $expanded[3] -or $bounds[2] -gt $expanded[2]) {
+                            $fail += "展开后控件 $id 隐藏或越界"
+                        }
+                    }
+                    if ([W]::GetNextDlgTabItem($d1, $more, $false) -ne $dock) { $fail += '展开后 Tab 未进入高级设置' }
+                    [void][W]::PostMessageW($more, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                    for ($i = 0; $i -lt 30 -and [W]::IsWindowVisible($dock); $i++) { Start-Sleep -Milliseconds 60 }
+                    $closed = [W]::Rect($d1)
+                    if ([W]::IsWindowVisible($dock) -or ($closed[3] - $closed[1]) -ne ($r[3] - $r[1])) { $fail += '收起后未恢复首屏' }
                 }
                 [void][W]::PostMessageW($d1, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_CLOSE
                 $gone = $false
@@ -802,6 +832,9 @@ try {
             }
             if ($df -eq [IntPtr]::Zero) { $fail += '数值行：设置页没开起来' }
             else {
+                if (!(& $Click $df 3050)) { $fail += '数值行缺少高级设置入口' }
+                for ($i = 0; $i -lt 30 -and ![W]::IsWindowVisible([W]::GetDlgItem($df, 3040)); $i++) { Start-Sleep -Milliseconds 60 }
+                if (![W]::IsWindowVisible([W]::GetDlgItem($df, 3040))) { $fail += '展开后未显示不透明度' }
                 # ① 先减后加：默认就是上限 100，加号在边界上正确地不写盘，于是“点了没反应”
                 #    与“没接上命令”分不开。先减一次才有可观察的落点。
                 $a0 = Read-IniNumber Theme Alpha
