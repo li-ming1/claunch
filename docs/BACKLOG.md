@@ -31,6 +31,7 @@
 ## R141 交付记录
 
 - `tests/gate.ps1 -NoReal`：4/4 通过，142 项 canary、23 个探针、静态分析零告警，程序 99,328 字节。
+- `tests/gate.ps1`：9/9 通过，e2e、journey、smoke、pixels、cellpix 全部通过。
 - `tests/mutate.ps1`：除首次因桌面忙碌返回 rc=2 的 M1 外，其余 25 项命中预期。`tests/mutate.ps1 -Only M1` 随后通过。
 - 仍需人工验证 R139 的真实双屏移动和 R138 的 Explorer 重启回执。
 

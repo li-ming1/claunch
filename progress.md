@@ -67,3 +67,4 @@
 - 本机检测到 1 台活动显示器。窗口探针用真实工作区与模拟 DPI 消息，物理跨屏拖动待实机确认。
 - R140 先让 3 个滚位/高亮断言失败，再通过 ClearFilter、SelectGroup 和拖放上下文恢复。新增空白格右键添加测试，覆盖取消、`.lnk` 保留和撤销。
 - R141 `tests/gate.ps1 -NoReal` 通过：构建/静态分析、架构不变量、142 项 canary、23 个探针均通过，99,328 字节。行为变异整轮 25/26 命中，M1 首次因桌面忙碌 rc=2，随后 `-Only M1` 单独通过。
+- R141 `tests/gate.ps1` 真实桌面门禁随后 9/9 通过：e2e、journey、smoke、pixels、cellpix 全部通过，e2e 记录 GDI 104→104、USER 35→35。
