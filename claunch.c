@@ -143,6 +143,9 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define BTN_PIN         1
 #define BTN_CLOSE       2
 #define BTN_SET         3
+// 两个固定入口独立于分组、格子序号，-1 仍表示无悬停。
+#define GROUP_ADD_HOVER (-2)
+#define EMPTY_ADD_HOVER (-3)
 
 // 格子缩放与图标尺寸的边界（Ctrl+滚轮的配置记忆值 40~160）
 #define CELL_BASE_MIN   40
@@ -337,15 +340,12 @@ static HWND      g_hwnd;
 static int       g_dpi = 96;
 
 static HFONT  g_font, g_fontT;
-static HFONT  g_fontIcon;   // 标题栏齿轮字形（Segoe MDL2 Assets；缺失时退回几何绘制）
+static HFONT  g_fontIcon;   // 标题栏图标（Segoe MDL2 Assets，缺失时显示短标签）
 static HBRUSH g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine, g_brAccent, g_brAccel, g_brPanel;
 static HBRUSH g_brShadow, g_brSideSel;   // 卡片假阴影 / 选中分组胶囊底
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
 static HPEN   g_penAccent;            // 格子悬停/拖动焦点环（1px C_ACCENT）
-static HPEN   g_penGlyphW, g_penDimW; // 齿轮环线：悬停亮 / 常态暗（S_(2) 粗）
-// 标题栏按钮的图形对象（缓存，见 MakeThemeObjects）：钉住三态填色 +
-// 字形提亮 + 两枚按下底。字形全部走填充（多边形/椭圆），不用 pen
-static HBRUSH g_brPinOff, g_brPinOn, g_brGlyph, g_brBtnPress, g_brClose, g_brClosePr;
+static HBRUSH g_brPinOff, g_brBtnPress, g_brClose, g_brClosePr;
 static HBRUSH g_brWhite;              // 强调底上的白色元素（开关旋钮/按键文字底）
 static int    g_cw, g_ch;
 static HDC    g_memDC;          // 离屏缓冲：WM_SIZE 重建，WM_PAINT 画进去再整体上屏
@@ -1050,13 +1050,26 @@ static BOOL IsBlank(int i)
     return i >= 0 && i < g_nItems && !g_items[i].path[0];
 }
 
-// 真实条目数（不含空格）
-static int RealCount(void)
+// 只看当前组的非空内容。搜索零结果也属于搜索视图。
+static BOOL EmptyGroup(void)
 {
-    int n = 0;
-    for (int i = 0; i < g_nItems; i++)
-        if (g_items[i].path[0]) n++;
-    return n;
+    if (g_filter[0]) return FALSE;
+    EnsureView();
+    return !s_viewEnd;
+}
+
+// 只剩占位格时，键盘仍能选择粘贴位置。鼠标移回面板后再显示引导。
+static BOOL ShowEmptyGuide(void)
+{
+    return !g_dropIn && EmptyGroup() && ItemAtView(g_hoverCell) < 0;
+}
+
+static RECT EmptyAddRect(void)
+{
+    int x = (g_sideW + g_cw) / 2;
+    int y = (g_titleH + g_ch) / 2;
+    RECT r = { x - S_(60), y - S_(17), x + S_(60), y + S_(17) };
+    return r;
 }
 
 // 光标落在哪一列；不在格子区（侧栏/标题栏/右缘窄带）返回 -1。
@@ -1201,10 +1214,17 @@ static int SidebarContentH(void)
     return g_nGroups * g_grpH + g_grpPadY;
 }
 
+// 侧栏末尾固定一行，列表绘制、命中和拖动边缘都止于这行上方。
+static int SidebarViewH(void)
+{
+    int space = g_ch - g_titleH - g_grpH - g_grpPadY;
+    return space > 0 ? space : 0;
+}
+
 static void ClampGrpScroll(void)
 {
     int content = SidebarContentH();
-    int view = g_ch - g_titleH;
+    int view = SidebarViewH();
     int maxS = content > view ? content - view : 0;
     if (g_grpScroll > maxS) g_grpScroll = maxS;
     if (g_grpScroll < 0) g_grpScroll = 0;
@@ -1213,7 +1233,7 @@ static void ClampGrpScroll(void)
 // 分组多到装不下时，把指定分组滚进可视区（最小滚动量）
 static void EnsureGroupVisible(int gi)
 {
-    int view = g_ch - g_titleH;
+    int view = SidebarViewH();
     int top = g_grpPadTop + gi * g_grpH;
     int bottom = top + g_grpH;
     if (top - g_grpScroll < 0) g_grpScroll = top;
@@ -1249,20 +1269,35 @@ static BOOL SwitchGroup(int gi)
     return TRUE;
 }
 
-static RECT GroupRect(int i)
+static RECT GroupRow(int top)
 {
-    int top = g_titleH + g_grpPadTop + i * g_grpH - g_grpScroll;
     RECT r = { g_grpPadX, top, g_sideW - g_grpPadX, top + g_grpH - g_grpRowGap };
     return r;
 }
 
+static RECT GroupRect(int i)
+{
+    return GroupRow(g_titleH + g_grpPadTop + i * g_grpH - g_grpScroll);
+}
+
+static RECT GroupAddRect(void)
+{
+    return GroupRow(g_titleH + SidebarViewH() + g_grpPadTop);
+}
+
+// DPI 变化和滚动到末尾都可能留下不足一行的余量。只画、只命中完整行。
+static BOOL GroupVisible(RECT r)
+{
+    return r.top >= g_titleH && r.bottom <= g_titleH + SidebarViewH();
+}
+
 static int GroupAt(POINT p)
 {
-    if (p.x >= g_sideW || p.y < g_titleH) return -1;
+    if (p.x < 0 || p.x >= g_sideW || p.y < g_titleH) return -1;
     int i = (p.y - (g_titleH + g_grpPadTop) + g_grpScroll) / g_grpH;
     if (i >= 0 && i < g_nGroups) {
         RECT r = GroupRect(i);
-        if (p.y >= r.top && p.y < r.bottom) return i;
+        if (GroupVisible(r) && p.y >= r.top && p.y < r.bottom) return i;
     }
     return -1;
 }
@@ -3341,8 +3376,7 @@ static void MakeFonts(void)
     lf.lfWeight = FW_SEMIBOLD;
     g_fontT = CreateFontIndirectW(&lf);
 
-    // 齿轮字形：MDL2 的 E713 是标准设置图标；字体不存在时系统会静默替换，
-    // 用 GetTextFaceW 验明正身，拿不到就保持 NULL（绘制端有几何兜底）
+    // 系统可能静默替换字体，确认字体名后才能使用专用区的图标。
     wcpy(lf.lfFaceName, LF_FACESIZE, L"Segoe MDL2 Assets");
     lf.lfHeight = -S_(14);
     lf.lfWeight = FW_NORMAL;
@@ -3365,10 +3399,10 @@ static void ReleaseThemeObjects(void)
 {
     HBRUSH *brushes[] = {
         &g_brBG, &g_brSide, &g_brCell, &g_brCellHi, &g_brLine, &g_brAccent,
-        &g_brAccel, &g_brPanel, &g_brShadow, &g_brSideSel, &g_brPinOff, &g_brPinOn,
-        &g_brGlyph, &g_brBtnPress, &g_brClose, &g_brClosePr, &g_brWhite,
+        &g_brAccel, &g_brPanel, &g_brShadow, &g_brSideSel, &g_brPinOff,
+        &g_brBtnPress, &g_brClose, &g_brClosePr, &g_brWhite,
     };
-    HPEN *pens[] = { &g_penLine, &g_penAccent, &g_penGlyphW, &g_penDimW };
+    HPEN *pens[] = { &g_penLine, &g_penAccent };
     for (int i = 0; i < ACNT(brushes); i++) {
         if (*brushes[i]) DeleteObject(*brushes[i]);
         *brushes[i] = NULL;
@@ -3394,11 +3428,7 @@ static void MakeThemeObjects(void)
     g_brSideSel = CreateSolidBrush(C_SIDE_SEL);
     g_penLine    = CreatePen(PS_SOLID, 1, C_LINE);
     g_penAccent  = CreatePen(PS_SOLID, 1, C_ACCENT);   // 格子悬停/拖动焦点环
-    g_penGlyphW  = CreatePen(PS_SOLID, S_(2), C_TEXT); // 齿轮环线·悬停亮
-    g_penDimW    = CreatePen(PS_SOLID, S_(2), C_DIM);  // 齿轮环线·常态暗
-    g_brPinOff   = CreateSolidBrush(C_DIM);       // 钉住·未置顶
-    g_brPinOn    = CreateSolidBrush(C_ACCENT);    // 钉住·已置顶
-    g_brGlyph    = CreateSolidBrush(C_TEXT);      // 字形·悬停提亮
+    g_brPinOff   = CreateSolidBrush(C_DIM);       // 关闭状态的开关旋钮
     g_brBtnPress = CreateSolidBrush(C_BTN_PR);    // 钉住·按下底
     g_brClose    = CreateSolidBrush(C_CLOSE);     // 关闭·悬停底
     g_brClosePr  = CreateSolidBrush(C_CLOSE_PR);  // 关闭·按下底
@@ -3438,6 +3468,11 @@ typedef HRESULT (WINAPI *DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
 #define DWMWA_CORNER_PREF  33    // DWMWA_WINDOW_CORNER_PREFERENCE（Win11 22000+）
 #define DWMWCP_ROUND        2
 
+static BOOL IsDarkColor(COLORREF color)
+{
+    return GetRValue(color) * 30 + GetGValue(color) * 59 + GetBValue(color) * 11 < 12800;
+}
+
 // 非客户区（标题栏/边框/圆角）是 DWM 画的，主题改不到它：不告诉 DWM，暗色主题就
 // 顶着一条亮边框。dwmapi 动态取（不占导入表，老系统上没这项就静默跳过）；
 // 函数指针只查一次，查不到也不再有第二次 LoadLibrary
@@ -3453,8 +3488,7 @@ static void ApplyDwmTheme(HWND h)
     }
     if (!fn) return;
     // 亮暗只看底色的感知亮度：自定义主题没有预设名可查，预设也不用特判
-    BOOL dark = (GetRValue(C_BG) * 30 + GetGValue(C_BG) * 59 +
-                 GetBValue(C_BG) * 11) / 100 < 128;
+    BOOL dark = IsDarkColor(C_BG);
     fn(h, DWMWA_DARK_MODE, &dark, sizeof dark);
     int corner = DWMWCP_ROUND;      // 属性未知的旧系统直接失败返回，下面不检查
     fn(h, DWMWA_CORNER_PREF, &corner, sizeof corner);
@@ -3489,6 +3523,10 @@ static BOOL SetHover(const WCHAR *s, BOOL active)
 // 刷新悬停文字，返回是否变化（没变就不重绘标题栏）
 static BOOL UpdateHoverText(void)
 {
+    if (g_hoverGroup == EMPTY_ADD_HOVER) {
+        if (ShowEmptyGuide()) return SetHover(L"添加文件…", TRUE);
+        g_hoverGroup = -1;      // 首次添加或切换到非空组后撤掉引导高亮
+    }
     if (g_hoverCell >= 0) {
         int ii = ItemAtView(g_hoverCell);
         if (ii >= 0) {
@@ -3503,6 +3541,7 @@ static BOOL UpdateHoverText(void)
             return SetHover(it->tip[0] ? it->tip : it->name, TRUE);
         }
     }
+    if (g_hoverGroup == GROUP_ADD_HOVER) return SetHover(L"新建分组", TRUE);
     if (g_hoverGroup >= 0 && g_hoverGroup < g_nGroups)   // 删组后下标可能已失效（同 UpdateCard 那句）
         return SetHover(g_groups[g_hoverGroup].name, TRUE);
     switch (g_hoverBtn) {
@@ -3510,19 +3549,23 @@ static BOOL UpdateHoverText(void)
     case BTN_CLOSE: return SetHover(TrayAvailable() ? L"隐藏到托盘" : L"退出程序", TRUE);
     case BTN_SET:   return SetHover(L"设置", TRUE);
     }
-    if (RealCount() == 0) return SetHover(L"拖入文件，或右键添加", FALSE);
-    return SetHover(g_groups[g_curGroup].name, FALSE);   // 闲时显示当前分组
+    return SetHover(g_nGroups ? g_groups[g_curGroup].name : APPNAME, FALSE);
 }
 
 // 返回悬停是否变化。鼠标在同一个格子上滑动是最高频事件：CellAt 一次算清
 // 列/行/槽位（两除），与旧悬停比较后直接早退——不再单设"整格矩形包含"快路径
 static BOOL HoverFromPoint(POINT p)
 {
-    int nc = CellAt(p);
-    int ng = (nc >= 0) ? -1 : GroupAt(p);
-    // 按钮只在标题栏里：光标在标题栏以下时连 BtnAt 都不必问
-    // （格子间隙里移动也会走到这，省两次 PtInRect）
-    int nb = (nc >= 0 || ng >= 0 || p.y >= g_titleH) ? 0 : BtnAt(p);
+    int nc = -1, ng = -1, nb = 0;
+    if (InGridArea(p)) {
+        if (EmptyGroup()) {
+            RECT add = EmptyAddRect();
+            if (PtInRect(&add, p)) ng = EMPTY_ADD_HOVER;
+        } else nc = CellAt(p);
+    } else if (InSidebar(p)) {
+        RECT add = GroupAddRect();
+        ng = PtInRect(&add, p) ? GROUP_ADD_HOVER : GroupAt(p);
+    } else nb = BtnAt(p);
     if (nc == g_hoverCell && ng == g_hoverGroup && nb == g_hoverBtn)
         return FALSE;
     g_hoverCell = nc; g_hoverGroup = ng; g_hoverBtn = nb;
@@ -3601,13 +3644,21 @@ static void RefreshHoverView(void)
 }
 
 // 悬停目标变化后的统一刷新（鼠标移动/键盘导航共用）：重绘旧/新格、侧栏、标题、卡片。
-// ob（按钮悬停）不参与绘制——按钮没有悬停高亮，故不收
+// 空组的键盘高亮与引导切换时，整片网格都需要更新。
 static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
 {
-    InvalidateCell(oc);
-    InvalidateCell(g_hoverCell);
-    if (og != g_hoverGroup) InvalidateSidebar();   // 悬停行换了才擦侧栏
-    if (txtChg) InvalidateTitle();   // 文字没变的悬停切换不碰标题栏
+    if ((oc >= 0) != (g_hoverCell >= 0) && EmptyGroup()) {
+        InvalidateRect(g_hwnd, NULL, FALSE);
+    } else {
+        InvalidateCell(oc);
+        InvalidateCell(g_hoverCell);
+        if (og != g_hoverGroup) InvalidateSidebar();
+        if (og != g_hoverGroup && (og == EMPTY_ADD_HOVER || g_hoverGroup == EMPTY_ADD_HOVER)) {
+            RECT add = EmptyAddRect();
+            InvalidateRect(g_hwnd, &add, FALSE);
+        }
+        if (txtChg) InvalidateTitle();
+    }
     RefreshCard();                   // 小卡片跟着悬停目标（内部含擦除旧区域）
 }
 
@@ -3649,6 +3700,16 @@ static void DrawText1(HDC dc, HFONT f, RECT r, const WCHAR *txt, COLORREF col, U
     SelectObject(dc, old);
 }
 
+// 圆角填充+描边：rad<=0 表示全胶囊（半高半径），否则按给定像素半径
+static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen, int rad)
+{
+    if (rad <= 0) rad = r.bottom - r.top;      // 半高半径 = 全胶囊
+    HPEN op = (HPEN)SelectObject(dc, pen);
+    HBRUSH ob = (HBRUSH)SelectObject(dc, bg);
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+    SelectObject(dc, op); SelectObject(dc, ob);
+}
+
 // 字体沿用 PaintWindow 已选好的 g_font，这里只设文字色
 static void DrawCard(HDC dc)
 {
@@ -3657,14 +3718,8 @@ static void DrawCard(HDC dc)
     int sh  = S_(3);                       // 假阴影偏移：面板内缩于卡矩形，阴影落在右下，
     RECT panel  = { r.left, r.top, r.right - sh, r.bottom - sh };   // 全程不越 g_cardRect——
     RECT shadow = { r.left + sh, r.top + sh, r.right, r.bottom };   // 失效区/锚定几何都不用改
-    HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
-    HBRUSH ob = (HBRUSH)SelectObject(dc, g_brShadow);
-    RoundRect(dc, shadow.left, shadow.top, shadow.right, shadow.bottom, rad, rad);
-    SelectObject(dc, g_penLine);
-    SelectObject(dc, g_brPanel);
-    RoundRect(dc, panel.left, panel.top, panel.right, panel.bottom, rad, rad);   // 填充+边框一枚
-    SelectObject(dc, op); SelectObject(dc, ob);
-    SetTextColor(dc, C_TEXT);
+    DrawRoundFill(dc, shadow, g_brShadow, GetStockObject(NULL_PEN), rad);
+    DrawRoundFill(dc, panel, g_brPanel, g_penLine, rad);
     DrawText1(dc, g_font, panel, g_cardText, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
 }
 
@@ -3740,7 +3795,9 @@ static void InvalidateGroups(int a, int b)
 static void SetDropCell(int nc, BOOL nin)
 {
     if (nc == g_dropCell && nin == g_dropIn) return;
-    if (g_dropCell >= 0 && nc >= 0) InvalidateCells(g_dropCell, nc);
+    // 空组进入和离开有效落点时需要在引导与整片网格之间切换。
+    if (nin != g_dropIn && EmptyGroup()) InvalidateRect(g_hwnd, NULL, FALSE);
+    else if (g_dropCell >= 0 && nc >= 0) InvalidateCells(g_dropCell, nc);
     else {
         InvalidateCell(g_dropCell);
         InvalidateCell(nc);
@@ -3857,120 +3914,33 @@ static void LaunchView(int vi)
 }
 
 // ---------------------------------------------------------------- 标题栏按钮图形
-// 视觉语言：全 GDI 原生图形，无位图资源，随 S_() 缩放。悬停/按下底色是
-// 胶囊形（关闭键悬停转标题栏惯例暗红）；× 用两段 45° 旋转矩形——GDI 线帽
-// 是方的，斜线不用多边形会阶梯；钉住是地图钉剪影，色即状态（暗=未置顶）
-
-// 45° 粗描边：以 (cx,cy) 为中心、方向 (sx,sy)（各 ∈ {-1,1}）、长 len 粗 th 的
-// 一根斜“胶囊”。th 与 len 都是 DPI 缩放后传入的。
-// 1/√2 用 Q8 定点（181/256 = 0.70703，误差 1e-4，最长 40px 的线也只差 0.004px）：
-// 整条绘制路径不碰浮点——窗口过程里的 double 会把浮点支持和整套数学表拖进镜像
-static void Stroke45(HDC dc, int cx, int cy, int sx, int sy, int len, int th)
-{
-    const int dl = (181 * len + 256) >> 9;   // 沿线半长分量（四舍五入，同 Rnd）
-    const int dt = (181 * th + 256) >> 9;    // 垂线半粗分量（th ≥ 2，不会退化成 0）
-    const int ax = sx * dl, ay = sy * dl;    // 沿线向量
-    const int bx = -sy * dt, by = sx * dt;   // 垂线向量
-    POINT q[4] = {
-        { cx + ax + bx, cy + ay + by },
-        { cx + ax - bx, cy + ay - by },
-        { cx - ax - bx, cy - ay - by },
-        { cx - ax + bx, cy - ay + by },
-    };
-    Polygon(dc, q, 4);
-}
-
-// 关闭 ×：常态暗、悬停亮（底色由 PaintTitleButtons 给）
-static void DrawCloseGlyph(HDC dc, RECT r, HBRUSH br)
-{
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    HBRUSH ob = (HBRUSH)SelectObject(dc, br);
-    Stroke45(dc, cx, cy, -1, -1, S_(10), S_(2));
-    Stroke45(dc, cx, cy, +1, -1, S_(10), S_(2));
-    SelectObject(dc, ob);
-}
-
-// 钉住：地图钉剪影。钉尾三角形的底边埋进圆头里，两段填充视觉上成一整枚
-static void DrawPinGlyph(HDC dc, RECT r, HBRUSH br)
-{
-    int cx = (r.left + r.right) / 2;
-    int cy = (r.top + r.bottom) / 2 - S_(1);
-    int rad = S_(4);
-    HBRUSH ob = (HBRUSH)SelectObject(dc, br);
-    Ellipse(dc, cx - rad, cy - rad, cx + rad, cy + rad);
-    POINT tail[3] = {
-        { cx - rad + S_(1), cy + rad - S_(2) },
-        { cx + rad - S_(1), cy + rad - S_(2) },
-        { cx, cy + rad + S_(5) },
-    };
-    Polygon(dc, tail, 3);
-    SelectObject(dc, ob);
-}
-
-// 设置：优先用 MDL2 的齿轮字形（E713，专业图标语言）；字体缺失时退回
-// 几何齿轮——粗笔描中空圆环、八颗短齿压在环缘
-static void DrawGearGlyph(HDC dc, RECT r, HBRUSH br, HPEN pen, COLORREF col)
-{
-    if (g_fontIcon) {
-        DrawText1(dc, g_fontIcon, r, L"\xE713", col, DT_CENTER);
-        return;
-    }
-    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    int R  = S_(4);                 // 环半径
-    int th = S_(2);                 // 齿宽（与环线同宽）
-    int tl = S_(2);                 // 齿长
-    // 四颗正交齿
-    RECT teeth[4] = {
-        { cx - th / 2, cy - R - tl, cx - th / 2 + th, cy - R + 1 },
-        { cx - th / 2, cy + R - 1,  cx - th / 2 + th, cy + R + tl },
-        { cx - R - tl, cy - th / 2, cx - R + 1,       cy - th / 2 + th },
-        { cx + R - 1,  cy - th / 2, cx + R + tl,      cy - th / 2 + th },
-    };
-    for (int i = 0; i < 4; i++) FillRect(dc, &teeth[i], br);
-    // 四颗对角齿：复用 45° 胶囊
-    HBRUSH ob = (HBRUSH)SelectObject(dc, br);
-    int d = (R * 3) / 4;
-    Stroke45(dc, cx - d, cy - d, -1, -1, tl, th);
-    Stroke45(dc, cx + d, cy - d, +1, -1, tl, th);
-    Stroke45(dc, cx - d, cy + d, -1, +1, tl, th);
-    Stroke45(dc, cx + d, cy + d, +1, +1, tl, th);
-    // 中空圆环：NULL 画刷 + 粗笔
-    SelectObject(dc, GetStockObject(NULL_BRUSH));
-    HPEN op = (HPEN)SelectObject(dc, pen);
-    Ellipse(dc, cx - R, cy - R, cx + R, cy + R);
-    SelectObject(dc, op);
-    SelectObject(dc, ob);
-}
-
-// 按钮一览：悬停/按下胶囊底 + 字形。状态判定集中在同一个循环里，
-// PaintTitle 只发一次调用；三枚钮同构，只是字形不同
+// 三枚按钮共享系统图标字体。托盘可用时用向下收起图标，只有退出用红底和 ×。
 static void PaintTitleButtons(HDC dc)
 {
     for (int b = BTN_PIN; b <= BTN_SET; b++) {
         RECT r = g_btnRect[b];
         BOOL hov = (g_hoverBtn == b), prs = (g_pressBtn == b);
+        BOOL exitsApp = b == BTN_CLOSE && !TrayAvailable();
         if (hov || prs) {
-            HBRUSH bg = prs ? (b == BTN_CLOSE ? g_brClosePr : g_brBtnPress)
-                            : (b == BTN_CLOSE ? g_brClose : g_brCellHi);
+            HBRUSH bg = prs ? g_brBtnPress : g_brCellHi;
+            if (exitsApp) bg = prs ? g_brClosePr : g_brClose;
             RECT pill = r;
             InflateRect(&pill, -S_(1), -S_(1));
-            int rad = (pill.bottom - pill.top) / 2;   // 半高半径 = 全胶囊
-            HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
-            HBRUSH ob = (HBRUSH)SelectObject(dc, bg);
-            RoundRect(dc, pill.left, pill.top, pill.right, pill.bottom, rad, rad);
-            SelectObject(dc, op); SelectObject(dc, ob);
+            DrawRoundFill(dc, pill, bg, GetStockObject(NULL_PEN), (pill.bottom - pill.top) / 2);
         }
-        HBRUSH glyph;
-        if (b == BTN_CLOSE)
-            glyph = hov ? g_brGlyph : g_brPinOff;              // × ：暗 / 亮
-        else if (b == BTN_PIN)
-            glyph = hov ? g_brGlyph : (g_pinned ? g_brPinOn : g_brPinOff);
-        else
-            glyph = hov ? g_brGlyph : g_brPinOff;
-        if (b == BTN_CLOSE)      DrawCloseGlyph(dc, r, glyph);
-        else if (b == BTN_PIN)   DrawPinGlyph(dc, r, glyph);
-        else                     DrawGearGlyph(dc, r, glyph, hov ? g_penGlyphW : g_penDimW,
-                                               hov ? C_TEXT : C_DIM);
+        COLORREF col = hov ? C_TEXT : C_DIM;
+        const WCHAR *glyph;
+        if (b == BTN_PIN) {
+            if (g_pinned && !hov) col = C_ACCENT;
+            glyph = g_fontIcon ? L"\xE718" : L"置顶";
+        } else if (b == BTN_SET) {
+            glyph = g_fontIcon ? L"\xE713" : L"设置";
+        } else if (exitsApp) {
+            glyph = g_fontIcon ? L"\xE8BB" : L"×";
+        } else {
+            glyph = g_fontIcon ? L"\xE896" : L"收起";
+        }
+        DrawText1(dc, g_fontIcon ? g_fontIcon : g_font, r, glyph, col, DT_CENTER);
     }
 }
 
@@ -4009,32 +3979,26 @@ static void PaintSidebar(HDC dc, const RECT *clip)
     FillRect(dc, &ln, g_brLine);
 
     RECT hit;
+    int view = SidebarViewH();
     const int pad = S_(4);
     for (int i = 0; i < g_nGroups; i++) {
         RECT r = GroupRect(i);
-        if (r.bottom < g_titleH || r.top > g_ch) continue;
+        if (!GroupVisible(r)) continue;
         if (clip && !IntersectRect(&hit, &r, clip)) continue;   // 行不在脏区：整行跳过
         BOOL sel = (i == g_curGroup), hov = (i == g_hoverGroup);
         // 选中/悬停行画成内缩圆角胶囊（选中绿调淡底、悬停格色浅底）——
         // 行与行之间留出呼吸，侧栏不再是一块整板
         RECT pill = r;
         InflateRect(&pill, -S_(1), -S_(2));
-        if (sel || hov) {
-            HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
-            HBRUSH ob = (HBRUSH)SelectObject(dc, sel ? g_brSideSel : g_brCell);
-            RoundRect(dc, pill.left, pill.top, pill.right, pill.bottom, S_(8), S_(8));
-            SelectObject(dc, op); SelectObject(dc, ob);
-        }
+        if (sel || hov)
+            DrawRoundFill(dc, pill, sel ? g_brSideSel : g_brCell, GetStockObject(NULL_PEN), S_(8));
         // 选中行左侧圆头竖指示条，文字让开它
         if (sel) {
             int bh = (pill.bottom - pill.top) * 3 / 5;
             int cy = (pill.top + pill.bottom) / 2;
             RECT bar = { pill.left + S_(3), cy - bh / 2,
                          pill.left + S_(3) + g_grpSelBar, cy + bh / 2 };
-            HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
-            HBRUSH ob = (HBRUSH)SelectObject(dc, g_brAccel);
-            RoundRect(dc, bar.left, bar.top, bar.right, bar.bottom, g_grpSelBar, g_grpSelBar);
-            SelectObject(dc, op); SelectObject(dc, ob);
+            DrawRoundFill(dc, bar, g_brAccel, GetStockObject(NULL_PEN), g_grpSelBar);
         }
         // 让开左指示条时两侧对称内缩：DT_CENTER 下选中行文字与未选中行保持同一中心
         int inset = sel ? S_(6) : 0;
@@ -4047,10 +4011,16 @@ static void PaintSidebar(HDC dc, const RECT *clip)
         if (drop) FrameInset(dc, r, S_(2), g_brAccent);
     }
 
+    RECT add = GroupAddRect();
+    if (!clip || IntersectRect(&hit, &add, clip)) {
+        BOOL hov = g_hoverGroup == GROUP_ADD_HOVER;
+        DrawRoundFill(dc, add, hov ? g_brCellHi : g_brSide, hov ? g_penAccent : g_penLine, S_(8));
+        DrawText1(dc, g_font, add, L"+ 新建分组", hov ? C_TEXT : C_DIM, DT_CENTER | DT_END_ELLIPSIS);
+    }
+
     // 分组超出可视高度时，右侧画一个细滚动条，让“可以滚”看得见
     int content = SidebarContentH();
-    int view = g_ch - g_titleH;
-    if (content > view) {
+    if (content > view && view > S_(8)) {
         int trackTop = g_titleH + S_(4);
         int trackH = view - S_(8);
         int thumbH = trackH * view / content;
@@ -4059,10 +4029,7 @@ static void PaintSidebar(HDC dc, const RECT *clip)
         int maxS = content - view;
         int thumbY = trackTop + (maxS > 0 ? (trackH - thumbH) * g_grpScroll / maxS : 0);
         RECT th = { g_sideW - S_(6), thumbY, g_sideW - S_(3), thumbY + thumbH };
-        HPEN op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
-        HBRUSH ob = (HBRUSH)SelectObject(dc, g_brLine);
-        RoundRect(dc, th.left, th.top, th.right, th.bottom, S_(3), S_(3));   // 圆头细条
-        SelectObject(dc, op); SelectObject(dc, ob);
+        DrawRoundFill(dc, th, g_brLine, GetStockObject(NULL_PEN), S_(3));
     }
 }
 
@@ -4087,8 +4054,25 @@ static void PaintTitle(HDC dc)
     FillRect(dc, &ln, g_brLine);
 }
 
+static void PaintEmptyGuide(HDC dc)
+{
+    RECT add = EmptyAddRect();
+    RECT hint = { g_sideW, add.top - S_(44), g_cw, add.top - S_(10) };
+    RECT search = { g_sideW, add.bottom + S_(10), g_cw, add.bottom + S_(40) };
+    DrawText1(dc, g_fontT, hint, L"拖入文件，或右键添加", C_TEXT, DT_CENTER);
+    BOOL hover = g_hoverGroup == EMPTY_ADD_HOVER;
+    DrawRoundFill(dc, add, hover ? g_brCellHi : g_brAccent, g_penAccent, S_(10));
+    COLORREF label = IsDarkColor(C_ACCENT) ? C_ON_ACCENT : RGB(0, 0, 0);
+    DrawText1(dc, g_font, add, L"添加文件…", hover ? C_TEXT : label, DT_CENTER);
+    DrawText1(dc, g_font, search, L"输入即搜索 · Esc 清除", C_DIM, DT_CENTER);
+}
+
 static void PaintGrid(HDC dc, const RECT *clip)
 {
+    if (ShowEmptyGuide()) {
+        PaintEmptyGuide(dc);
+        return;
+    }
     const int isz    = IconSize();
     const int n      = ViewCount();
     const int limit  = n > g_slots ? n : g_slots;
@@ -4439,17 +4423,6 @@ static HWND SettingsBtn(HWND h, const WCHAR *txt, int x, int y, int w, int ht, i
     }
     return b;
 }
-
-// 圆角填充+描边：rad<=0 表示全胶囊（半高半径），否则按给定像素半径
-static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen, int rad)
-{
-    if (rad <= 0) rad = r.bottom - r.top;      // 半高半径 = 全胶囊
-    HPEN op = (HPEN)SelectObject(dc, pen);
-    HBRUSH ob = (HBRUSH)SelectObject(dc, bg);
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
-    SelectObject(dc, op); SelectObject(dc, ob);
-}
-
 
 // 设置页控件绘制：按控件 ID 分派（选择胶囊 / 滑动开关 / 文字胶囊）
 static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
@@ -5446,6 +5419,16 @@ static void TrayShowMenu(void)
     RunCommand(PopupAt(m));
 }
 
+// 空组按钮和空格菜单共用选择器。取消或关闭主窗都不写入条目。
+static void PickFileAt(int vi)
+{
+    WCHAR path[MAX_PATH] = L"";
+    g_dlgOpen = TRUE;
+    BOOL selected = PickPath(g_hwnd, path, OFN_NODEREFERENCELINKS);
+    g_dlgOpen = FALSE;
+    if (selected && IsWindow(g_hwnd)) AddPathAt(vi, path);
+}
+
 // 格子右键菜单：有程序的格子给启动/属性等；空格也给槽位菜单（插入/删除）。
 // 菜单按视图位 vi 打开——插入/删除是槽位级操作，作用于可见格位
 static void ShowCellMenu(int vi)
@@ -5486,14 +5469,7 @@ static void ShowCellMenu(int vi)
     case IDM_LAUNCH: Launch(ii, FALSE); break;      // Launch 自带下标边界守卫
     case IDM_ADMIN:  Launch(ii, TRUE); break;
     case IDM_LOC:    if (it) OpenLocation(it->path); break;
-    case IDM_ADD_FILE: {
-        ClipItem item = { 0 };
-        g_dlgOpen = TRUE;
-        BOOL selected = PickPath(g_hwnd, item.path, OFN_NODEREFERENCELINKS);
-        g_dlgOpen = FALSE;
-        if (selected && IsWindow(g_hwnd)) AddPathAt(vi, item.path);
-        break;
-    }
+    case IDM_ADD_FILE: PickFileAt(vi); break;
     case IDM_INS_SLOT: InsertSlotAt(vi); break;
     case IDM_DEL_SLOT: DeleteSlotAt(vi); break;
     case IDM_CLR_SLOT: ClearSlotAt(vi); break;
@@ -6034,7 +6010,7 @@ static void DragAutoScroll(HWND h, POINT p)
         side = 0;
         rc.left = g_sideW; rc.top = g_titleH; rc.right = g_cw; rc.bottom = g_ch;
     } else {
-        rc.left = 0; rc.top = g_titleH; rc.right = g_sideW; rc.bottom = g_ch;
+        rc.left = 0; rc.top = g_titleH; rc.right = g_sideW; rc.bottom = g_titleH + SidebarViewH();
     }
     int dir = EdgeScrollDir(p, rc, S_(24));
     g_dragAutoPt = p;
@@ -6180,6 +6156,14 @@ static void OnLButtonDown(HWND h, LPARAM l)
         ShowSettingsDialog();
         return;
     }
+    if (g_hoverGroup == EMPTY_ADD_HOVER) {
+        PickFileAt(0);
+        return;
+    }
+    if (g_hoverGroup == GROUP_ADD_HOVER) {
+        NewGroup();
+        return;
+    }
     if (g_hoverGroup >= 0) {
         if (g_hoverGroup == g_curGroup && !g_filter[0]) {
             // 非搜索时点当前组回顶，搜索时点分组回到该组原位。
@@ -6275,7 +6259,9 @@ static void OnRButtonUp(LPARAM l)
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
     HoverFromPoint(p);
     RefreshCard();
-    if (g_hoverCell >= 0) ShowCellMenu(g_hoverCell);
+    int cell = CellAt(p);         // 引导覆盖的占位格仍保留右键菜单
+    if (cell >= 0) ShowCellMenu(cell);
+    else if (g_hoverGroup == GROUP_ADD_HOVER) NewGroup();
     else if (!g_filter[0] && InGridArea(p)) {
         // 尚未写入的格子也能添加。格间缝隙不能命中已有条目。
         int slot = AddSlotAt(p);
@@ -6304,7 +6290,7 @@ static void OnWheel(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (InSidebar(p)) {
         // 侧栏：分组列表装得下时维持切组语义，装不下先滚列表（一行一拍）
-        if (SidebarContentH() > g_ch - g_titleH) {
+        if (SidebarContentH() > SidebarViewH()) {
             g_grpScroll += d > 0 ? -g_grpH : g_grpH;
             ClampGrpScroll();
             InvalidateSidebar();

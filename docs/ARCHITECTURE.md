@@ -55,7 +55,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW`、`wScanI4 ClampGroup HotkeyRisky` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
-| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank RealCount SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH SidebarViewH GroupAddRect GroupVisible RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank EmptyGroup ShowEmptyGuide EmptyAddRect SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L3 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons`、`CanvasBegin CanvasEnd` |
@@ -69,22 +69,22 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 20 | 剪贴板 | L4 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem AddPathAt`、`ItemToClip` |
 | 21 | 窗口定位 | L2 | 工作区、矩形约束与前台激活 | `ForceForeground WorkAreaAt FitRectToWorkArea PlacePanel ClampToWorkArea MoveToPoint` |
 | 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel`、`ShowDocked CloseToTray TrimWS SettleDocked` |
-| 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme MixColor PaletteDerive` |
+| 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme IsDarkColor MixColor PaletteDerive` |
 | 24 | 悬停文字 | L3 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 25 | 悬停小卡片 | L3 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard`、`RefreshHoverView ClearFilter RefreshHoverSpots ApplyFilter` |
-| 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle`、`DrawCard FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
+| 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle`、`DrawCard FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
-| 28 | 标题栏按钮图形 | L3 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
+| 28 | 标题栏按钮图形 | L3 | 置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
 | 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏、网格和悬停卡片 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
 | 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal` |
-| 31 | 设置页 | L5 | 非模态设置页：创建、自绘、状态刷新与关闭 | `CreateSettingsPage CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings`、`DrawRoundFill RowLabel` |
+| 31 | 设置页 | L5 | 非模态设置页：创建、自绘、状态刷新与关闭 | `CreateSettingsPage CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings`、`RowLabel` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
 | 33 | 对话框：分发 | L5 | 对话框窗口过程与非模态设置页入口 | `DlgProc ShowSettingsDialog` |
 | 34 | 外观设置 | L5 | 自定义主题：表驱动颜色的录入 + 不透明度 | `ShowAppearanceDialog SetThemePreset` |
 | 35 | 开机自启 | L5 | HKCU Run 键是唯一事实源 | `QueryAutostart SetAutostart ToggleAutostart`、`InitAutostart` |
 | 36 | 托盘 | L3 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon TrayAvailable RefreshTrayIcon`、`UpdateTrayTip` |
 | 37 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `RunHotkeyCapture CapProc` |
-| 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand`。空白格添加通过 `IDM_ADD_FILE` 进入文件选择器 |
+| 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup PickFileAt PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand`。空白格菜单和空组按钮共用文件选择器 |
 | 39 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint DragIsStill` |
 | 40 | 唤醒快捷键 | L2 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
 | 41 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown`、`OnSize OnNcHitTest OnDpiChanged InternalDragScroll OnMouseLeave OnLButtonDown OnLButtonUp OnCaptureLost OnRButtonUp OnWheel OnChar` |
@@ -117,7 +117,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | `g_undo*` / `g_redo*` | 撤销 | 变更前 `UndoPush()`；撤销/重做走 `UndoCmd()` / `RedoCmd()`（同一段 `SnapStep`） |
 | 钩子计时与拖入 | 全局双击唤醒 / OLE 拖放 | 钩子发布 `s_lastMoveAt`，UI 调用 `DragIsStill()`。`s_oleFilter` 和 `s_oleEffect` 仅在拖入期间保存搜索页和协商效果 |
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
-| `s_tray` / `s_traySize` | 托盘 | `TrayAdd` 注册，`TrayRemove` 释放。图标、尺寸、提示在 Shell 成功后更新，失败可重试。关闭和悬停共用 `TrayAvailable` |
+| `s_tray` / `s_traySize` | 托盘 | `TrayAdd` 注册，`TrayRemove` 释放。图标、尺寸、提示在 Shell 成功后更新，失败可重试。按钮绘制、点击和悬停共用 `TrayAvailable` |
 | 托盘/热键/自启 | 托盘 / 热键 / 自启 | `TrayAdd/Remove`、`ApplyHotkey`、`SetAutostart` |
 
 ### 3.1 全局状态清单（按声明所在的段）
@@ -130,7 +130,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 |---|---|
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
 | 数据 | `g_items g_nItems g_groups g_nGroups` |
-| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_penGlyphW g_penDimW g_brPinOff g_brPinOn g_brGlyph g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
+| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_brPinOff g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |

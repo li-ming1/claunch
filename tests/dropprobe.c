@@ -301,7 +301,7 @@ int main(void)
     SeedItems(0);
     g_hoverCell = -1; g_hoverGroup = -1; g_hoverBtn = 0;
     UpdateHoverText();
-    Chk(!wcmp_(g_hoverText, L"拖入文件，或右键添加"), "空面板提示没有说明右键添加入口");
+    Chk(!wcmp_(g_hoverText, L"主组"), "空组标题应显示当前组名，添加提示由面板中央提供");
     SnapDropAll(g_undo, &g_undoN);
     RECT empty = CellRect(2);
     LPARAM click = MAKELPARAM(empty.left + 4, empty.top + 4);
@@ -314,6 +314,37 @@ int main(void)
         !wcmp_(g_items[2].path, L"工具.lnk") && !wcmp_(g_items[2].name, L"工具"),
         "右键添加快捷方式未保留路径、名称或目标格");
     Chk(UndoPop() && !g_nItems && !g_undoN, "右键添加文件撤销后残留空格");
+
+    // 用另一个非空分组作对照，空组中央的入口只向本组第一格添加。
+    SeedItems(1);
+    AddGroup(L"工具组");
+    SelectGroup(1);
+    LPARAM center = MAKELPARAM((g_sideW + g_cw) / 2, (g_titleH + g_ch) / 2);
+    WndProc(w, WM_MOUSEMOVE, 0, center);
+    Chk(g_hoverActive && !wcmp_(g_hoverText, L"添加文件…"), "空组中央没有添加文件入口");
+    pickCount = 0;
+    pickedShortcut = FALSE;
+    cancelPick = TRUE;
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(pickCount == 1 && !g_dlgOpen && !g_undoN && !ViewCount(), "取消添加改变了空组或撤销记录");
+    cancelPick = FALSE;
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(pickCount == 2 && pickedShortcut && g_nItems == 2 && ItemAtView(0) == 1 &&
+        !wcmp_(g_items[1].path, L"工具.lnk") && !wcmp_(g_items[1].name, L"工具"),
+        "空组添加未在第一格保留快捷方式");
+    Chk(wcmp_(g_hoverText, L"添加文件…") != 0, "首次添加后标题仍在提示添加");
+    Chk(UndoPop() && !ViewCount() && g_nItems == 1 && !g_undoN, "空组添加无法一次撤销");
+    WndProc(w, WM_CHAR, L'z', 0);
+    WndProc(w, WM_MOUSEMOVE, 0, center);
+    Chk(g_filter[0] && !ViewCount() && !g_hoverActive, "无匹配结果时出现空组添加入口");
+    WndProc(w, WM_KEYDOWN, VK_ESCAPE, 0);
+    InsertSlotAt(0);
+    WndProc(w, WM_MOUSEMOVE, 0, center);
+    Chk(g_hoverActive && !wcmp_(g_hoverText, L"添加文件…"), "仅有空位时无法引导添加");
+    WndProc(w, WM_KEYDOWN, VK_HOME, 0);
+    Chk(g_hoverCell == 0 && !ShowEmptyGuide(), "空组引导挡住了键盘选中的空位");
+    WndProc(w, WM_MOUSEMOVE, 0, center);
+    Chk(ShowEmptyGuide() && !wcmp_(g_hoverText, L"添加文件…"), "离开空位后没有恢复空组引导");
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"drp");

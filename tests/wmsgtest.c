@@ -114,6 +114,34 @@ int main(void)
         Chk(g_hoverBtn == buttons[i] && g_hoverActive && !wcmp_(g_hoverText, labels[i]),
             "按钮悬停提示与点击动作不一致");
     }
+    // 最小高度下，固定入口和两侧留白不能把文件投给被遮住的分组。
+    {
+        g_ch = S_(200);
+        g_nGroups = MAX_GROUPS;
+        RECT add = GroupAddRect();
+        POINT p = { g_sideW / 2, (add.top + add.bottom) / 2 };
+        LPARAM at = MAKELPARAM(p.x, p.y);
+        WndProc(w, WM_MOUSEMOVE, 0, at);
+        Chk(g_hoverActive && !wcmp_(g_hoverText, L"新建分组") && !g_cardOn,
+            "新建分组未给出正确的悬停反馈");
+        Chk(GroupAt(p) < 0 && DropGroupAt(p) < 0, "新建入口命中分组");
+        p.x = add.left - 1;
+        Chk(GroupAt(p) < 0 && DropGroupAt(p) < 0, "固定入口的留白命中了被遮住的分组");
+        for (int i = 0; i < MAX_GROUPS; ++i)
+            WndProc(w, WM_APP_WHEEL, MAKEWPARAM(0, -WHEEL_DELTA), at);
+        RECT last = GroupRect(g_nGroups - 1);
+        p.x = g_sideW / 2;
+        p.y = last.bottom - 1;
+        Chk(g_curGroup == 0 && last.bottom <= add.top && DropGroupAt(p) == g_nGroups - 1,
+            "滚到底后末组被新建入口遮挡或无法接收文件");
+        p.y = g_titleH + 1;
+        Chk(GroupAt(p) < 0, "列表顶部露出的半行仍能选中或接收文件");
+        WndProc(w, WM_MOUSEMOVE, 0, at);
+        Chk(!wcmp_(g_hoverText, L"新建分组"), "新建入口随分组滚动");
+        g_nGroups = 1;
+        g_ch = 520;
+        ClampGrpScroll();
+    }
     WCHAR longTip[96];
     for (int i = 0; i < ACNT(longTip) - 1; ++i) longTip[i] = L'x';
     longTip[ACNT(longTip) - 1] = 0;

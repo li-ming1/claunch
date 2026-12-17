@@ -111,9 +111,11 @@ should list only the 7 system DLLs.
 1. Double-click `claunch.exe`; it goes silently to the tray. Launching it again while it runs
    simply wakes the panel.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
-3. Drag exes / shortcuts / folders / Recycle Bin into cells.
-4. Click to launch. Right-click an empty cell and choose “Add file…” to place a file directly. `Del` clears a cell,
-   `Ctrl+Z` undoes it, `Ctrl+Y` redoes it. Right-click the tray icon for the menu (show panel / settings / sweep stale items / exit).
+3. Click “添加文件…” (Add file) in an empty group or right-click a specific empty cell to add a file there.
+   You can also drag in programs, shortcuts, folders or the Recycle Bin. Click “+ 新建分组” at the bottom of the sidebar to create a group.
+4. Type to search all groups and press `Esc` to clear the search. Click an item to launch it.
+   `Del` clears a cell, `Ctrl+Z` undoes it, and `Ctrl+Y` redoes it.
+5. Click the down arrow at the top right to hide the panel in the tray. Right-click the tray icon to show the panel, open settings, clear stale items or exit.
 
 ## Configuration
 

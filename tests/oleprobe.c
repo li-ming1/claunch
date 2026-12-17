@@ -419,6 +419,18 @@ int main(void)
     Chk(ef == DROPEFFECT_NONE && g_nItems == before && !wcmp_(g_filter, L"项"), "允许集为空仍落位");
     ClearFilter();
 
+    // 空组只有可接收的拖入才需要展示落点，取消后回到添加引导。
+    Seed(0);
+    ef = DROPEFFECT_MOVE;
+    DtDragEnter(&g_drop, (IDataObject *)&files, 0, ptl, &ef);
+    Chk(!ef && ShowEmptyGuide(), "拒收的拖入隐藏了空组引导");
+    DtDragLeave(&g_drop);
+    ef = DROPEFFECT_COPY;
+    DtDragEnter(&g_drop, (IDataObject *)&files, 0, ptl, &ef);
+    Chk(!ShowEmptyGuide() && g_dropCell == 1, "可接收文件的落点被引导遮住");
+    DtDragLeave(&g_drop);
+    Chk(ShowEmptyGuide() && !ViewCount(), "取消拖入后没有恢复空组引导");
+
     // 搜索结果可滚动时，拖入显示组内落点，取消后恢复刚才那一页。
     Seed(80);
     g_groups[0].scroll = 0;

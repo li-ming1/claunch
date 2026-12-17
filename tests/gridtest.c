@@ -164,7 +164,7 @@ int main(void)
     {
         g_ch = 300; g_titleH = 30; g_grpPadY = 0; g_grpH = 34; g_grpPadTop = 0;
         g_nGroups = MAX_GROUPS;
-        int view = g_ch - g_titleH;
+        int view = SidebarViewH();
         int maxS = SidebarContentH() - view;
         Chk(maxS > 0, "前提：满员分组应超出可视高（否则本段没测到越界）", maxS, 0, 0);
         g_grpScroll = maxS;                                    // 滚到最底

@@ -14,14 +14,14 @@
 | 视图 | `s_viewIdx` `s_viewN` `s_viewEnd` `s_viewValid`，读走 `ViewCount` `ItemAtView`，失效走 `ViewDirty` | 布局 | visible list / filtered array / cache |
 | 格子 | `g_cell` `g_cellBase` `CellRect` `CellAt` `UpdateCell` `ApplyCellBase` | 状态 / 布局 / 设置页 | tile / box / square |
 | 网格区 | `InGridArea` `PaintGrid` `g_gridLines` | 布局 / 绘制 | content area / main area |
-| 侧栏 | `g_sideW` `PaintSidebar` `InSidebar` `SidebarContentH` | 布局 / 绘制 | nav / left bar |
+| 侧栏 | `g_sideW` `PaintSidebar` `InSidebar` `SidebarContentH` `SidebarViewH` `GroupAddRect` | 布局 / 绘制 | nav / left bar |
 | 标题栏 | `g_titleH` `PaintTitle` `PaintTitleButtons` `g_btnRect` | 状态 / 绘制 | header / top bar |
 | 卡片 | `g_cardOn` `g_cardRect` `g_cardText` `DrawCard` `UpdateCard`（悬停小卡片） | 悬停小卡片 | tooltip / popup / hint |
 | 面板 | 主窗口整体：`g_hwnd`；显示收尾唯一入口 `ShowPanel` | 状态 / 显示隐藏 | window / main window |
 | 抽屉 | `g_dock` `g_dockPos` `g_dockDrag` `ShowDocked` `SettleDocked` | 状态 / 显示隐藏 | slide / edge panel |
 | 唤醒 | `StartFadeIn` `g_wakeAt` `HookEdgeWake` `HookDragWake` | 显示隐藏 / 唤醒快捷键 | show / activate / open |
 | 隐藏 | `BeginHide` `StepFade` `g_alpha` `ApplyAlpha` | 显示隐藏 | close / dismiss |
-| 置顶 | `g_pinned` `BTN_PIN` `DrawPinGlyph` `g_brPinOn`（`Pin*` 只指置顶） | 状态 / 标题栏按钮图形 | always-on-top / stick |
+| 置顶 | `g_pinned` `BTN_PIN` `PaintTitleButtons`（`Pin*` 只指置顶） | 状态 / 标题栏按钮图形 | always-on-top / stick |
 | 拼音首字母 | `PyMapInit` `PyInitial` `g_pyMap` `PINYIN_GROUPS`（`Py*` 只指拼音） | 拼音首字母 | pinyin / py / initial |
 | 修剪 | `PruneInvalidItems` `g_needPrune`；手动体检 `SweepCmd` | 槽位操作 | clean / validate / verify |
 | 撤销 | `Snap` `SnapSave` `SnapLoad` `UndoPush` `UndoCmd` `RedoCmd` | 撤销 | history / rollback / revert |

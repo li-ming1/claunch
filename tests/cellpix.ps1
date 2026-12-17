@@ -6,9 +6,8 @@
 # 「第 k 格画的是不是第 k 个条目」。`journey.ps1` 证明磁盘上的数据对，但它闭着眼睛——
 # 一个字都没画错也能全绿。
 #
-# 手法：一律拿「零条目」当基线做差，于是标题、侧栏、网格线这些不随条目变的东西
-# 自动消掉了，**不需要知道格子在哪、多大**：
-#   d(k) = PixelDiff(场景 k 条, 基线 0 条)   → 应当近似 k : 1 的直线
+# 第 13 格固定放一条，保证增量对比始终使用网格。前 12 格从空位开始逐个填入，
+# d(k) = PixelDiff(填入 k 条, 基线 0 条)，应当近似 k : 1 的直线。另测真正的空组引导。
 # 只画第一格 → d(2)==d(1) 立刻红；12 格共用一个图标 → 相同路径与不同路径两张图一样 → 红。
 #
 # 不碰你的鼠标和焦点（规矩见 tests/uiquiet.ps1）：
@@ -75,7 +74,7 @@ function Find-Main([int]$procId) {
     return $script:found
 }
 
-function Capture($w, $bw, $bh) {
+function Capture($w, $bw, $bh, $name) {
     $bmp = New-Object System.Drawing.Bitmap $bw, $bh
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     # 先用一个不可能出现的洋红打底：PrintWindow 不画的地方会留着它。
@@ -84,6 +83,7 @@ function Capture($w, $bw, $bh) {
     $hdc = $g.GetHdc()
     [CX]::PrintWindow($w, $hdc, 2) | Out-Null         # PW_RENDERFULLCONTENT
     $g.ReleaseHdc($hdc); $g.Dispose()
+    if ($Keep) { $bmp.Save((Join-Path $dir "$name.png"), [Drawing.Imaging.ImageFormat]::Png) }
     $rect = New-Object System.Drawing.Rectangle 0, 0, $bw, $bh
     $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly,
                           [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -132,12 +132,32 @@ function Frame-Blank($c) {
     return ($set.Count -lt 8)
 }
 
+# 默认深色主题下，网格线和背景都很暗。分别检查中央三条带，任一行漏画都能发现。
+function Check-Guide($shot, $width, $height, $dpi) {
+    $scale = $dpi / 96
+    $cx = [int](($width + 84 * $scale) / 2)
+    $cy = [int](($height + 34 * $scale) / 2)
+    foreach ($offset in -44, 0, 42) {
+        $middle = $cy + [int]($offset * $scale)
+        $visible = 0
+        for ($y = $middle - 10; $y -le $middle + 10; $y++) {
+            for ($x = $cx - 60; $x -lt $cx + 60; $x++) {
+                if ($shot.bytes[$y * $shot.stride + $x * 4 + 1] -gt 100) { $visible++ }
+            }
+        }
+        if ($visible -lt 40) { throw "空组引导缺失，中心偏移 $offset 处仅 $visible 个可见像素" }
+    }
+}
+
 # 一趟完整旅程：写配置 → 启动 → 唤出 → 截图 → 菜单退出 → 等它退干净。
-# 只认「条目数」和「路径列表」，不碰任何内部状态。
-function Invoke-Scene([string[]]$paths) {
+function Invoke-Scene([string[]]$paths, [switch]$EmptyGroup) {
     Wait-UserIdle                       # 人在干活就不动屏幕
     $rows = @('[Main]', 'Cell=96', 'Group=0', '[Groups]', 'G0=主组', '[Items]')
     for ($i = 0; $i -lt $paths.Count; $i++) { $rows += "I$i=格子$i|$($paths[$i])|0||" }
+    if (!$EmptyGroup) {
+        for ($i = $paths.Count; $i -lt 12; $i++) { $rows += "I$i=||0||" }
+        $rows += "I12=固定项|$same|0||"
+    }
     [IO.File]::WriteAllText($iniPath, ($rows -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($true))
 
     $p = Start-Process -FilePath (Join-Path $dir 'claunch.exe') -PassThru
@@ -161,12 +181,14 @@ function Invoke-Scene([string[]]$paths) {
     if ($wd -gt 0 -and $wd -ne $sd) {
         $bw = [int][Math]::Round($bw * $wd / $sd); $bh = [int][Math]::Round($bh * $wd / $sd)
     }
-    $shot = Capture $w $bw $bh
+    $name = if ($EmptyGroup) { 'empty' } else { "grid-$($paths.Count)" }
+    $shot = Capture $w $bw $bh $name
     Hide-Quiet $w
     if (Frame-Blank $shot) { throw '抓到一张空图：窗口不可见或没画出来' }
 
     [CX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_EXIT, [IntPtr]::Zero) | Out-Null
     if (-not $p.WaitForExit(15000)) { $p.Kill(); throw '菜单退出超时' }
+    if ($EmptyGroup) { Check-Guide $shot $bw $bh $wd }
     Start-Sleep -Milliseconds 200
     return @{ w = $bw; h = $bh; shot = $shot }
 }
@@ -181,7 +203,9 @@ try {
     if ($diff3.Count -lt 3) { throw "找不够三个不同图标当素材（实得 $($diff3.Count)）" }
     $diff3 = @($diff3 | Select-Object -First 3)
 
-    Write-Host '基线：0 条'
+    Write-Host '空组引导'
+    $null = Invoke-Scene @() -EmptyGroup
+    Write-Host '网格基线：前 12 格均为空位'
     $s0 = Invoke-Scene @()
     Write-Host '  1 条 / 2 条 / 3 条（同一个文件）'
     $s1 = Invoke-Scene @($same)
@@ -203,7 +227,7 @@ try {
     $d2 = PixelDiff $s0.shot $s2.shot
     $d3 = PixelDiff $s0.shot $s3.shot
     $noise = PixelDiff $s3.shot $s3b.shot
-    Write-Host ("与空画面的差异：1 条 {0:N3}%  2 条 {1:N3}%  3 条 {2:N3}%   同配置重跑噪底 {3:N3}%" -f $d1, $d2, $d3, $noise)
+    Write-Host ("与网格基线的差异：1 条 {0:N3}%  2 条 {1:N3}%  3 条 {2:N3}%   同配置重跑噪底 {3:N3}%" -f $d1, $d2, $d3, $noise)
 
     # 噪底：同一份配置跑两次必须几乎一模一样。做不到就说明抓图不可复现，
     # 上面那几个百分比全是噪声，后面的阈值一条都不值钱。
@@ -212,7 +236,7 @@ try {
     }
 
     # ① 每多一条，画面多出的内容量应当一样多（同一文件的同一个图标）
-    if ($d1 -lt 0.05) { $fail += "1 条与空画面只差 $([Math]::Round($d1,3))%：条目根本没画出来" }
+    if ($d1 -lt 0.05) { $fail += "1 条与网格基线只差 $([Math]::Round($d1,3))%：条目根本没画出来" }
     if ([Math]::Abs($d2 - 2 * $d1) -gt 0.12 * (2 * $d1)) {
         $fail += "2 条应当是 1 条的 2 倍（实得 $([Math]::Round($d2,3))% vs $([Math]::Round(2*$d1,3))%）：某一格没画或重复画"
     }

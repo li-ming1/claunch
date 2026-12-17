@@ -84,7 +84,7 @@ static void CheckAll(void)
                g_scroll, RowPitch(), g_cell, g_gap, g_cellBase, g_dpi);
 
     // C：侧栏滚位
-    int listH = SidebarContentH(), viewH = g_ch - g_titleH;
+    int listH = SidebarContentH(), viewH = SidebarViewH();
     int maxG = listH > viewH ? listH - viewH : 0;
     Chk(g_grpScroll >= 0 && g_grpScroll <= maxG, "侧栏滚位越界", g_grpScroll, maxG);
 
