@@ -419,6 +419,26 @@ int main(void)
     Chk(ef == DROPEFFECT_NONE && g_nItems == before && !wcmp_(g_filter, L"项"), "允许集为空仍落位");
     ClearFilter();
 
+    // 搜索结果可滚动时，拖入显示组内落点，取消后恢复刚才那一页。
+    Seed(80);
+    g_groups[0].scroll = 0;
+    g_scroll = g_scrollTo = 0;
+    int groupScroll = ScrollMax();
+    Chk(groupScroll > RowPitch(), "搜索夹具不足两页");
+    g_scroll = g_scrollTo = groupScroll;
+    g_hoverCell = 6;
+    OnChar(L'项');
+    Chk(!g_scroll && !g_scrollTo && g_hoverCell < 0, "搜索输入不应同步查询视图");
+    g_scroll = g_scrollTo = RowPitch();
+    ef = DROPEFFECT_COPY;
+    DtDragEnter(&g_drop, (IDataObject *)&d, 0, ptl, &ef);
+    Chk(g_scroll == groupScroll, "拖入时未按原组位置显示落点");
+    DtDragLeave(&g_drop);
+    Chk(g_scroll == RowPitch() && g_scrollTo == RowPitch() && !wcmp_(g_filter, L"项"),
+        "拖出后丢失搜索结果页");
+    OnKeyDown(VK_ESCAPE);
+    Chk(g_scroll == groupScroll && g_hoverCell < 0, "退出搜索后保留了错误的高亮或滚位");
+
     // S6: Drop 但一条都没落位 → 绝不能报成功（源按 MOVE 处理会删原件）
     Seed(3);
     FakeDO dz;

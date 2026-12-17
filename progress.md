@@ -65,3 +65,4 @@
 - R138 traytiptest 新增 TaskbarCreated、重复注册、Shell 暂时拒绝和恢复断言，探针通过。
 - R139 新增超大 `WM_DPICHANGED` 建议矩形断言，先复现越界，再让处理器复用 `FitRectToWorkArea`。wmsgtest、seqtest、traytiptest 通过。
 - 本机检测到 1 台活动显示器。窗口探针用真实工作区与模拟 DPI 消息，物理跨屏拖动待实机确认。
+- R140 先让 3 个滚位/高亮断言失败，再通过 ClearFilter、SelectGroup 和拖放上下文恢复。新增空白格右键添加测试，覆盖取消、`.lnk` 保留和撤销。

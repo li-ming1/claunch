@@ -166,6 +166,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_GRP_NEW     1011
 #define IDM_UNDO        1012    // 撤销上一次破坏性操作（清格/删格/删组/覆盖）
 #define IDM_REDO        1013    // 再推回去（只在真的撤销过之后存在）
+#define IDM_ADD_FILE    1014    // 空格右键直接选文件/快捷方式
 #define IDM_EXIT        1010
 
 // 托盘
@@ -1095,6 +1096,14 @@ static int SlotAt(POINT p)
     return vi < SlotLimit() ? vi : -1;
 }
 
+// 右键空白格也需要一个稳定的槽位编号，供“添加文件”直接落位。
+static int AddSlotAt(POINT p)
+{
+    int slot = SlotAt(p);
+    if (slot < 0 || slot < ViewCount()) return -1;
+    return slot;
+}
+
 // 格子命中：列/行一次除到位，槽位与整格上界同源算清——这是鼠标移动的
 // 最高频路径，省掉多次除法。格子间隙里的点击不算命中（保持原语义）
 static int CellAt(POINT p)
@@ -1942,6 +1951,7 @@ static void RefreshGroupView(void)
 
 static void SelectGroup(int gi)
 {
+    ClearFilter();
     if (!SwitchGroup(gi)) return;
     RefreshGroupView();
     UpdateWindow(g_hwnd);   // 滚轮连发时 WM_PAINT 会被消息饿死，立即同步重绘
@@ -2960,6 +2970,14 @@ static BOOL PasteItem(int vi, const ClipItem *ci)
     return TRUE;
 }
 
+// 文件选择器和剪贴板共用同一条槽位写入路径，避免直接添加绕过相对路径、取名和撤销。
+static BOOL AddPathAt(int vi, const WCHAR *path)
+{
+    ClipItem item = { 0 };
+    wcpy(item.path, ACNT(item.path), path);
+    return PasteItem(vi, &item);
+}
+
 // ---------------------------------------------------------------- 窗口定位
 static void ForceForeground(HWND h)
 {
@@ -3474,7 +3492,7 @@ static BOOL UpdateHoverText(void)
     if (g_hoverCell >= 0) {
         int ii = ItemAtView(g_hoverCell);
         if (ii >= 0) {
-            if (IsBlank(ii)) return SetHover(L"空位：把程序拖进来", TRUE);
+            if (IsBlank(ii)) return SetHover(L"空位：拖入文件，或右键添加", TRUE);
             const Item *it = &g_items[ii];
             if (g_filter[0]) {
                 // 搜索中卡片：名字 + 所属分组——跨组搜索时用户需要知道条目住哪组
@@ -3492,7 +3510,7 @@ static BOOL UpdateHoverText(void)
     case BTN_CLOSE: return SetHover(TrayAvailable() ? L"隐藏到托盘" : L"退出程序", TRUE);
     case BTN_SET:   return SetHover(L"设置", TRUE);
     }
-    if (RealCount() == 0) return SetHover(L"把程序拖进格子里", FALSE);
+    if (RealCount() == 0) return SetHover(L"拖入文件，或右键添加", FALSE);
     return SetHover(g_groups[g_curGroup].name, FALSE);   // 闲时显示当前分组
 }
 
@@ -3597,8 +3615,17 @@ static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
 // 键入是人类速率，全窗重绘可接受；悬停格在新视图里可能已换人，卡片/文字都要重算
 static void ApplyFilter(void)
 {
-    ViewDirty();
-    ClampScroll();
+    // 输入后让回车对应首个匹配项。清词时恢复组内位置，丢弃结果页的格号。
+    g_hoverCell = -1;
+    if (g_filter[0]) {
+        ViewDirty();
+        g_scroll = g_scrollTo = 0;
+        g_hoverGroup = -1;
+        g_hoverBtn = 0;
+        // 由回车路径选择首个匹配项，输入热路径不提前查询视图。
+    } else {
+        RestoreGroupView();
+    }
     RefreshHoverView();
     InvalidateRect(g_hwnd, NULL, FALSE);
 }
@@ -4248,23 +4275,26 @@ static void PickColor(HWND owner, HWND edit)
     SetWindowTextW(edit, txt);
 }
 
+static BOOL PickPath(HWND owner, WCHAR *file, DWORD flags)
+{
+    OPENFILENAMEW of;
+    ZeroMemory(&of, sizeof of);
+    of.lStructSize = sizeof of;
+    of.hwndOwner = owner;
+    of.lpstrFilter = L"程序和快捷方式\0*.exe;*.lnk;*.bat;*.cmd\0所有文件\0*.*\0\0";
+    of.lpstrFile = file;
+    of.nMaxFile = MAX_PATH;
+    // 启动条目会继承当前目录，文件选择器不能改变它。
+    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR | flags;
+    PFN_GetOpenFileNameW fn = GetOpenFileProc();
+    return fn && fn(&of);
+}
+
 static void BrowseForFile(HWND edit)
 {
     WCHAR file[MAX_PATH] = L"";
     GetWindowTextW(edit, file, MAX_PATH);
-    OPENFILENAMEW of;
-    ZeroMemory(&of, sizeof of);
-    of.lStructSize = sizeof of;
-    of.hwndOwner = g_dlg.hwnd;
-    of.lpstrFilter = L"程序\0*.exe;*.lnk;*.bat;*.cmd\0所有文件\0*.*\0\0";
-    of.lpstrFile = file;
-    of.nMaxFile = MAX_PATH;
-    // OFN_NOCHANGEDIR：浏览对话框默认会把进程当前目录改成用户看过的目录，
-    // 而无工作目录的条目直启时 lpCurrentDirectory=NULL（继承我们的 CWD）——
-    // 不拦这一下，浏览过一次之后所有启动的 CWD 都漂了
-    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR;
-    PFN_GetOpenFileNameW fn = GetOpenFileProc();
-    if (fn && fn(&of)) SetWindowTextW(edit, file);
+    if (PickPath(g_dlg.hwnd, file, 0)) SetWindowTextW(edit, file);
 }
 
 // 小窗的建窗骨架：居中于宿主 → 建窗 → 圆角外形（与主面板同一视觉语言，系统裁剪，
@@ -5433,11 +5463,15 @@ static void ShowCellMenu(int vi)
             AppendMenuW(m, MF_STRING, IDM_LOC, L"打开文件位置");
         }
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    } else {
+        AppendMenuW(m, MF_STRING, IDM_ADD_FILE, L"添加文件…");
     }
-    AppendMenuW(m, MF_STRING, IDM_INS_SLOT, L"在此插入格子");
-    AppendMenuW(m, MF_STRING, IDM_DEL_SLOT, L"删除格子");
-    if (hasItem) AppendMenuW(m, MF_STRING, IDM_CLR_SLOT, L"清空格子");
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (ii >= 0) {
+        AppendMenuW(m, MF_STRING, IDM_INS_SLOT, L"在此插入格子");
+        AppendMenuW(m, MF_STRING, IDM_DEL_SLOT, L"删除格子");
+        if (hasItem) AppendMenuW(m, MF_STRING, IDM_CLR_SLOT, L"清空格子");
+    }
+    if (hasItem || g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     if (g_undoN) AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
     if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");
     if (hasItem) AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&P)...");
@@ -5452,6 +5486,14 @@ static void ShowCellMenu(int vi)
     case IDM_LAUNCH: Launch(ii, FALSE); break;      // Launch 自带下标边界守卫
     case IDM_ADMIN:  Launch(ii, TRUE); break;
     case IDM_LOC:    if (it) OpenLocation(it->path); break;
+    case IDM_ADD_FILE: {
+        ClipItem item = { 0 };
+        g_dlgOpen = TRUE;
+        BOOL selected = PickPath(g_hwnd, item.path, OFN_NODEREFERENCELINKS);
+        g_dlgOpen = FALSE;
+        if (selected && IsWindow(g_hwnd)) AddPathAt(vi, item.path);
+        break;
+    }
     case IDM_INS_SLOT: InsertSlotAt(vi); break;
     case IDM_DEL_SLOT: DeleteSlotAt(vi); break;
     case IDM_CLR_SLOT: ClearSlotAt(vi); break;
@@ -6139,8 +6181,8 @@ static void OnLButtonDown(HWND h, LPARAM l)
         return;
     }
     if (g_hoverGroup >= 0) {
-        if (g_hoverGroup == g_curGroup) {
-            // 点当前组 = 回到顶部（既有行为）
+        if (g_hoverGroup == g_curGroup && !g_filter[0]) {
+            // 非搜索时点当前组回顶，搜索时点分组回到该组原位。
             if (g_scroll || g_scrollTo) {
                 g_scroll = 0;
                 g_scrollTo = 0;             // 回顶是明确意图：瞬时，不滑
@@ -6233,8 +6275,12 @@ static void OnRButtonUp(LPARAM l)
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
     HoverFromPoint(p);
     RefreshCard();
-    if (g_hoverCell >= 0) ShowCellMenu(g_hoverCell);   // 空格也给槽位菜单（插入/删除）
-    else if (g_hoverGroup >= 0) {
+    if (g_hoverCell >= 0) ShowCellMenu(g_hoverCell);
+    else if (!g_filter[0] && InGridArea(p)) {
+        // 尚未写入的格子也能添加。格间缝隙不能命中已有条目。
+        int slot = AddSlotAt(p);
+        if (slot >= 0) ShowCellMenu(slot);
+    } else if (g_hoverGroup >= 0) {
         ShowGroupMenu(g_hoverGroup);
     } else if (InSidebar(p)) {
         ShowGroupMenu(-1);            // 侧边栏空白处（列表下方）：只给“新建分组”
@@ -6377,22 +6423,39 @@ static void OnChar(WPARAM w)
 // 回收站/此电脑等虚拟项只有 CFSTR_SHELLIDLIST（PIDL），必须 OLE。两路共用
 // 同一套落位核心（DropBegin/DropApply/DropFinish），落点语义完全一致
 typedef struct {
+    WCHAR text[ACNT(g_filter)];
+    int scroll, hover;
+} DropFilter;
+
+typedef struct {
     int slot, group, applied;
-    WCHAR filter[ACNT(g_filter)];
+    DropFilter filter;
 } DropCtx;
 
-// 旧协议在落放时才清过滤，OLE 为了高亮已在进入时清过。各自只还原自己清掉的搜索词。
-static void RestoreDropFilter(const WCHAR *filter)
+// OLE 在拖入时已回到组内。落放时只记录本次真正暂存的结果页。
+static void SuspendDropFilter(DropFilter *saved)
 {
-    if (!filter[0]) return;
-    wcpy(g_filter, ACNT(g_filter), filter);
-    ApplyFilter();
+    wcpy(saved->text, ACNT(saved->text), g_filter);
+    saved->scroll = g_scrollTo;
+    saved->hover = g_hoverCell;
+    ClearFilter();
+}
+
+static void RestoreDropFilter(const DropFilter *saved)
+{
+    if (!saved->text[0]) return;
+    wcpy(g_filter, ACNT(g_filter), saved->text);
+    ViewDirty();
+    g_scroll = g_scrollTo = saved->scroll;
+    ClampScroll();
+    g_hoverCell = saved->hover;
+    RefreshHoverView();
+    InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
 static void DropBegin(DropCtx *c, POINT p)
 {
-    wcpy(c->filter, ACNT(c->filter), g_filter);
-    ClearFilter();
+    SuspendDropFilter(&c->filter);
     c->group = GroupAt(p);
     c->slot = c->group >= 0 ? -1 : SlotAt(p);
     c->applied = 0;
@@ -6421,7 +6484,7 @@ static void DropApply(DropCtx *c, const WCHAR *path, const WCHAR *name)
 static int DropFinish(HWND h, const DropCtx *c)
 {
     if (!c->applied) {
-        RestoreDropFilter(c->filter);
+        RestoreDropFilter(&c->filter);
         return 0;
     }
     ViewDirty();
@@ -6641,7 +6704,7 @@ static BOOL OleAccepts(IDataObject *d)
 // 拖入时必须清过滤（否则高亮算的是过滤视图的格位、实际落点算的是全量视图），
 // 但那是为了让落点对齐。拖到一半改变主意（Esc / 拖出窗口）就是取消——用户的
 // 搜索词得原样还回去，否则“看了一眼又缩手”就把搜索结果弄丢了
-static WCHAR s_oleFilter[ACNT(g_filter)];
+static DropFilter s_oleFilter;
 static DWORD s_oleEffect;              // 进入时选定的效果，NONE 同时表示没有可收格式
 
 static HRESULT __stdcall DtQueryInterface(IDropTarget *self, REFIID riid, void **out)
@@ -6689,8 +6752,7 @@ static HRESULT __stdcall DtDragEnter(IDropTarget *self, IDataObject *d, DWORD ke
     if (s_oleEffect) {
         // 过滤在拖入时就清掉：DropBegin 也会清，但拖放到那时高亮算的是过滤视图
         // 的格位，实际落点是全量视图的格位——高亮那格里是 A，被覆盖的却是 B
-        if (g_filter[0]) wcpy(s_oleFilter, ACNT(s_oleFilter), g_filter);
-        ClearFilter();
+        SuspendDropFilter(&s_oleFilter);
         OleUpdateOver(pt);
     }
     return S_OK;
@@ -6710,8 +6772,8 @@ static void OleFinish(BOOL placed)
     g_extDrag = FALSE;
     OleClearOver();
     s_oleEffect = DROPEFFECT_NONE;
-    if (!placed) RestoreDropFilter(s_oleFilter);
-    s_oleFilter[0] = 0;
+    if (!placed) RestoreDropFilter(&s_oleFilter);
+    s_oleFilter.text[0] = 0;
 }
 
 static HRESULT __stdcall DtDragLeave(IDropTarget *self)

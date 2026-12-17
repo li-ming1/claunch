@@ -6,7 +6,40 @@
 #define UNICODE
 #define _UNICODE
 #define wWinMain claunch_app_wWinMain
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#define _CRT_SECURE_NO_WARNINGS
+#include <windows.h>
+#include <commdlg.h>
+#include <string.h>
+
+// 真实右键消息、菜单和落盘，只替换需要用户交互的菜单选择和文件选择。
+static BOOL cancelPick, pickedShortcut;
+static int pickCount;
+static BOOL WINAPI PickStub(OPENFILENAMEW *of)
+{
+    pickCount++;
+    if (cancelPick) return FALSE;
+    pickedShortcut = (of->Flags & OFN_NODEREFERENCELINKS) != 0;
+    const WCHAR path[] = L"C:\\Apps\\工具.lnk";
+    if (of->nMaxFile < ARRAYSIZE(path)) return FALSE;
+    CopyMemory(of->lpstrFile, path, sizeof path);
+    return TRUE;
+}
+static FARPROC ResolveStub(HMODULE module, LPCSTR name)
+{
+    if (!strcmp(name, "GetOpenFileNameW")) return (FARPROC)PickStub;
+    return GetProcAddress(module, name);
+}
+#define GetProcAddress ResolveStub
+#define TrackPopupMenu(menu, flags, x, y, reserved, owner, rect) GetMenuItemID(menu, 0)
+#define GetForegroundWindow() g_hwnd
+#define SetForegroundWindow(hwnd) ((void)(hwnd))
 #include "../claunch.c"
+#undef SetForegroundWindow
+#undef GetForegroundWindow
+#undef TrackPopupMenu
+#undef GetProcAddress
 #include <stdio.h>
 
 static int g_fail;
@@ -263,6 +296,24 @@ int main(void)
     Chk(PasteItem(0, &ci) && g_nItems == MAX_ITEMS && g_items[0].group == 1 && !wcmp_(g_items[0].tip, L"提示"),
         "满库时覆盖已有格子失败或改了组号");
     Chk(UndoPop() && !wcmp_(g_items[0].path, L"C:\\Windows\\old0.exe"), "覆盖后撤销丢失原条目");
+
+    // 空面板点第 3 格。取消无需撤销，确认后一次撤销连补位一起还原。
+    SeedItems(0);
+    g_hoverCell = -1; g_hoverGroup = -1; g_hoverBtn = 0;
+    UpdateHoverText();
+    Chk(!wcmp_(g_hoverText, L"拖入文件，或右键添加"), "空面板提示没有说明右键添加入口");
+    SnapDropAll(g_undo, &g_undoN);
+    RECT empty = CellRect(2);
+    LPARAM click = MAKELPARAM(empty.left + 4, empty.top + 4);
+    cancelPick = TRUE;
+    WndProc(w, WM_RBUTTONUP, 0, click);
+    Chk(pickCount == 1 && !g_nItems && !g_undoN && !g_dlgOpen, "空格右键取消未正确退出文件选择");
+    cancelPick = FALSE;
+    WndProc(w, WM_RBUTTONUP, 0, click);
+    Chk(pickCount == 2 && pickedShortcut && g_nItems == 3 && CountBlank() == 2 &&
+        !wcmp_(g_items[2].path, L"工具.lnk") && !wcmp_(g_items[2].name, L"工具"),
+        "右键添加快捷方式未保留路径、名称或目标格");
+    Chk(UndoPop() && !g_nItems && !g_undoN, "右键添加文件撤销后残留空格");
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"drp");

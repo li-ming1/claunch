@@ -194,6 +194,22 @@ int main(void)
         SelectGroup(2);
         Chk(g_scroll == want, "后台组重排后滚位串组");
 
+        OnChar(L'z');
+        OnKeyDown(VK_ESCAPE);
+        Chk(!g_filter[0] && g_scroll == want && g_scrollTo == want, "Esc 清搜索后没回到组内原位");
+        g_scroll = g_scrollTo = want;
+        OnChar(L'z');
+        OnChar(8);
+        Chk(!g_filter[0] && g_scroll == want && g_scrollTo == want, "退格清空搜索后没回到组内原位");
+        g_scroll = g_scrollTo = want;
+        SelectGroup(1);
+        OnChar(L'z');
+        RECT group = GroupRect(2);
+        WndProc(w, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(group.left + 4, group.top + 4));
+        WndProc(w, WM_LBUTTONUP, 0, MAKELPARAM(group.left + 4, group.top + 4));
+        Chk(g_curGroup == 2 && !g_filter[0] && g_scroll == want && g_scrollTo == want,
+            "点击分组未退出跨组搜索并恢复目标组滚位");
+
         OnChar(L'z');               // 没有匹配，搜索投影回到顶部
         Chk(g_scroll == 0 && g_filter[0], "搜索夹具没有回顶");
         UndoPush();

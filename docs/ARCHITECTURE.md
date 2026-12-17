@@ -55,7 +55,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW`、`wScanI4 ClampGroup HotkeyRisky` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
-| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank RealCount SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank RealCount SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L3 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons`、`CanvasBegin CanvasEnd` |
@@ -66,7 +66,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 17 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation`、`CmdLine` |
 | 18 | 配置 I/O | L2 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath`、`SetDefaultRect` |
 | 19 | 配置 | L4 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig PaletteField kPalKeys PresetPalette`、`RgbToHex ParseHexColor` |
-| 20 | 剪贴板 | L4 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem`、`ItemToClip` |
+| 20 | 剪贴板 | L4 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem AddPathAt`、`ItemToClip` |
 | 21 | 窗口定位 | L2 | 工作区、矩形约束与前台激活 | `ForceForeground WorkAreaAt FitRectToWorkArea PlacePanel ClampToWorkArea MoveToPoint` |
 | 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel`、`ShowDocked CloseToTray TrimWS SettleDocked` |
 | 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme MixColor PaletteDerive` |
@@ -76,7 +76,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
 | 28 | 标题栏按钮图形 | L3 | 钉住/齿轮/关闭三枚按钮的字形 | `PaintTitleButtons DrawGearGlyph` |
 | 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏、网格和悬停卡片 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
-| 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf PickColor BrowseForFile CreateCenteredPopup RunDialog RunModal` |
+| 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal` |
 | 31 | 设置页 | L5 | 非模态设置页：创建、自绘、状态刷新与关闭 | `CreateSettingsPage CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings`、`DrawRoundFill RowLabel` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
 | 33 | 对话框：分发 | L5 | 对话框窗口过程与非模态设置页入口 | `DlgProc ShowSettingsDialog` |
@@ -84,11 +84,11 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 35 | 开机自启 | L5 | HKCU Run 键是唯一事实源 | `QueryAutostart SetAutostart ToggleAutostart`、`InitAutostart` |
 | 36 | 托盘 | L3 | 托盘图标、提示、气球 | `TrayAdd TrayRemove TrayBalloon TrayAvailable RefreshTrayIcon`、`UpdateTrayTip` |
 | 37 | 热键捕获 | L5 | 唤醒快捷键录入对话框 | `RunHotkeyCapture CapProc` |
-| 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand` |
+| 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand`。空白格添加通过 `IDM_ADD_FILE` 进入文件选择器 |
 | 39 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint DragIsStill` |
 | 40 | 唤醒快捷键 | L2 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
 | 41 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown`、`OnSize OnNcHitTest OnDpiChanged InternalDragScroll OnMouseLeave OnLButtonDown OnLButtonUp OnCaptureLost OnRButtonUp OnWheel OnChar` |
-| 42 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish RestoreDropFilter`、`HandleDroppedFiles OnDropFiles` |
+| 42 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish SuspendDropFilter RestoreDropFilter`、`HandleDroppedFiles OnDropFiles` |
 | 43 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop`、`OleUpdateOver OleClearOver` |
 | 44 | OLE 生命周期 | L5 | 主窗 OLE 延迟注册、撤销注册与释放 | `InitOleDrop CloseOleDrop` |
 | 45 | 窗口过程：生命周期与分发 | L6 | 心跳与定时器调度、窗口销毁和分派 | `OnTimer OnDestroy WndProc` |
@@ -110,12 +110,12 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | `g_scroll` / `g_scrollTo` / `g_grpScroll` | 布局 | `ClampScroll()` / `ClampGrpScroll()`；缓动由 `TIMER_SCROLL` |
 | `s_viewIdx` / `s_viewN` / `s_viewEnd` / `s_viewValid` | 布局 | 条目/分组/过滤变更后 `ViewDirty()`，读取走 `ViewCount/ItemAtView` |
 | `g_items[].icon` / `ownIcon` / `iconTried` | 图标 | `EnsureIcon()` 按需加载，`DropIcon()` 失效 |
-| `g_hoverCell` / `g_hoverGroup` / `g_hoverBtn` / `g_hoverText` | 悬停 | `UpdateHoverText()` 单点重算 |
+| `g_hoverCell` / `g_hoverGroup` / `g_hoverBtn` / `g_hoverText` | 悬停 | `UpdateHoverText()` 单点重算。搜索建立时高亮首个匹配 |
 | `g_alpha` / `g_fadeDir` | 显示/隐藏 | `StartFadeIn()` / `BeginHide()` / `StepFade()` |
 | `g_cfgDirty` | 配置 | 置脏后由 `TIMER_HIDE` 心跳统一 `SaveConfig()`；只有「立即生效」的路径直接写。落盘失败统一走 `CfgSaveFailed()`：置脏重试 + 解释一次（`g_cfgWarned`，写成功复位） |
 | OLE 注册 | OLE 生命周期 | `InitOleDrop` 首次显示时安装目标，`CloseOleDrop` 在销毁时按逆序释放，标志只由本段访问 |
 | `g_undo*` / `g_redo*` | 撤销 | 变更前 `UndoPush()`；撤销/重做走 `UndoCmd()` / `RedoCmd()`（同一段 `SnapStep`） |
-| 钩子计时与拖入 | 全局双击唤醒 / OLE 拖放 | 钩子发布 `s_lastMoveAt`，UI 调用 `DragIsStill()`。`s_oleFilter` 和 `s_oleEffect` 仅在拖入期间保存搜索词和协商效果 |
+| 钩子计时与拖入 | 全局双击唤醒 / OLE 拖放 | 钩子发布 `s_lastMoveAt`，UI 调用 `DragIsStill()`。`s_oleFilter` 和 `s_oleEffect` 仅在拖入期间保存搜索页和协商效果 |
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
 | `s_tray` / `s_traySize` | 托盘 | `TrayAdd` 注册，`TrayRemove` 释放。图标、尺寸、提示在 Shell 成功后更新，失败可重试。关闭和悬停共用 `TrayAvailable` |
 | 托盘/热键/自启 | 托盘 / 热键 / 自启 | `TrayAdd/Remove`、`ApplyHotkey`、`SetAutostart` |

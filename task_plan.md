@@ -48,11 +48,11 @@ Phase 9
 
 ### Phase 9: R140 搜索与上手体验
 - 用键盘、分组和拖放入口验证退出搜索的滚位，减少首次添加和查找的步骤。
-- **Status:** in_progress
+- **Status:** complete
 
 ### Phase 10: R141 交付
 - 执行 26 项行为变异、完整门禁，记录实测范围与提交结果。
-- **Status:** pending
+- **Status:** in_progress
 
 ## Decisions Made
 | Decision | Rationale |

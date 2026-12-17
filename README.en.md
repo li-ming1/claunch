@@ -112,8 +112,8 @@ should list only the 7 system DLLs.
    simply wakes the panel.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
 3. Drag exes / shortcuts / folders / Recycle Bin into cells.
-4. Click to launch; `Del` clears a cell, `Ctrl+Z` undoes it, `Ctrl+Y` redoes it; right-click the
-   tray icon for the menu (show panel / settings / sweep stale items / exit).
+4. Click to launch. Right-click an empty cell and choose “Add file…” to place a file directly. `Del` clears a cell,
+   `Ctrl+Z` undoes it, `Ctrl+Y` redoes it. Right-click the tray icon for the menu (show panel / settings / sweep stale items / exit).
 
 ## Configuration
 
