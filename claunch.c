@@ -5922,6 +5922,12 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
     } else {
         r = *(RECT *)l;
     }
+    // 系统建议矩形来自目标显示器，但在任务栏变化、显示器拔插或异常缩放时
+    // 可能暂时越出工作区。与唤醒、停靠和弹窗共用同一收边口径。
+    POINT center = { (r.left + r.right) / 2, (r.top + r.bottom) / 2 };
+    RECT wa;
+    if (WorkAreaAt(center, MONITOR_DEFAULTTONEAREST, &wa))
+        r = FitRectToWorkArea(wa, r.left, r.top, r.right - r.left, r.bottom - r.top);
     SetWindowPos(h, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
 }

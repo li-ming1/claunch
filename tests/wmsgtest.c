@@ -86,6 +86,18 @@ int main(void)
                 g_hwnd = w;
                 DestroyWindow(panel);
             }
+            // DPI 建议矩形可能大于目标工作区，仍应收进当前显示器。
+            {
+                RECT suggested = { wa.left - 240, wa.top - 180, wa.right + 240, wa.bottom + 180 };
+                g_applySavedRect = FALSE;
+                OnDpiChanged(w, MAKELONG(144, 144), (LPARAM)&suggested);
+                RECT fit;
+                Chk(GetWindowRect(w, &fit) && fit.left >= wa.left && fit.top >= wa.top &&
+                    fit.right <= wa.right && fit.bottom <= wa.bottom,
+                    "DPI 建议矩形没有收进目标工作区");
+                g_applySavedRect = FALSE;
+                OnDpiChanged(w, MAKELONG(96, 96), (LPARAM)&wa);
+            }
         } else Chk(FALSE, "读取工作区失败");
     }
 
