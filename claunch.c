@@ -37,6 +37,7 @@
 #include <ole2.h>        // OLE 拖放：IDropTarget/RegisterDragDrop（ole32，唯一新增依赖）
 #include <shlobj.h>
 #include <commdlg.h>
+#include <cderr.h>
 #include <imm.h>
 #include <stdarg.h>      // 只有 varargs 还来自 CRT：格式化本身走自带的 wfmt
 #include <stdlib.h>
@@ -145,7 +146,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define BTN_SET         3
 // 两个固定入口独立于分组、格子序号，-1 仍表示无悬停。
 #define GROUP_ADD_HOVER (-2)
-#define EMPTY_ADD_HOVER (-3)
+#define GUIDE_HOVER     (-3)
 
 // 格子缩放与图标尺寸的边界（Ctrl+滚轮的配置记忆值 40~160）
 #define CELL_BASE_MIN   40
@@ -1050,10 +1051,9 @@ static BOOL IsBlank(int i)
     return i >= 0 && i < g_nItems && !g_items[i].path[0];
 }
 
-// 只看当前组的非空内容。搜索零结果也属于搜索视图。
-static BOOL EmptyGroup(void)
+// 末界忽略占位格。空分组和搜索零结果共用引导的绘制与命中。
+static BOOL EmptyView(void)
 {
-    if (g_filter[0]) return FALSE;
     EnsureView();
     return !s_viewEnd;
 }
@@ -1061,10 +1061,15 @@ static BOOL EmptyGroup(void)
 // 只剩占位格时，键盘仍能选择粘贴位置。鼠标移回面板后再显示引导。
 static BOOL ShowEmptyGuide(void)
 {
-    return !g_dropIn && EmptyGroup() && ItemAtView(g_hoverCell) < 0;
+    return !g_dropIn && EmptyView() && ItemAtView(g_hoverCell) < 0;
 }
 
-static RECT EmptyAddRect(void)
+static const WCHAR *GuideAction(void)
+{
+    return g_filter[0] ? L"清除搜索" : L"添加文件…";
+}
+
+static RECT GuideButtonRect(void)
 {
     int x = (g_sideW + g_cw) / 2;
     int y = (g_titleH + g_ch) / 2;
@@ -3005,14 +3010,6 @@ static BOOL PasteItem(int vi, const ClipItem *ci)
     return TRUE;
 }
 
-// 文件选择器和剪贴板共用同一条槽位写入路径，避免直接添加绕过相对路径、取名和撤销。
-static BOOL AddPathAt(int vi, const WCHAR *path)
-{
-    ClipItem item = { 0 };
-    wcpy(item.path, ACNT(item.path), path);
-    return PasteItem(vi, &item);
-}
-
 // ---------------------------------------------------------------- 窗口定位
 static void ForceForeground(HWND h)
 {
@@ -3523,8 +3520,8 @@ static BOOL SetHover(const WCHAR *s, BOOL active)
 // 刷新悬停文字，返回是否变化（没变就不重绘标题栏）
 static BOOL UpdateHoverText(void)
 {
-    if (g_hoverGroup == EMPTY_ADD_HOVER) {
-        if (ShowEmptyGuide()) return SetHover(L"添加文件…", TRUE);
+    if (g_hoverGroup == GUIDE_HOVER) {
+        if (ShowEmptyGuide()) return SetHover(GuideAction(), TRUE);
         g_hoverGroup = -1;      // 首次添加或切换到非空组后撤掉引导高亮
     }
     if (g_hoverCell >= 0) {
@@ -3558,9 +3555,9 @@ static BOOL HoverFromPoint(POINT p)
 {
     int nc = -1, ng = -1, nb = 0;
     if (InGridArea(p)) {
-        if (EmptyGroup()) {
-            RECT add = EmptyAddRect();
-            if (PtInRect(&add, p)) ng = EMPTY_ADD_HOVER;
+        if (EmptyView()) {
+            RECT button = GuideButtonRect();
+            if (PtInRect(&button, p)) ng = GUIDE_HOVER;
         } else nc = CellAt(p);
     } else if (InSidebar(p)) {
         RECT add = GroupAddRect();
@@ -3647,15 +3644,15 @@ static void RefreshHoverView(void)
 // 空组的键盘高亮与引导切换时，整片网格都需要更新。
 static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
 {
-    if ((oc >= 0) != (g_hoverCell >= 0) && EmptyGroup()) {
+    if ((oc >= 0) != (g_hoverCell >= 0) && EmptyView()) {
         InvalidateRect(g_hwnd, NULL, FALSE);
     } else {
         InvalidateCell(oc);
         InvalidateCell(g_hoverCell);
         if (og != g_hoverGroup) InvalidateSidebar();
-        if (og != g_hoverGroup && (og == EMPTY_ADD_HOVER || g_hoverGroup == EMPTY_ADD_HOVER)) {
-            RECT add = EmptyAddRect();
-            InvalidateRect(g_hwnd, &add, FALSE);
+        if (og != g_hoverGroup && (og == GUIDE_HOVER || g_hoverGroup == GUIDE_HOVER)) {
+            RECT button = GuideButtonRect();
+            InvalidateRect(g_hwnd, &button, FALSE);
         }
         if (txtChg) InvalidateTitle();
     }
@@ -3675,6 +3672,7 @@ static void ApplyFilter(void)
         g_hoverBtn = 0;
         // 由回车路径选择首个匹配项，输入热路径不提前查询视图。
     } else {
+        if (g_hoverGroup == GUIDE_HOVER) g_hoverGroup = -1;
         RestoreGroupView();
     }
     RefreshHoverView();
@@ -3796,7 +3794,7 @@ static void SetDropCell(int nc, BOOL nin)
 {
     if (nc == g_dropCell && nin == g_dropIn) return;
     // 空组进入和离开有效落点时需要在引导与整片网格之间切换。
-    if (nin != g_dropIn && EmptyGroup()) InvalidateRect(g_hwnd, NULL, FALSE);
+    if (nin != g_dropIn && EmptyView()) InvalidateRect(g_hwnd, NULL, FALSE);
     else if (g_dropCell >= 0 && nc >= 0) InvalidateCells(g_dropCell, nc);
     else {
         InvalidateCell(g_dropCell);
@@ -4056,15 +4054,17 @@ static void PaintTitle(HDC dc)
 
 static void PaintEmptyGuide(HDC dc)
 {
-    RECT add = EmptyAddRect();
-    RECT hint = { g_sideW, add.top - S_(44), g_cw, add.top - S_(10) };
-    RECT search = { g_sideW, add.bottom + S_(10), g_cw, add.bottom + S_(40) };
-    DrawText1(dc, g_fontT, hint, L"拖入文件，或右键添加", C_TEXT, DT_CENTER);
-    BOOL hover = g_hoverGroup == EMPTY_ADD_HOVER;
-    DrawRoundFill(dc, add, hover ? g_brCellHi : g_brAccent, g_penAccent, S_(10));
+    RECT button = GuideButtonRect();
+    RECT hint = { g_sideW, button.top - S_(44), g_cw, button.top - S_(10) };
+    RECT help = { g_sideW, button.bottom + S_(10), g_cw, button.bottom + S_(40) };
+    const WCHAR *title = g_filter[0] ? L"未找到匹配项" : L"拖入文件，或右键添加";
+    const WCHAR *tip = g_filter[0] ? L"换个关键词或按 Esc 返回" : L"输入即搜索 · Esc 清除";
+    DrawText1(dc, g_fontT, hint, title, C_TEXT, DT_CENTER);
+    BOOL hover = g_hoverGroup == GUIDE_HOVER;
+    DrawRoundFill(dc, button, hover ? g_brCellHi : g_brAccent, g_penAccent, S_(10));
     COLORREF label = IsDarkColor(C_ACCENT) ? C_ON_ACCENT : RGB(0, 0, 0);
-    DrawText1(dc, g_font, add, L"添加文件…", hover ? C_TEXT : label, DT_CENTER);
-    DrawText1(dc, g_font, search, L"输入即搜索 · Esc 清除", C_DIM, DT_CENTER);
+    DrawText1(dc, g_font, button, GuideAction(), hover ? C_TEXT : label, DT_CENTER);
+    DrawText1(dc, g_font, help, tip, C_DIM, DT_CENTER);
 }
 
 static void PaintGrid(HDC dc, const RECT *clip)
@@ -4083,10 +4083,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     const int lblTop = lblH + lblBot;             // 标签带从格底往上：lblH 高 + 底部 lblBot
     const int iconX  = (g_cell - isz) / 2;        // 图标在格内的相对位置
     const int iconY  = (g_cell - lblTop - isz) / 2;   // 图标居中于标签带以上（预留量就是标签带本身）
-    // 常规格子是无边卡片：NULL_PEN + 格色一枚 RoundRect 搞定，间隙即分隔。
-    // 空格 recess 成背景色凹洞 + 低对比细框（看得出是可落位的槽）；悬停/拖动
-    // 换 accent 边 + 提亮底。pen/brush 循环外只选一次普通态，少数焦点态/空格
-    // 才临时换对象再还原——密集绘制路径不为美化加每格间接层
+    // 普通卡片在循环外选好画笔和画刷，悬停和空位用共用的圆角绘制原语。
     HPEN   op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
     // 例外：手写字体/颜色四件套——密集绘制路径不为每个格子加一次 SelectObject。
@@ -4111,23 +4108,11 @@ static void PaintGrid(HDC dc, const RECT *clip)
             BOOL drag = (g_dragging && (vi == g_pressCell ||
                                         (g_dropIn && vi == g_dropCell && vi != g_pressCell)))
                      || (g_extDrag && g_dropIn && vi == g_dropCell);
-            if (hov || drag) {          // 焦点态：accent 边 + 提亮底（悬停）/常规底（拖动标示）
-                SelectObject(dc, g_penAccent);
-                SelectObject(dc, hov ? g_brCellHi : g_brCell);
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
-                SelectObject(dc, GetStockObject(NULL_PEN));
-                SelectObject(dc, g_brCell);
-            } else if (!g_gridLines) { // 网格隐去：卡片/凹洞都不画，空格完全隐形
-                if (empty) continue;
-            } else if (empty) {         // 空格：背景色凹洞 + 低对比细框，无图标/名字
-                SelectObject(dc, g_penLine);
-                SelectObject(dc, g_brBG);
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
-                SelectObject(dc, GetStockObject(NULL_PEN));
-                SelectObject(dc, g_brCell);
-                continue;
-            } else {                    // 常规无边卡片：对象已是普通态，直接一枚 RoundRect
-                RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+            if (hov || drag) {          // 简洁模式也显示键盘焦点与拖入落点
+                DrawRoundFill(dc, r, hov ? g_brCellHi : g_brCell, g_penAccent, rad);
+            } else if (g_gridLines) {
+                if (empty) DrawRoundFill(dc, r, g_brBG, g_penLine, rad);
+                else RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
             }
             // 空槽到此为止：它没有图标/名字，而 ii 此时是 -1（槽位在视图条目之外）——
             // 往下走就是 g_items[-1] 越界读写。外部拖放在空槽上悬停即可触发
@@ -4176,10 +4161,7 @@ static void PaintWindow(HDC dc, const RECT *clip)
     // 只在脏区触及四缘时画（内部悬停重绘不碰它），空心刷只描边不填底
     if (!clip || clip->left <= 0 || clip->top <= 0 ||
         clip->right >= g_cw || clip->bottom >= g_ch) {
-        HPEN op = (HPEN)SelectObject(dc, g_penLine);
-        HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, 0, 0, g_cw, g_ch, WIN_RADIUS, WIN_RADIUS);   // 外框比内部元素大一档，嵌套才不咬边
-        SelectObject(dc, op); SelectObject(dc, ob);
+        DrawRoundFill(dc, rc, GetStockObject(NULL_BRUSH), g_penLine, WIN_RADIUS);
     }
     SelectObject(dc, old);
 }
@@ -4198,6 +4180,7 @@ static FARPROC LazyProc(FARPROC *slot, const char *name)
 }
 
 typedef BOOL (WINAPI *PFN_GetOpenFileNameW)(LPOPENFILENAMEW);
+typedef DWORD (WINAPI *PFN_CommDlgExtendedError)(void);
 
 static PFN_GetOpenFileNameW GetOpenFileProc(void)
 {
@@ -4259,7 +4242,7 @@ static void PickColor(HWND owner, HWND edit)
     SetWindowTextW(edit, txt);
 }
 
-static BOOL PickPath(HWND owner, WCHAR *file, DWORD flags)
+static BOOL PickPath(HWND owner, WCHAR *file, DWORD cch, DWORD flags)
 {
     OPENFILENAMEW of;
     ZeroMemory(&of, sizeof of);
@@ -4267,18 +4250,32 @@ static BOOL PickPath(HWND owner, WCHAR *file, DWORD flags)
     of.hwndOwner = owner;
     of.lpstrFilter = L"程序和快捷方式\0*.exe;*.lnk;*.bat;*.cmd\0所有文件\0*.*\0\0";
     of.lpstrFile = file;
-    of.nMaxFile = MAX_PATH;
+    BOOL multi = (flags & OFN_ALLOWMULTISELECT) != 0;
+    of.nMaxFile = multi ? cch - 1 : cch;
+    if (multi) of.lpstrTitle = L"添加文件（可多选）";
     // 启动条目会继承当前目录，文件选择器不能改变它。
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER | OFN_NOCHANGEDIR | flags;
     PFN_GetOpenFileNameW fn = GetOpenFileProc();
-    return fn && fn(&of);
+    if (!fn) return FALSE;
+    if (!fn(&of)) {
+        static FARPROC errorProc;
+        PFN_CommDlgExtendedError error = (PFN_CommDlgExtendedError)LazyProc(&errorProc, "CommDlgExtendedError");
+        if (error && error() == FNERR_BUFFERTOOSMALL) Notify(L"选择过多，请分批添加");
+        return FALSE;
+    }
+    if (multi) {
+        // 单选的文件名在第一段内。用预留的一字符补齐双零，忽略缓冲区尾部。
+        size_t len = wlen_(file);
+        if (of.nFileOffset <= len) file[len + 1] = 0;
+    }
+    return TRUE;
 }
 
 static void BrowseForFile(HWND edit)
 {
     WCHAR file[MAX_PATH] = L"";
     GetWindowTextW(edit, file, MAX_PATH);
-    if (PickPath(g_dlg.hwnd, file, 0)) SetWindowTextW(edit, file);
+    if (PickPath(g_dlg.hwnd, file, ACNT(file), 0)) SetWindowTextW(edit, file);
 }
 
 // 小窗的建窗骨架：居中于宿主 → 建窗 → 圆角外形（与主面板同一视觉语言，系统裁剪，
@@ -4454,7 +4451,7 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
     case IDS_PIN:
     case IDS_AUTOSTART:
     case IDS_GRIDLINES: {
-        BOOL on = (id == IDS_PIN) ? g_pinned : (id == IDS_AUTOSTART) ? g_autostart : g_gridLines;
+        BOOL on = (id == IDS_PIN) ? g_pinned : (id == IDS_AUTOSTART) ? g_autostart : !g_gridLines;
         int sw = S_(34), sh = S_(20);
         int top = r.top + (r.bottom - r.top - sh) / 2;
         RECT tr = { r.left, top, r.left + sw, top + sh };
@@ -4468,21 +4465,10 @@ static void DrawSettingsItem(const DRAWITEMSTRUCT *di)
         SelectObject(dc, op); SelectObject(dc, ob);
 
         WCHAR *hint = SplitField(txt);
-        // 例外：量宽与画字必须同一字体，DrawText1 用完就还原字体，量不到
-        HFONT old = (HFONT)SelectObject(dc, g_font);
-        SetBkMode(dc, TRANSPARENT);
         RECT lr = { tr.right + S_(10), r.top, r.right, r.bottom };
-        SetTextColor(dc, C_TEXT);
-        DrawTextW(dc, txt, -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        if (hint && hint[0]) {
-            SIZE sz;
-            GetTextExtentPoint32W(dc, txt, (int)wlen_(txt), &sz);
-            RECT hr = lr;
-            hr.left += sz.cx + S_(8);
-            SetTextColor(dc, C_DIM);
-            DrawTextW(dc, hint, -1, &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-        }
-        SelectObject(dc, old);
+        DrawText1(dc, g_font, lr, txt, C_TEXT, DT_LEFT);
+        lr.left += S_(88);
+        if (hint) DrawText1(dc, g_font, lr, hint, C_DIM, DT_LEFT);
         break;
     }
     case DLG_CANCEL:                  // 关闭 = 主按钮，强调色底
@@ -4568,9 +4554,9 @@ static void CreateSettingsPage(HWND h)
     SettingsBtn(h, L"置顶窗口", cx, y, S_(200), chipH, IDS_PIN);
     y += rowH; ly += rowH;
 
-    // 行3：格子线条（关掉后整个网格隐去，只留图标与文字）
+    // 简洁模式开启时隐藏格子背景与空位边框，配置仍按是否显示网格保存。
     RowLabel(h, L"格子:", ly, labW, 0);
-    SettingsBtn(h, L"显示格子线条|关闭后只留图标", cx, y, S_(300), chipH, IDS_GRIDLINES);
+    SettingsBtn(h, L"简洁模式|只显示图标和名称", cx, y, S_(300), chipH, IDS_GRIDLINES);
     y += rowH; ly += rowH;
 
     // 行3：贴边唤出（五选一胶囊：四条边都能贴）
@@ -5419,14 +5405,56 @@ static void TrayShowMenu(void)
     RunCommand(PopupAt(m));
 }
 
+// Explorer 单选返回完整路径，多选返回目录和双零结尾的文件名列表。
+// 先检查整批，再从指定位置依次填空格，已有程序保留原位。
+static void AddSelectedFiles(int vi, const WCHAR *files)
+{
+    WCHAR path[MAX_PATH];
+    size_t dirLen = wlen_(files);
+    const WCHAR *names = files + dirLen + 1;
+    size_t prefix = 0;
+    if (*names) {
+        if (dirLen >= MAX_PATH - 1) { Notify(L"路径过长，未添加"); return; }
+        wcpy(path, ACNT(path), files);
+        prefix = dirLen;
+        if (path[prefix - 1] != L'\\') path[prefix++] = L'\\';
+    } else names = files;
+
+    int count = 0;
+    for (const WCHAR *p = names; *p; p += wlen_(p) + 1) {
+        if (prefix + wlen_(p) >= MAX_PATH) { Notify(L"路径过长，未添加"); return; }
+        count++;
+    }
+    int available = MAX_ITEMS - g_nItems;
+    int slots = ViewCount();
+    for (int i = vi; i < slots; i++)
+        if (IsBlank(ItemAtView(i))) available++;
+    if (count > available) { NotifyFmt(L"空位不足，可添加 %d 项", available); return; }
+    // 指定位置前的补位会挤掉文件时，沿用单选的末尾追加规则。
+    if (vi > slots && vi - slots + count > available) vi = slots;
+
+    UndoPush();
+    for (const WCHAR *p = names; *p; p += wlen_(p) + 1) {
+        while (vi < slots && !IsBlank(ItemAtView(vi))) vi++;
+        int ii = ReserveSlot(vi++, -1);
+        DropIcon(ii);
+        wcpy(path + prefix, ACNT(path) - (int)prefix, p);
+        ItemSetText(&g_items[ii], L"", path, NULL, NULL);
+    }
+    SlotOpRefresh();
+}
+
 // 空组按钮和空格菜单共用选择器。取消或关闭主窗都不写入条目。
 static void PickFileAt(int vi)
 {
-    WCHAR path[MAX_PATH] = L"";
+    const DWORD cch = (MAX_ITEMS + 1) * MAX_PATH;
+    WCHAR *files = (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cch * sizeof(WCHAR));
+    if (!files) { Notify(L"内存不足"); return; }
     g_dlgOpen = TRUE;
-    BOOL selected = PickPath(g_hwnd, path, OFN_NODEREFERENCELINKS);
+    BOOL selected = PickPath(g_hwnd, files, cch, OFN_NODEREFERENCELINKS | OFN_ALLOWMULTISELECT);
     g_dlgOpen = FALSE;
-    if (selected && IsWindow(g_hwnd)) AddPathAt(vi, path);
+    if (selected && *files && IsWindow(g_hwnd)) AddSelectedFiles(vi, files);
+    HeapFree(GetProcessHeap(), 0, files);
 }
 
 // 格子右键菜单：有程序的格子给启动/属性等；空格也给槽位菜单（插入/删除）。
@@ -6156,8 +6184,9 @@ static void OnLButtonDown(HWND h, LPARAM l)
         ShowSettingsDialog();
         return;
     }
-    if (g_hoverGroup == EMPTY_ADD_HOVER) {
-        PickFileAt(0);
+    if (g_hoverGroup == GUIDE_HOVER) {
+        if (g_filter[0]) ClearFilter();
+        else PickFileAt(0);
         return;
     }
     if (g_hoverGroup == GROUP_ADD_HOVER) {

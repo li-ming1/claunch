@@ -14,30 +14,47 @@
 #include <string.h>
 
 // 真实右键消息、菜单和落盘，只替换需要用户交互的菜单选择和文件选择。
-static BOOL cancelPick, pickedShortcut;
+static BOOL cancelPick, pickedShortcut, pickedMultiple;
+static const WCHAR *selection;
+static DWORD selectionChars;
+static DWORD dialogError;
+static DWORD WINAPI ErrorStub(void) { return dialogError; }
 static int pickCount;
 static BOOL WINAPI PickStub(OPENFILENAMEW *of)
 {
     pickCount++;
-    if (cancelPick) return FALSE;
+    if (cancelPick || dialogError) return FALSE;
     pickedShortcut = (of->Flags & OFN_NODEREFERENCELINKS) != 0;
+    pickedMultiple = (of->Flags & OFN_ALLOWMULTISELECT) != 0;
+    if (selection) {
+        if (!pickedMultiple || !(of->Flags & OFN_EXPLORER) || of->nMaxFile < selectionChars) return FALSE;
+        CopyMemory(of->lpstrFile, selection, selectionChars * sizeof(WCHAR));
+        of->nFileOffset = (WORD)(wcslen(selection) + 1);
+        return TRUE;
+    }
     const WCHAR path[] = L"C:\\Apps\\工具.lnk";
     if (of->nMaxFile < ARRAYSIZE(path)) return FALSE;
     CopyMemory(of->lpstrFile, path, sizeof path);
+    of->nFileOffset = (WORD)wcslen(L"C:\\Apps\\");
+    // 单选只承诺一条 NUL 结尾的路径，缓冲区剩余内容不能被当成第二个文件。
+    if (of->nMaxFile > ARRAYSIZE(path)) of->lpstrFile[ARRAYSIZE(path)] = L'x';
     return TRUE;
 }
 static FARPROC ResolveStub(HMODULE module, LPCSTR name)
 {
     if (!strcmp(name, "GetOpenFileNameW")) return (FARPROC)PickStub;
+    if (!strcmp(name, "CommDlgExtendedError")) return (FARPROC)ErrorStub;
     return GetProcAddress(module, name);
 }
 #define GetProcAddress ResolveStub
 #define TrackPopupMenu(menu, flags, x, y, reserved, owner, rect) GetMenuItemID(menu, 0)
 #define GetForegroundWindow() g_hwnd
+#define IsWindowVisible(hwnd) ((hwnd) == g_hwnd)
 #define SetForegroundWindow(hwnd) ((void)(hwnd))
 #include "../claunch.c"
 #undef SetForegroundWindow
 #undef GetForegroundWindow
+#undef IsWindowVisible
 #undef TrackPopupMenu
 #undef GetProcAddress
 #include <stdio.h>
@@ -336,8 +353,12 @@ int main(void)
     Chk(UndoPop() && !ViewCount() && g_nItems == 1 && !g_undoN, "空组添加无法一次撤销");
     WndProc(w, WM_CHAR, L'z', 0);
     WndProc(w, WM_MOUSEMOVE, 0, center);
-    Chk(g_filter[0] && !ViewCount() && !g_hoverActive, "无匹配结果时出现空组添加入口");
-    WndProc(w, WM_KEYDOWN, VK_ESCAPE, 0);
+    Chk(g_filter[0] && !ViewCount() && g_hoverActive && !wcmp_(g_hoverText, L"清除搜索"),
+        "无匹配结果时没有清除搜索入口");
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(!g_filter[0] && pickCount == 2 && !g_hoverActive && g_curGroup == 1,
+        "点击清除搜索时误开文件选择或遗留了悬停提示");
+    ClearFilter();
     InsertSlotAt(0);
     WndProc(w, WM_MOUSEMOVE, 0, center);
     Chk(g_hoverActive && !wcmp_(g_hoverText, L"添加文件…"), "仅有空位时无法引导添加");
@@ -345,6 +366,82 @@ int main(void)
     Chk(g_hoverCell == 0 && !ShowEmptyGuide(), "空组引导挡住了键盘选中的空位");
     WndProc(w, WM_MOUSEMOVE, 0, center);
     Chk(ShowEmptyGuide() && !wcmp_(g_hoverText, L"添加文件…"), "离开空位后没有恢复空组引导");
+
+    SeedItems(80);
+    g_scroll = g_scrollTo = RowPitch();
+    WndProc(w, WM_CHAR, L'z', 0);
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(!g_filter[0] && g_scroll == RowPitch() && g_scrollTo == g_scroll && g_hoverCell < 0,
+        "清除无结果搜索未恢复进入前的滚位");
+    WndProc(w, WM_CHAR, L'项', 0);
+    WndProc(w, WM_MOUSEMOVE, 0, center);
+    Chk(ViewCount() == 80 && wcmp_(g_hoverText, L"清除搜索"), "有匹配项时仍提示清除搜索");
+    ClearFilter();
+
+    // 从已留空的首格开始，跳过原有的第二格，按系统返回的顺序放入后续空格。
+    SeedItems(2);
+    ClearSlotAt(0);
+    SnapDropAll(g_undo, &g_undoN);
+    static const WCHAR batch[] = L"C:\\Apps\0工具 1.lnk\0工具 2.exe\0第三个.txt\0";
+    selection = batch;
+    selectionChars = ARRAYSIZE(batch);
+    RECT first = CellRect(0);
+    WndProc(w, WM_RBUTTONUP, 0, MAKELPARAM(first.left + 4, first.top + 4));
+    Chk(pickedMultiple && pickedShortcut && g_nItems == 4 &&
+        !wcmp_(g_items[0].path, L"工具 1.lnk") && !wcmp_(g_items[0].name, L"工具 1") &&
+        !wcmp_(g_items[1].path, L"C:\\Windows\\old1.exe") &&
+        !wcmp_(g_items[2].path, L"工具 2.exe") && !wcmp_(g_items[3].name, L"第三个"),
+        "多选添加未按空位落位或覆盖了已有程序");
+    Chk(g_undoN == 1 && UndoPop() && g_nItems == 2 && IsBlank(0) && !g_undoN,
+        "整批添加无法一次撤销");
+    Chk(RedoPop() && g_nItems == 4 && !wcmp_(g_items[3].path, L"第三个.txt"), "整批添加无法重做");
+
+    // 多选只剩两格时整批拒收，原有记录和已经留好的空位都不能被消耗。
+    SeedItems(MAX_ITEMS - 1);
+    ClearSlotAt(0);
+    SnapDropAll(g_undo, &g_undoN);
+    WndProc(w, WM_RBUTTONUP, 0, MAKELPARAM(first.left + 4, first.top + 4));
+    Chk(g_nItems == MAX_ITEMS - 1 && !g_undoN && IsBlank(0), "容量不足时留下了半批文件");
+
+    // 首格按钮也支持多选。根目录自带分隔符，长列表可以超过单条路径的长度。
+    SeedItems(0);
+    static const WCHAR rootFiles[] = L"D:\\\0a.exe\0b.lnk\0";
+    selection = rootFiles;
+    selectionChars = ARRAYSIZE(rootFiles);
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(g_nItems == 2 && !wcmp_(g_items[0].path, L"D:\\a.exe") &&
+        !wcmp_(g_items[1].path, L"D:\\b.lnk") && UndoPop() && !g_nItems,
+        "空组多选未正确处理根目录或撤销");
+    WCHAR paths[2 * MAX_PATH] = L"D:\\tools\0a.exe\0";
+    int prefix = (int)wlen_(paths) + 1;      // 目录和分隔符
+    WCHAR *last = paths + prefix + ACNT(L"a.exe");
+    int tooLong = MAX_PATH - prefix;
+    for (int i = 0; i < tooLong; ++i) last[i] = L'b';
+    selection = paths;
+    selectionChars = ARRAYSIZE(paths);
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(!g_nItems && !g_undoN, "超长路径被截断或只导入了前半批");
+    last[tooLong - 1] = 0;
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(g_nItems == 2 && wlen_(g_items[1].path) == MAX_PATH - 1 && UndoPop(),
+        "整批长度超出 MAX_PATH 时丢失了可容纳的文件");
+    SeedItems(0);
+    InsertSlotAt(0);
+    EnsureIcon(0);
+    selection = rootFiles;
+    selectionChars = ARRAYSIZE(rootFiles);
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(g_nItems == 2 && !g_items[0].iconTried, "多选写入旧空格后遗漏图标刷新");
+    SeedItems(0);
+    g_flashText[0] = 0;
+    dialogError = FNERR_BUFFERTOOSMALL;
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(!g_nItems && g_flashText[0], "选择超出对话框容量时没有反馈");
+    dialogError = 0;
+    g_flashText[0] = 0;
+    cancelPick = TRUE;
+    WndProc(w, WM_LBUTTONDOWN, 0, center);
+    Chk(!g_flashText[0], "主动取消被报成文件选择错误");
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"drp");

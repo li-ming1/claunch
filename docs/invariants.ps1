@@ -443,9 +443,8 @@ if ($layStart -lt 0) {
 }
 
 # 15 单行文字绘制单一入口：选字体/透明底/单行标志/颜色这四件套曾经在十几处各写
-#    一遍（漏一件就是白底或换行），收进绘制段的 DrawText1。只留两个例外：格子
-#    标签（每格一次 SelectObject 不值得）与设置页“量宽再画提示”（量宽与画字必须
-#    同一字体，DrawText1 用完即还原）。例外处必须紧跟着注释标明
+#    一遍（漏一件就是白底或换行），收进绘制段的 DrawText1。只留两个例外：整窗
+#    共选正文字体和密集的格子标签。例外处必须紧跟着注释标明
 $dt = $functions['DrawText1']
 if (!$dt) {
     $fail += '绘制段找不到 DrawText1（单行文字的唯一入口被删了？）'
@@ -1051,7 +1050,7 @@ if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAnd
 #    它们不在快照里，压了反而多出一层空撤销
 $undoSites = @('InsertSlotAt', 'ClearSlotAt', 'DeleteSlotAt', 'PruneInvalidItems', 'PasteItem', 'SwapSlots',
                'MoveGroup', 'NewGroup', 'DeleteGroup', 'HandleDroppedFiles', 'HandleShellIdList', 'ShowCellMenu',
-               'ShowGroupMenu', 'MoveItemToGroup')
+               'ShowGroupMenu', 'MoveItemToGroup', 'AddSelectedFiles')
 foreach ($k in $undoSites) {
     $body = Get-Body $k
     # 落位核心在 DropApply 里按条懒压栈（整批一条都不收就不占撤销层），所以调 DropApply
@@ -1060,7 +1059,7 @@ foreach ($k in $undoSites) {
         $fail += "$k 改了快照里的状态却没压撤销栈（Ctrl+Z 会越过它去撤上一次）"
     }
 }
-foreach ($k in 'DropApply', 'PasteItem', 'SwapSlots') {
+foreach ($k in 'DropApply', 'PasteItem', 'SwapSlots', 'AddSelectedFiles') {
     $body = Get-Body $k
     if ($body -notmatch '(?s)UndoPush\(\).*?ReserveSlot\(') {
         $fail += "$k 落位前没压撤销栈（Ctrl+Z 会残留补位空格或默认组）"

@@ -111,11 +111,12 @@ should list only the 7 system DLLs.
 1. Double-click `claunch.exe`; it goes silently to the tray. Launching it again while it runs
    simply wakes the panel.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
-3. Click “添加文件…” (Add file) in an empty group or right-click a specific empty cell to add a file there.
-   You can also drag in programs, shortcuts, folders or the Recycle Bin. Click “+ 新建分组” at the bottom of the sidebar to create a group.
-4. Type to search all groups and press `Esc` to clear the search. Click an item to launch it.
-   `Del` clears a cell, `Ctrl+Z` undoes it, and `Ctrl+Y` redoes it.
-5. Click the down arrow at the top right to hide the panel in the tray. Right-click the tray icon to show the panel, open settings, clear stale items or exit.
+3. Click “添加文件…” (Add files) in an empty group or right-click an empty cell. Hold `Ctrl` or `Shift` to select multiple files.
+   Files fill empty cells in order, skipping existing items. You can also drag in programs, shortcuts, folders or the Recycle Bin.
+4. Click “+ 新建分组” at the bottom of the sidebar to create a group. Enable “简洁模式” in Settings to hide cell backgrounds and empty outlines.
+5. Type to search all groups. If there are no matches, click “清除搜索” or press `Esc` to return to your previous position.
+6. Click an item to launch it. `Del` clears a cell, `Ctrl+Z` undoes an action or an entire import, and `Ctrl+Y` redoes it.
+   Click the down arrow at the top right to hide the panel in the tray. Right-click the tray icon to show the panel, open settings, clear stale items or exit.
 
 ## Configuration
 
@@ -134,7 +135,7 @@ the config). Keys:
 | `Cell=<40..160>` | Base cell size (the value remembered by Ctrl+wheel) |
 | `[Groups] G0…` | Group names; indices must be contiguous from 0 |
 | `[Items] I0…` | Items, five fields: `name\|path\|group\|args\|tooltip` (last three optional) |
-| `[Theme]` section | Appearance: `Preset=dark/light/custom`, `Alpha=30..100` (opacity), `GridLines=0/1` (cell lines), plus 16 color keys `Bg`/`Side`/`Cell`/`CellHi`/`Line`/`Accent`/`Accel`/`Text`/`Dim`/`Panel`/`Shadow`/`SideSel`/`Bad`/`Close`/`ClosePr`/`BtnPr` (`RRGGBB`, overriding the preset's same-named fields) |
+| `[Theme]` section | Appearance: `Preset=dark/light/custom`, `Alpha=30..100` (opacity), `GridLines=0/1` (0 for compact mode, 1 for the grid), plus 16 color keys `Bg`/`Side`/`Cell`/`CellHi`/`Line`/`Accent`/`Accel`/`Text`/`Dim`/`Panel`/`Shadow`/`SideSel`/`Bad`/`Close`/`ClosePr`/`BtnPr` (`RRGGBB`, overriding the preset's same-named fields) |
 
 ## License
 

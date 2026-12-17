@@ -849,16 +849,16 @@ try {
                 }
                 # ③ 开关行：翻一次真的变（两个方向都点，只点一边的话「永远写 1」也能骗过）
                 $g0 = Read-IniNumber Theme GridLines
-                if (-not (& $Click $df 3012)) { $fail += '数值行：设置页上没有格子线条开关（3012）' }   # IDS_GRIDLINES
+                if (-not (& $Click $df 3012)) { $fail += '设置页缺少简洁模式开关（3012）' }   # IDS_GRIDLINES
                 elseif ($null -eq $g0) {
-                    if (-not (Wait-IniNumber Theme GridLines 1)) { $fail += "格子线条：打开后配置里没有 GridLines=1（$(Read-IniNumber Theme GridLines)）" }
+                    if (-not (Wait-IniNumber Theme GridLines 0)) { $fail += '开启简洁模式后应写入 GridLines=0' }
                     [void](& $Click $df 3012)
-                    if (-not (Wait-IniNumber Theme GridLines 0)) { $fail += '格子线条：再点一次没有翻回 0（开关只写不翻？）' }
+                    if (-not (Wait-IniNumber Theme GridLines 1)) { $fail += '关闭简洁模式后应写入 GridLines=1' }
                 } else {
                     [void](Wait-IniNumber Theme GridLines (1 - $g0))
-                    if ((Read-IniNumber Theme GridLines) -ne (1 - $g0)) { $fail += "格子线条：$g0 → $(Read-IniNumber Theme GridLines)，没有翻转" }
+                    if ((Read-IniNumber Theme GridLines) -ne (1 - $g0)) { $fail += "简洁模式切换后 GridLines 仍为 $g0" }
                     [void](& $Click $df 3012)
-                    [void](Wait-IniNumber Theme GridLines $g0)
+                    if (-not (Wait-IniNumber Theme GridLines $g0)) { $fail += '简洁模式第二次切换没有恢复原值' }
                 }
                 # ④ 格子 ± 的步长必须互逆。
                 #    坑在「回执值刚好等于种子」：$solo 里写的就是 Cell=48，而 48 正好是
