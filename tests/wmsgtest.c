@@ -36,7 +36,7 @@ int main(void)
     DeleteFileW(g_ini);
     g_nGroups = 1;
     wcpy(g_groups[0].name, 48, L"主组");
-    g_nItems = 30;                                   // 多到必然超一屏，滚动才有意义
+    g_nItems = 100;                                  // 680×520 下也要能滚动
     for (int i = 0; i < g_nItems; i++) {
         wcpy(g_items[i].name, 48, L"项");
         wcpy(g_items[i].path, MAX_PATH, L"C:\\Windows\\notepad.exe");
@@ -143,6 +143,47 @@ int main(void)
         Chk(g_hoverBtn == buttons[i] && g_hoverActive && !wcmp_(g_hoverText, labels[i]),
             "按钮悬停提示与点击动作不一致");
     }
+    // 搜索入口位于侧栏上方。只在命中按钮时送按下消息，避免进入系统移窗循环。
+    {
+        POINT p = { g_sideW / 2, g_titleH / 2 };
+        LPARAM at = MAKELPARAM(p.x, p.y);
+        WndProc(w, WM_MOUSEMOVE, 0, at);
+        Chk(g_hoverBtn == BTN_SEARCH && g_hoverActive, "侧栏上方缺少搜索按钮");
+        if (g_hoverBtn == BTN_SEARCH) {
+            wcpy(g_items[1].name, ACNT(g_items[1].name), L"7zip");
+            Chk(ScrollMax() >= RowPitch(), "搜索前没有足够内容测试滚位恢复");
+            g_scroll = g_scrollTo = RowPitch();
+            WndProc(w, WM_LBUTTONDOWN, 0, at);
+            WndProc(w, WM_LBUTTONUP, 0, at);
+            WndProc(w, WM_CHAR, L'7', 0);
+            Chk(!wcmp_(g_filter, L"7") && ViewCount() == 1 && ItemAtView(0) == 1,
+                "点击搜索后数字不能作为关键词首字");
+            WndProc(w, WM_CHAR, VK_BACK, 0);
+            WndProc(w, WM_CHAR, L'7', 0);
+            Chk(!wcmp_(g_filter, L"7"), "退格删完关键词后再次输入数字退出了搜索");
+            WndProc(w, WM_KEYDOWN, VK_HOME, 0);
+            Chk(!wcmp_(g_hoverText, L"7zip · 主组"), "搜索选中项缺少名称和所属分组");
+            WndProc(w, WM_LBUTTONDOWN, 0, at);
+            WndProc(w, WM_LBUTTONUP, 0, at);
+            Chk(!g_filter[0] && g_scroll == RowPitch() && g_hoverCell < 0,
+                "点击清除未退出搜索或恢复原组滚位");
+            WndProc(w, WM_LBUTTONDOWN, 0, at);
+            WndProc(w, WM_LBUTTONUP, 0, at);
+            RECT start = CellRect(g_cols);
+            WndProc(w, WM_MOUSEMOVE, 0, MAKELPARAM(start.left + 4, start.top + 4));
+            int item = ItemAtView(g_hoverCell);
+            Chk(item >= 0 && !IsBlank(item), "搜索待输入时鼠标没有命中程序");
+            WndProc(w, WM_KEYDOWN, VK_DELETE, 0);
+            Chk(!IsBlank(item), "等待输入关键词时 Delete 清空了鼠标下的程序");
+            WndProc(w, WM_KEYDOWN, VK_ESCAPE, 0);
+            WndProc(w, WM_CHAR, L'7', 0);
+            Chk(g_fadeDir == 0 && !g_filter[0], "未输入时 Esc 应退出搜索并恢复数字快捷键");
+            g_scroll = g_scrollTo = 0;
+        }
+        WndProc(w, WM_KEYDOWN, VK_HOME, 0);
+        Chk(g_hoverCell == 0 && !wcmp_(g_hoverText, g_items[0].name), "键盘选格后标题缺少程序名");
+        WndProc(w, WM_MOUSELEAVE, 0, 0);
+    }
     // 最小高度下，固定入口和两侧留白不能把文件投给被遮住的分组。
     {
         g_ch = S_(200);
@@ -151,7 +192,7 @@ int main(void)
         POINT p = { g_sideW / 2, (add.top + add.bottom) / 2 };
         LPARAM at = MAKELPARAM(p.x, p.y);
         WndProc(w, WM_MOUSEMOVE, 0, at);
-        Chk(g_hoverActive && !wcmp_(g_hoverText, L"新建分组") && !g_cardOn,
+        Chk(g_hoverActive && !wcmp_(g_hoverText, L"新建分组"),
             "新建分组未给出正确的悬停反馈");
         Chk(GroupAt(p) < 0 && DropGroupAt(p) < 0, "新建入口命中分组");
         p.x = add.left - 1;
@@ -177,11 +218,11 @@ int main(void)
     SetHover(longTip, TRUE);
     Chk(!SetHover(longTip, TRUE), "同一长提示重复触发重绘");
 
-    // 1) 鼠标离开：悬停态必须清干净，否则卡片与标题栏按钮停在最后一格
+    // 1) 鼠标离开：清除格子和标题栏按钮的高亮。
     g_hoverCell = 2;
     g_hoverBtn = 3;
     WndProc(w, WM_MOUSELEAVE, 0, 0);
-    Chk(g_hoverCell < 0, "WM_MOUSELEAVE 后 g_hoverCell 还在（卡片停在最后悬停的那格）");
+    Chk(g_hoverCell < 0, "WM_MOUSELEAVE 后仍有格子高亮");
     Chk(!g_hoverBtn, "WM_MOUSELEAVE 后标题栏按钮仍是悬停/按下态");
 
     // 2) 捕获被夺（拖动中途 Alt+Tab / 弹出系统对话框）：不能把面板留在 armed 状态，

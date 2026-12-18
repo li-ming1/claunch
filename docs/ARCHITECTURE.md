@@ -55,7 +55,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW`、`wScanI4 ClampGroup HotkeyRisky` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
-| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH SidebarViewH GroupAddRect GroupVisible RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank EmptyView ShowEmptyGuide GuideAction GuideButtonRect SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt GridSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH SidebarViewH GroupAddRect GroupVisible RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank EmptyView ShowEmptyGuide GuideAction GuideButtonRect SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
 | 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L3 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons`、`CanvasBegin CanvasEnd` |
@@ -71,11 +71,11 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel`、`ShowDocked CloseToTray TrimWS SettleDocked` |
 | 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme IsDarkColor MixColor PaletteDerive` |
 | 24 | 悬停文字 | L3 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
-| 25 | 悬停小卡片 | L3 | 条目悬停卡片的定位与内容 | `UpdateCard RefreshCard`、`RefreshHoverView ClearFilter RefreshHoverSpots ApplyFilter` |
-| 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle`、`DrawCard FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
+| 25 | 悬停与搜索刷新 | L3 | 悬停目标、标题、搜索结果和滚动位置的刷新 | `RefreshHoverView ClearFilter RefreshHoverSpots ApplyFilter` |
+| 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle`、`FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
-| 28 | 标题栏按钮图形 | L3 | 置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
-| 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏、网格和悬停卡片 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
+| 28 | 标题栏按钮图形 | L3 | 搜索、置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
+| 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
 | 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf DlgControl DlgButton PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal` |
 | 31 | 设置页 | L5 | 非模态设置页的创建、高级选项展开、绘制和状态刷新 | `CreateSettingsDialog CreateSettingsPage ToggleAdvanced CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
@@ -111,6 +111,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | `s_viewIdx` / `s_viewN` / `s_viewEnd` / `s_viewValid` | 布局 | 条目/分组/过滤变更后 `ViewDirty()`，读取走 `ViewCount/ItemAtView` |
 | `g_items[].icon` / `ownIcon` / `iconTried` | 图标 | `EnsureIcon()` 按需加载，`DropIcon()` 失效 |
 | `g_hoverCell` / `g_hoverGroup` / `g_hoverBtn` / `g_hoverText` | 悬停 | `UpdateHoverText()` 单点重算。搜索输入清除旧高亮，回车选择首个匹配 |
+| `g_searchInput` / `g_filter` | 搜索 | 点击搜索后可输入数字开头的关键词，退格删空后继续接收数字。清除后恢复原组滚位 |
 | `g_alpha` / `g_fadeDir` | 显示/隐藏 | `StartFadeIn()` / `BeginHide()` / `StepFade()` |
 | `g_cfgDirty` | 配置 | 置脏后由 `TIMER_HIDE` 心跳统一 `SaveConfig()`；只有「立即生效」的路径直接写。落盘失败统一走 `CfgSaveFailed()`：置脏重试 + 解释一次（`g_cfgWarned`，写成功复位） |
 | OLE 注册 | OLE 生命周期 | `InitOleDrop` 首次显示时安装目标，`CloseOleDrop` 在销毁时按逆序释放，标志只由本段访问 |
@@ -130,7 +131,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 |---|---|
 | 常量 | `g_pal g_theme g_opacity g_gridLines` |
 | 数据 | `g_items g_nItems g_groups g_nGroups` |
-| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brShadow g_brSideSel g_penLine g_penAccent g_brPinOff g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_cardOn g_cardRect g_cardText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
+| 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brSideSel g_penLine g_penAccent g_brPinOff g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_searchInput g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
 | 拼音首字母 | `g_pyMap` |
 | 布局 | `g_btnRect g_pressBtn g_btnZoneW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
@@ -358,13 +359,9 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 44. 分组重排和删除整体移动 `Group`，组名和滚位一同移动。`MovedGroupIndex` 将同一
     置换应用到条目和当前组。`RestoreGroupView` 在最终成员表上定位并确保侧栏可见。
 
-45. 视图变了，悬停托管的两样得一起重算。标题栏文字与悬停卡片都在回答“当前这个
-    下标里现在是谁”；滚动缓动一拍、Ctrl+滚轮缩放、窗口改尺寸、删组——这四处都会
-    在不换悬停下标的前提下把内容换人。若只刷卡片，文字就停在旧条目名上，而回车
-    启动的是新条目（`g_hoverText` 的唯一写入点是 `SetHover`，不重算就一定不变）。
-    四处经 `RefreshHoverView` 同步标题与卡片。`RefreshGroupView` 同时刷新托盘与窗口。
-    数据变更（增/删/换/互换/清理）另走 `SyncAndSave`（那两样 + 托盘提示 + 重绘 +
-    落盘）；拖入文件落到当前组也算——`DropFinish` 只刷卡片就是第三节手搓组合。
+45. 高亮项的详情由标题栏显示。滚动、缩放、调整尺寸和内容变化均经 `RefreshHoverView`
+    重算悬停文字，变化时重绘标题。`RefreshGroupView` 同时刷新托盘与窗口。
+    增删和清理条目经 `SyncAndSave` 保存。拖入新内容后 `DropFinish` 同步高亮项的标题。
 46. 撤销栈是整份状态的快照，不是操作日志。某个入口改了快照里的状态却没 `UndoPush`，
     Ctrl+Z 并不会“跳过”它：弹出来的快照来自更早的一次操作，于是一次撤销回到两件事
     之前（用户看到的是“撤销把上一个也撤了”），Ctrl+Y 同样。条目/分组入口逐个点名

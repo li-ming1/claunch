@@ -94,7 +94,7 @@ $canaries = @(
     @{ N = '29 尾名等长'; M = 'replace'; F = 'claunch.c'; Find = '#define BAKNAME         L"claunch.bak"'; Rep = '#define BAKNAME         L"claunch.backup"'; E = '与 ini 名不等长' }
     @{ N = '29 已有备份保留'; M = 'replace'; F = 'claunch.c'; Find = 'CopyFileW(g_ini, bak, TRUE)'; Rep = 'CopyFileW(g_ini, bak, FALSE)'; E = '备份会覆盖已有' }
     @{ N = '29b 装不下留底'; M = 'replace'; F = 'claunch.c'; Find = 'if (AddGroup(val) < 0) dropped++;'; Rep = 'AddGroup(val);'; E = '超 MAX_GROUPS）时没记进 dropped' }
-    @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < limit && row * g_cols < SlotLimit()'; Rep = 'row * g_cols < limit && row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
+    @{ N = '30 可视带上界'; M = 'replace'; F = 'claunch.c'; Find = 'row * g_cols < SlotLimit()'; Rep = 'row * g_cols < g_slots'; E = '拿屏幕容量 g_slots 当内容坐标上界' }
     @{ N = '30b 拖动中 Esc'; M = 'replace'; F = 'claunch.c'; Find = 'if (g_pressCell >= 0 || g_pressGroup >= 0) {'; Rep = 'if (0) {'; E = '拖动中 Esc 没走取消拖动' }
     @{ N = '32 快照含滚动位'; M = 'replace'; F = 'claunch.c'; Find = 'memcpy(g_groups, r, (size_t)g_nGroups * SZ_GROUP);'; Rep = ''; E = 'SnapLoad 没从快照恢复分组和滚位' }
     @{ N = '32 快照前同步当前滚位'; M = 'replace'; F = 'claunch.c'; Find = '    RememberGroupScroll();'; Rep = ''; E = 'SnapSave 没同步当前滚位' }
@@ -111,7 +111,7 @@ $canaries = @(
     @{ N = '70 工具链定位'; M = 'replace'; F = 'tests/run.ps1'; Find = 'tools/msvc.ps1'; Rep = 'other.ps1'; E = '没有统一使用' }
 @{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
 @{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
-@{ N = '35 阴影画刷遗漏'; M = 'replace'; F = 'claunch.c'; Find = '&g_brPanel, &g_brShadow, &g_brSideSel'; Rep = '&g_brPanel, &g_brSideSel'; E = '主题画刷和画笔的创建与释放清单不一致' }
+@{ N = '35 悬停画刷遗漏'; M = 'replace'; F = 'claunch.c'; Find = '&g_brCell, &g_brCellHi, &g_brLine'; Rep = '&g_brCell, &g_brLine'; E = '主题画刷和画笔的创建与释放清单不一致' }
 @{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }
 @{ N = '36b 模态互斥'; M = 'replace'; F = 'claunch.c'; Find = '    if (other && other != owner && IsWindow(other)) EnableWindow(other, FALSE);'; Rep = ''; E = 'RunModal 不再成对禁/放另一扇窗' }
 @{ N = '37 贴边刷胶囊'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshSettings();      // 设置页开着时五枚「贴边唤出」胶囊跟着走'; Rep = ''; E = 'SettleDocked 改 g_dock 后未刷新设置页胶囊' }
@@ -125,10 +125,10 @@ $canaries = @(
 @{ N = '43 条目文字入口兜底名'; M = 'replace'; F = 'claunch.c'; Find = '    if (!it->name[0] && it->path[0]) NameFromPath'; Rep = '    if (0) NameFromPath'; E = 'ItemSetText 没有“有路径却没名字就取路径名”的兜底' }
 @{ N = '43 分组名不得为空'; M = 'replace'; F = 'claunch.c'; Find = '         (name && name[0]) ? name : L"未命名"'; Rep = '         name'; E = 'GroupSetName 允许空分组名' }
 @{ N = '44 重排同步映射组号'; M = 'replace'; F = 'claunch.c'; Find = '    g_curGroup = MovedGroupIndex(g_curGroup, from, to);'; Rep = ''; E = 'MoveGroup 应移动整组' }
-@{ N = '45 缩放后刷新悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();       // 布局变了'; Rep = '    RefreshCard();       // 布局变了'; E = 'ApplyCellBase 视图变了却没走 RefreshHoverView' }
-@{ N = '45 拖拽互换后刷悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）'; Rep = '        RefreshCard();'; E = 'OnLButtonUp 视图变了却没走 RefreshHoverView' }
+@{ N = '45 缩放后刷新悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();       // 布局变了'; Rep = '    // 布局变了'; E = 'ApplyCellBase 视图变了却没走 RefreshHoverView' }
+@{ N = '45 拖拽互换后刷悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshHoverView();  // 互换后同一悬停格对应的条目变了'; Rep = ''; E = 'OnLButtonUp 视图变了却没走 RefreshHoverView' }
 @{ N = '45 清理失效项走统一收尾'; M = 'replace'; F = 'claunch.c'; Find = '    if (removed) SyncAndSave();'; Rep = '    if (removed) SaveConfig();'; E = 'SweepCmd 清了失效项却不收尾' }
-@{ N = '45 拖入文件落到当前组'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();                    // 落点那格可能换了目标：文字与卡片一起刷（只刷卡片会把标题停在旧条目名上）'; Rep = ''; E = 'DropFinish 视图变了却没走 RefreshHoverView' }
+@{ N = '45 拖入文件落到当前组'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();  // 落点那格可能换了目标'; Rep = ''; E = 'DropFinish 视图变了却没走 RefreshHoverView' }
 @{ N = '46 分组重排压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次'; Rep = ''; E = 'MoveGroup 改了快照里的状态却没压撤销栈' }
 @{ N = '46 新建组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次'; Rep = ''; E = 'NewGroup 改了快照里的状态却没压撤销栈' }
 @{ N = '46 删组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = ('    if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）' + "`r`n" + '    UndoPush();'); Rep = '    if (i < 0 || i >= g_nGroups) return;'; E = 'DeleteGroup 改了快照里的状态却没压撤销栈' }

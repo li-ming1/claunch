@@ -16,7 +16,7 @@
 | 网格区 | `InGridArea` `PaintGrid` `g_gridLines` | 布局 / 绘制 | content area / main area |
 | 侧栏 | `g_sideW` `PaintSidebar` `InSidebar` `SidebarContentH` `SidebarViewH` `GroupAddRect` | 布局 / 绘制 | nav / left bar |
 | 标题栏 | `g_titleH` `PaintTitle` `PaintTitleButtons` `g_btnRect` | 状态 / 绘制 | header / top bar |
-| 卡片 | `g_cardOn` `g_cardRect` `g_cardText` `DrawCard` `UpdateCard`（悬停小卡片） | 悬停小卡片 | tooltip / popup / hint |
+| 悬停详情 | `g_hoverText` `UpdateHoverText` `RefreshHoverView` | 悬停文字 / 悬停与搜索刷新 | tooltip / popup / hint |
 | 面板 | 主窗口整体：`g_hwnd`；显示收尾唯一入口 `ShowPanel` | 状态 / 显示隐藏 | window / main window |
 | 抽屉 | `g_dock` `g_dockPos` `g_dockDrag` `ShowDocked` `SettleDocked` | 状态 / 显示隐藏 | slide / edge panel |
 | 唤醒 | `StartFadeIn` `g_wakeAt` `HookEdgeWake` `HookDragWake` | 显示隐藏 / 唤醒快捷键 | show / activate / open |
@@ -37,7 +37,7 @@
 
 ## 已知的跨域同名（不算冲突，别合并）
 
-- `Palette.panel`（卡片/对话框底色）vs 「面板」（主窗口整体）：一个颜色域、
+- `Palette.panel`（对话框底色）vs 「面板」（主窗口整体）：一个颜色域、
   一个窗口域，同时出现时以 `C_PANEL` 和 `g_hwnd` 区分。
 - `g_dropIn`（落点在格子区内）vs `InGridArea`（光标在网格区）：前者是拖放
   进行中的状态位，后者是几何判据；拖放状态来自布局判据，别反过来。

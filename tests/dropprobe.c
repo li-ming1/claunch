@@ -378,6 +378,35 @@ int main(void)
     Chk(ViewCount() == 80 && wcmp_(g_hoverText, L"清除搜索"), "有匹配项时仍提示清除搜索");
     ClearFilter();
 
+    // 空位无需常驻边框，鼠标指向尚未写入的槽位时仍应提示右键添加。
+    SeedItems(1);
+    g_pal = kPaletteDark;
+    MakeFontsAndBrushes();
+    EnsureMemBuffer(w);
+    Chk(g_memDC != NULL, "空位测试画布创建失败");
+    if (g_memDC) {
+        int x = (empty.left + empty.right) / 2, y = (empty.top + empty.bottom) / 2;
+        for (int mode = 0; mode < 2; ++mode) {
+            g_gridLines = mode;
+            WndProc(w, WM_MOUSEMOVE, 0, click);
+            Chk(g_hoverActive && wstr_(g_hoverText, L"右键添加"), "未写入的空位没有添加提示");
+            PaintWindow(g_memDC, NULL);
+            Chk(GetPixel(g_memDC, x, y) == C_CELL_HI, "鼠标移入空位时缺少高亮");
+            WndProc(w, WM_MOUSELEAVE, 0, 0);
+            PaintWindow(g_memDC, NULL);
+            Chk(GetPixel(g_memDC, x, y) == C_BG && GetPixel(g_memDC, x, empty.top) == C_BG,
+                "鼠标离开后空位残留高亮或边框");
+        }
+    }
+    ReleaseMemBuffer();
+    ReleaseThemeObjects();
+    ReleaseFonts();
+    DropAllIcons();
+    WndProc(w, WM_CHAR, L'项', 0);
+    WndProc(w, WM_MOUSEMOVE, 0, click);
+    Chk(g_hoverCell < 0 && !g_hoverActive, "搜索结果后方误提示向当前组添加");
+    ClearFilter();
+
     // 从已留空的首格开始，跳过原有的第二格，按系统返回的顺序放入后续空格。
     SeedItems(2);
     ClearSlotAt(0);

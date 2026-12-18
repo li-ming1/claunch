@@ -1012,14 +1012,10 @@ if ($mgBody -notmatch 'g_groups\[to\] = tmp;' -or
     $mgBody -notmatch 'MovedGroupIndex\(g_curGroup,' -or $mgBody -notmatch 'MovedGroupIndex\(g_items\[i\]\.group,') {
     $fail += 'MoveGroup 应移动整组并同步映射当前组和条目组号'
 }
-# 45 悬停托管两样东西：标题栏文字（g_hoverText）与悬停卡片。它们讲的是“当前考察
-#    的下标里现在是谁”，所以视图一变（滚动/缩放/尺寸/删组）两样就得一起重算。
-#    曾有多处只刷了卡片：滚轮滚走内容后，标题一直停在旧条目名上，回车启动的是新
-#    条目。收敛到 RefreshHoverView（内部 UpdateHoverText + RefreshCard），四处视图
-#    变更点全部只许走它
+# 45 内容变化后，相同下标可能对应另一条目。统一重算悬停详情并刷新标题。
 $rhvBody = Get-Body RefreshHoverView
-if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'RefreshCard\(\)') {
-    $fail += 'RefreshHoverView 没有同时重算悬停文字与卡片（两样必须一起刷）'
+if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'InvalidateTitle\(\)') {
+    $fail += 'RefreshHoverView 缺少悬停文字重算或标题重绘'
 }
 $viewSites = @{
     'TIMER_SCROLL' = [regex]::Match((Get-Body OnTimer), '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if').Groups[1].Value

@@ -140,10 +140,11 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define DOCK_BOTTOM     4      // 下沿：与左/右同属“垂直于边的一侧贴齐”的第四种
 #define DOCK_SNAP       48     // 拖动落定：松手时面板离哪条工作区边最近就贴哪条（阈值 px）
 
-// 标题栏按钮编码（同 g_hoverBtn / g_pressBtn）：1=钉住 2=关闭 3=设置
+// 标题栏按钮编码与 g_hoverBtn / g_pressBtn 一致。
 #define BTN_PIN         1
 #define BTN_CLOSE       2
 #define BTN_SET         3
+#define BTN_SEARCH      4
 // 两个固定入口独立于分组、格子序号，-1 仍表示无悬停。
 #define GROUP_ADD_HOVER (-2)
 #define GUIDE_HOVER     (-3)
@@ -213,7 +214,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 // 若与浏览按钮 ID 相同，打开对话框的瞬间就会被当成“点击浏览”而弹出文件选择框。
 
 // 配色（暗色·分层卡片）：背景 deepest，侧栏次之，格子是浮起的小卡片。
-// 边框压成低对比细线（只在空格/卡片/分隔处出现），常规格子靠底色差+圆角
+// 分隔线压成低对比细线，常规格子靠底色差和圆角
 // 与间隙分离，去掉"满屏盒子"的噪声。强调色统一驱动焦点态。
 // 实际取值走 g_pal：启动时按 [Theme] 段的 Preset/颜色键合成，绘制只读变量。
 typedef struct {
@@ -226,8 +227,8 @@ typedef struct {
     COLORREF accel;    // 选中分组高亮
     COLORREF text;     // 主文字
     COLORREF dim;      // 次要文字
-    COLORREF panel;    // 卡片/对话框底
-    COLORREF shadow;   // 卡片假阴影
+    COLORREF panel;    // 对话框底
+    COLORREF shadow;   // 主题文件中的 Shadow 色值
     COLORREF sideSel;  // 选中分组胶囊底
     COLORREF bad;      // 失败反馈文字
     COLORREF close;    // 关闭钮悬停底
@@ -268,7 +269,7 @@ static const Palette kPaletteLight = {
 static Palette g_pal;               // 生效配色（启动时由预设 + [Theme] 覆盖值合成）
 static int     g_theme = THEME_DARK;
 static int     g_opacity = 100;     // 面板不透明度（30..100）
-static BOOL    g_gridLines = TRUE;  // 格子线条/卡片底：关掉后只留图标与文字
+static BOOL    g_gridLines = TRUE;  // 已有条目的格子底色，简洁模式仅显示图标与名称
 
 #define C_BG        (g_pal.bg)
 #define C_SIDE      (g_pal.side)
@@ -280,7 +281,6 @@ static BOOL    g_gridLines = TRUE;  // 格子线条/卡片底：关掉后只留�
 #define C_TEXT      (g_pal.text)
 #define C_DIM       (g_pal.dim)
 #define C_PANEL     (g_pal.panel)
-#define C_SHADOW    (g_pal.shadow)
 #define C_SIDE_SEL  (g_pal.sideSel)
 #define C_BAD       (g_pal.bad)
 #define C_CLOSE     (g_pal.close)
@@ -343,7 +343,7 @@ static int       g_dpi = 96;
 static HFONT  g_font, g_fontT;
 static HFONT  g_fontIcon;   // 标题栏图标（Segoe MDL2 Assets，缺失时显示短标签）
 static HBRUSH g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine, g_brAccent, g_brAccel, g_brPanel;
-static HBRUSH g_brShadow, g_brSideSel;   // 卡片假阴影 / 选中分组胶囊底
+static HBRUSH g_brSideSel;           // 选中分组底色
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
 static HPEN   g_penAccent;            // 格子悬停/拖动焦点环（1px C_ACCENT）
 static HBRUSH g_brPinOff, g_brBtnPress, g_brClose, g_brClosePr;
@@ -379,7 +379,8 @@ static UINT g_clipFmt = 0;       // 私有剪贴板格式原子（Ctrl+C/V；注
 static BOOL g_cfgDirty = FALSE;  // 配置有待落盘：缩放等连续操作防抖，避免每格滚轮都写文件
 static BOOL g_cfgWarned = FALSE; // 这连次的落盘失败已经解释过（心跳每秒重试，每拍都弹就是噪音）
 static int  g_curGroup = 0;
-static WCHAR g_filter[24];   // 名称搜索过滤词（瞬态，不持久化）：非空时视图只保留名称含它的条目
+static WCHAR g_filter[24];   // 非空时跨组搜索
+static BOOL g_searchInput;   // 点击搜索进入输入状态，退格删空后数字仍用于搜索
 static int  g_scroll = 0;       // 格子区滚动（像素）：布局权威值，命中/绘制直读
 static int  g_scrollTo = 0;     // 滚动缓动终点：滚轮/翻页改它，TIMER_SCROLL 每拍收敛 g_scroll
 static int  g_grpScroll = 0;    // 侧栏滚动（像素）
@@ -387,9 +388,6 @@ static int  g_grpScroll = 0;    // 侧栏滚动（像素）
 
 static int  g_hoverCell = -1, g_hoverGroup = -1, g_hoverBtn = 0;
 static WCHAR g_hoverText[80];
-static BOOL  g_cardOn = FALSE;  // 悬停小卡片可见（悬停格子/分组时浮在其上方）
-static RECT  g_cardRect;        // 卡片区域：悬停目标变化时重算，绘制只读
-static WCHAR g_cardText[80];    // 卡片文字：程序名/组名
 static WCHAR g_flashText[80];   // 标题栏启动反馈（"已启动/启动失败: 名"）
 static COLORREF g_flashColor;   // 反馈文字色：每次反馈前重设（成功绿 / 失败红 / 中性）
 static ULONGLONG g_flashAt = 0;  // 反馈起始时刻；1.2s 后自然过期（0=无）。64 位时刻：无 49 天回绕
@@ -473,7 +471,7 @@ static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
 static int  Rows(void);
 static void UpdateBtnRects(void);
-static void RefreshHoverView(void);   // 视图变了：悬停文字与卡片一起重算
+static void RefreshHoverView(void);   // 视图变化后重算标题栏悬停文字
 static void ClearFilter(void);    // 在完整视图中插格前清过滤
 static BOOL TrayAvailable(void);
 static void UpdateTrayTip(void);
@@ -960,7 +958,7 @@ static int Rows(void)
 }
 
 // 第 col 列的左缘：格子等宽，余数摊进前 g_gapR 个间隙（每隙 +1px）。
-// 横向坐标的唯一来源——绘制/命中/卡片锚点全走这里，不会各算一套
+// 绘制和命中共用列坐标。
 static int ColX(int col)
 {
     return g_sideW + col * RowPitch() + (col < g_gapR ? col : g_gapR);
@@ -1122,9 +1120,8 @@ static int AddSlotAt(POINT p)
     return slot;
 }
 
-// 格子命中：列/行一次除到位，槽位与整格上界同源算清——这是鼠标移动的
-// 最高频路径，省掉多次除法。格子间隙里的点击不算命中（保持原语义）
-static int CellAt(POINT p)
+// 悬停可指向尚未写入的空位。与条目命中共用几何，跳过格间的缝隙。
+static int GridSlotAt(POINT p)
 {
     int col = HitCol(p);
     if (col < 0) return -1;
@@ -1133,7 +1130,13 @@ static int CellAt(POINT p)
     // 已保证 p.x >= x、p.y >= y（除法取整的构造），只需查右/下边界
     if (p.x >= x + g_cell || p.y >= y + g_cell) return -1;
     int vi = row * g_cols + col;
-    return vi < SlotLimit() && vi < ViewCount() ? vi : -1;
+    return vi < SlotLimit() ? vi : -1;
+}
+
+static int CellAt(POINT p)
+{
+    int vi = GridSlotAt(p);
+    return vi < ViewCount() ? vi : -1;
 }
 
 static int ScrollMax(void)
@@ -1332,13 +1335,14 @@ static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
 
 // 标题栏右侧按钮与悬停、按压状态共用 BTN_* 编码。
 // 几何缓存成矩形表，命中/绘制只读——热路径上不做乘除
-static RECT g_btnRect[BTN_SET + 1];     // 下标即按钮编码（0 号位不用）
+static RECT g_btnRect[BTN_SEARCH + 1];  // 下标即按钮编码（0 号位不用）
 static int  g_pressBtn = 0;   // 正按下的按钮：纯视觉反馈，动作仍即时生效
 static int  g_btnZoneW;       // 按钮集群总宽（三钮+间距+右边距）：标题文字右边界据此避让
 
 static void UpdateBtnRects(void)
 {
     int w = S_(28), h = S_(20);
+    SetRect(&g_btnRect[BTN_SEARCH], S_(6), S_(6), g_sideW - S_(6), g_titleH - S_(5));
     int y = (g_titleH - h) / 2;
     int x = g_cw - S_(6) - w;                 // 关闭：贴右
     SetRect(&g_btnRect[BTN_CLOSE], x, y, x + w, y + h);
@@ -1351,9 +1355,8 @@ static void UpdateBtnRects(void)
 
 static int BtnAt(POINT p)
 {
-    if (PtInRect(&g_btnRect[BTN_PIN], p)) return BTN_PIN;
-    if (PtInRect(&g_btnRect[BTN_CLOSE], p)) return BTN_CLOSE;
-    if (PtInRect(&g_btnRect[BTN_SET], p)) return BTN_SET;
+    for (int b = BTN_PIN; b <= BTN_SEARCH; ++b)
+        if (PtInRect(&g_btnRect[b], p)) return b;
     return 0;
 }
 
@@ -2118,6 +2121,7 @@ static void SnapLoad(const BYTE *r)
         }
     }
     g_filter[0] = 0;        // 整体恢复只刷新最终视图，避免清过滤时提前刷新一遍
+    g_searchInput = FALSE;
     AlignScrolls();         // 快照可能使用了旧行距
     RestoreGroupView();
     SyncAndSave();
@@ -3206,6 +3210,7 @@ static void BeginHide(BOOL force)
     if (!force && g_pinned) return;
     CloseSettings();        // 主面板要收起：设置页一并收，避免孤立悬浮
     g_pressBtn = 0;         // 隐藏时按压态一并作废，重新唤回不留残影
+    g_searchInput = FALSE;
     g_fadeDir = -1;
     SetTimer(g_hwnd, TIMER_FADE, 12, NULL);
 }
@@ -3396,7 +3401,7 @@ static void ReleaseThemeObjects(void)
 {
     HBRUSH *brushes[] = {
         &g_brBG, &g_brSide, &g_brCell, &g_brCellHi, &g_brLine, &g_brAccent,
-        &g_brAccel, &g_brPanel, &g_brShadow, &g_brSideSel, &g_brPinOff,
+        &g_brAccel, &g_brPanel, &g_brSideSel, &g_brPinOff,
         &g_brBtnPress, &g_brClose, &g_brClosePr, &g_brWhite,
     };
     HPEN *pens[] = { &g_penLine, &g_penAccent };
@@ -3421,7 +3426,6 @@ static void MakeThemeObjects(void)
     g_brAccent = CreateSolidBrush(C_ACCENT);
     g_brAccel  = CreateSolidBrush(C_ACCEL);
     g_brPanel  = CreateSolidBrush(C_PANEL);
-    g_brShadow = CreateSolidBrush(C_SHADOW);
     g_brSideSel = CreateSolidBrush(C_SIDE_SEL);
     g_penLine    = CreatePen(PS_SOLID, 1, C_LINE);
     g_penAccent  = CreatePen(PS_SOLID, 1, C_ACCENT);   // 格子悬停/拖动焦点环
@@ -3526,11 +3530,12 @@ static BOOL UpdateHoverText(void)
     }
     if (g_hoverCell >= 0) {
         int ii = ItemAtView(g_hoverCell);
-        if (ii >= 0) {
-            if (IsBlank(ii)) return SetHover(L"空位：拖入文件，或右键添加", TRUE);
+        if (ii < 0 || IsBlank(ii)) {
+            if (!g_filter[0] && !EmptyView()) return SetHover(L"拖入文件或右键添加", TRUE);
+        } else {
             const Item *it = &g_items[ii];
             if (g_filter[0]) {
-                // 搜索中卡片：名字 + 所属分组——跨组搜索时用户需要知道条目住哪组
+                // 搜索跨组，同名条目通过分组区分。
                 WCHAR txt[96];
                 wfmt(txt, ACNT(txt), L"%s · %s", it->name, g_groups[it->group].name);
                 return SetHover(txt, TRUE);
@@ -3539,12 +3544,13 @@ static BOOL UpdateHoverText(void)
         }
     }
     if (g_hoverGroup == GROUP_ADD_HOVER) return SetHover(L"新建分组", TRUE);
-    if (g_hoverGroup >= 0 && g_hoverGroup < g_nGroups)   // 删组后下标可能已失效（同 UpdateCard 那句）
+    if (g_hoverGroup >= 0 && g_hoverGroup < g_nGroups)
         return SetHover(g_groups[g_hoverGroup].name, TRUE);
     switch (g_hoverBtn) {
     case BTN_PIN:   return SetHover(g_pinned ? L"取消置顶" : L"置顶窗口", TRUE);
     case BTN_CLOSE: return SetHover(TrayAvailable() ? L"隐藏到托盘" : L"退出程序", TRUE);
     case BTN_SET:   return SetHover(L"设置", TRUE);
+    case BTN_SEARCH: return SetHover(g_filter[0] ? L"清除搜索" : L"直接输入即可搜索", TRUE);
     }
     return SetHover(g_nGroups ? g_groups[g_curGroup].name : APPNAME, FALSE);
 }
@@ -3558,7 +3564,10 @@ static BOOL HoverFromPoint(POINT p)
         if (EmptyView()) {
             RECT button = GuideButtonRect();
             if (PtInRect(&button, p)) ng = GUIDE_HOVER;
-        } else nc = CellAt(p);
+        } else {
+            nc = GridSlotAt(p);
+            if (nc >= ViewCount() && (g_filter[0] || g_nItems >= MAX_ITEMS)) nc = -1;
+        }
     } else if (InSidebar(p)) {
         RECT add = GroupAddRect();
         ng = PtInRect(&add, p) ? GROUP_ADD_HOVER : GroupAt(p);
@@ -3569,78 +3578,14 @@ static BOOL HoverFromPoint(POINT p)
     return UpdateHoverText();
 }
 
-// ---------------------------------------------------------------- 悬停小卡片
-// 悬停目标旁浮出卡片（类工具提示）。锚定悬停目标而非光标：锚光标每帧
-// 重算+重绘；锚目标只在悬停变化时算一次，绘制阶段只读缓存、零分配
-static void UpdateCard(void)
-{
-    const WCHAR *txt = NULL;
-    RECT anc = { 0, 0, 0, 0 };                 // 锚点：悬停目标矩形
-    if (g_hoverCell >= 0) {
-        int ii = ItemAtView(g_hoverCell);
-        if (ii >= 0 && !IsBlank(ii)) { txt = g_items[ii].name; anc = CellRect(g_hoverCell); }
-    } else if (g_hoverGroup >= 0 && g_hoverGroup < g_nGroups) {   // 删组后下标可能已失效
-        txt = g_groups[g_hoverGroup].name;
-        anc = GroupRect(g_hoverGroup);
-    }
-    if (!txt || !txt[0]) { g_cardOn = FALSE; return; }   // 空格/空白/按钮不出卡片
-
-    HDC dc = GetDC(g_hwnd);
-    if (!dc) { g_cardOn = FALSE; return; }
-    HFONT old = (HFONT)SelectObject(dc, g_font);
-    RECT tr = { 0, 0, 0, 0 };
-    DrawTextW(dc, txt, -1, &tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
-    ReleaseDC(g_hwnd, dc);
-
-    int w = tr.right - tr.left + S_(16);
-    int h = tr.bottom - tr.top + S_(8);
-    if (w > g_cw - S_(8)) w = g_cw - S_(8);     // 超长名：收窄 + DT_END_ELLIPSIS
-    // 上/下/左/右四个候选位置，完全放得下的里面取剩余空间最大的；
-    // 一个都放不下（窗口被拉到极小）时也取空间最大的方向，交给钳制兜底
-    int gap  = S_(4);
-    int minX = S_(4), minY = g_titleH;              // 边界：不遮标题栏、不出窗口
-    int maxX = g_cw - S_(4), maxY = g_ch - S_(4);
-    int cx = (anc.left + anc.right) / 2, cy = (anc.top + anc.bottom) / 2;
-    int X[4] = { cx - w / 2,        cx - w / 2,        anc.right + gap, anc.left - gap - w };
-    int Y[4] = { anc.top - gap - h, anc.bottom + gap,  cy - h / 2,      cy - h / 2 };
-    int nd[4] = { h, h, w, w };                     // 上下占高 h，左右占宽 w
-    int sp[4] = { anc.top - minY, maxY - anc.bottom, maxX - anc.right, anc.left - minX };
-    int pick = 0;
-    for (int i = 1; i < 4; i++) {
-        BOOL ifit = sp[i] >= nd[i], pfit = sp[pick] >= nd[pick];
-        if (ifit && !pfit) pick = i;                         // 这个放得下、已选中的放不下
-        else if (ifit == pfit && sp[i] > sp[pick]) pick = i;  // 都放得下/都放不下：空间大的优先
-    }
-    int x = X[pick], y = Y[pick];
-    if (x < minX) x = minX;
-    if (x + w > maxX) x = maxX - w;
-    if (y < minY) y = minY;
-    if (y + h > maxY) y = maxY - h;
-    wcpy(g_cardText, ACNT(g_cardText), txt);
-    g_cardRect.left = x; g_cardRect.top = y;
-    g_cardRect.right = x + w; g_cardRect.bottom = y + h;
-    g_cardOn = TRUE;
-}
-
-// 悬停目标/视图/名称/滚动变化后刷新：擦除旧卡片区域，重算并弄脏新区域
-static void RefreshCard(void)
-{
-    if (g_cardOn) { InvalidateRect(g_hwnd, &g_cardRect, FALSE); g_cardOn = FALSE; }
-    UpdateCard();
-    if (g_cardOn) InvalidateRect(g_hwnd, &g_cardRect, FALSE);
-}
-
-// 视图变了（滚动位/格子大小/窗口尺寸/组列表）但悬停下标没变：悬停托管的两样——
-// 标题栏文字与悬停卡片——讲的是“这个下标里现在是谁”，必须一起重算。曾有多处
-// 只刷了卡片：文字一直停在旧条目名上，回车启动的却是新条目（不变量 45）
+// ---------------------------------------------------------------- 悬停与搜索刷新
+// 组内内容或顺序变化后，即使悬停下标相同，标题也要跟着当前条目更新。
 static void RefreshHoverView(void)
 {
     if (UpdateHoverText()) InvalidateTitle();
-    RefreshCard();
 }
 
-// 悬停目标变化后的统一刷新（鼠标移动/键盘导航共用）：重绘旧/新格、侧栏、标题、卡片。
+// 鼠标与键盘共用局部重绘，清掉旧高亮并画出新目标。
 // 空组的键盘高亮与引导切换时，整片网格都需要更新。
 static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
 {
@@ -3656,11 +3601,9 @@ static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
         }
         if (txtChg) InvalidateTitle();
     }
-    RefreshCard();                   // 小卡片跟着悬停目标（内部含擦除旧区域）
 }
 
 // 搜索过滤词变化后：重建视图、钳制滚动、刷新悬停与整窗重绘。
-// 键入是人类速率，全窗重绘可接受；悬停格在新视图里可能已换人，卡片/文字都要重算
 static void ApplyFilter(void)
 {
     // 输入后让回车对应首个匹配项。清词时恢复组内位置，丢弃结果页的格号。
@@ -3681,6 +3624,10 @@ static void ApplyFilter(void)
 
 static void ClearFilter(void)
 {
+    if (g_searchInput) {
+        g_searchInput = FALSE;
+        InvalidateTitle();
+    }
     if (!g_filter[0]) return;
     g_filter[0] = 0;
     ApplyFilter();
@@ -3706,19 +3653,6 @@ static void DrawRoundFill(HDC dc, RECT r, HBRUSH bg, HPEN pen, int rad)
     HBRUSH ob = (HBRUSH)SelectObject(dc, bg);
     RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
     SelectObject(dc, op); SelectObject(dc, ob);
-}
-
-// 字体沿用 PaintWindow 已选好的 g_font，这里只设文字色
-static void DrawCard(HDC dc)
-{
-    RECT r = g_cardRect;
-    int rad = S_(12);                      // 与格子圆角同一档，卡片/格子不出现两种弧度
-    int sh  = S_(3);                       // 假阴影偏移：面板内缩于卡矩形，阴影落在右下，
-    RECT panel  = { r.left, r.top, r.right - sh, r.bottom - sh };   // 全程不越 g_cardRect——
-    RECT shadow = { r.left + sh, r.top + sh, r.right, r.bottom };   // 失效区/锚定几何都不用改
-    DrawRoundFill(dc, shadow, g_brShadow, GetStockObject(NULL_PEN), rad);
-    DrawRoundFill(dc, panel, g_brPanel, g_penLine, rad);
-    DrawText1(dc, g_font, panel, g_cardText, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
 }
 
 // 内缩 inset 的 1px 焦点框：格子拖动源/落点与分组重排落点共用同一强调色
@@ -3912,9 +3846,21 @@ static void LaunchView(int vi)
 }
 
 // ---------------------------------------------------------------- 标题栏按钮图形
-// 三枚按钮共享系统图标字体。托盘可用时用向下收起图标，只有退出用红底和 ×。
+// 搜索入口占用侧栏上方，标题栏右侧三枚按钮共用系统图标字体。
 static void PaintTitleButtons(HDC dc)
 {
+    RECT search = g_btnRect[BTN_SEARCH];
+    BOOL active = g_searchInput || g_filter[0];
+    BOOL hot = g_hoverBtn == BTN_SEARCH;
+    DrawRoundFill(dc, search, hot ? g_brCellHi : g_brCell, active ? g_penAccent : g_penLine, S_(8));
+    if (g_fontIcon) {
+        RECT icon = search;
+        icon.left += S_(10);
+        DrawText1(dc, g_fontIcon, icon, active ? L"\xE711" : L"\xE721", active ? C_ACCENT : C_DIM, DT_LEFT);
+        search.left += S_(19);
+    }
+    DrawText1(dc, g_font, search, g_filter[0] ? L"清除" : g_searchInput ? L"取消" : L"搜索", C_TEXT, DT_CENTER);
+
     for (int b = BTN_PIN; b <= BTN_SET; b++) {
         RECT r = g_btnRect[b];
         BOOL hov = (g_hoverBtn == b), prs = (g_pressBtn == b);
@@ -4038,10 +3984,20 @@ static void PaintTitle(HDC dc)
         // 启动反馈优先：刚点过启动，先让用户看到结果（悬停/搜索都让位）
         DrawText1(dc, g_fontT, ttl, g_flashText, g_flashColor, DT_CENTER | DT_END_ELLIPSIS);
     } else if (g_filter[0]) {
-        // 搜索中：标题栏让位给过滤词（左对齐 + 命中数），悬停详情看小卡片
-        WCHAR txt[64];
-        wfmt(txt, ACNT(txt), L"搜索: %s (%d·全部分组)", g_filter, ViewCount());
+        WCHAR txt[128];
+        int ii = ItemAtView(g_hoverCell);
+        if (ii >= 0 && ttl.right - ttl.left < S_(160)) {
+            // 窄窗口的格子已有程序名，标题优先标明它来自哪个分组。
+            wcpy(txt, ACNT(txt), g_groups[g_items[ii].group].name);
+        } else if (ii >= 0) {
+            wfmt(txt, ACNT(txt), L"%s   ·   %s", g_filter, g_hoverText);
+        } else {
+            wfmt(txt, ACNT(txt), L"%s   ·   %d 项", g_filter, ViewCount());
+        }
         DrawText1(dc, g_fontT, ttl, txt, C_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+    } else if (g_searchInput) {
+        DrawText1(dc, g_font, ttl, ttl.right - ttl.left < S_(120) ? L"输入搜索" : L"输入关键词搜索所有分组",
+                  C_DIM, DT_LEFT | DT_END_ELLIPSIS);
     } else {
         DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,
                   DT_CENTER | DT_END_ELLIPSIS);
@@ -4074,8 +4030,6 @@ static void PaintGrid(HDC dc, const RECT *clip)
         return;
     }
     const int isz    = IconSize();
-    const int n      = ViewCount();
-    const int limit  = n > g_slots ? n : g_slots;
     const int rad0   = g_cell / 2 - 1;
     const int rad    = rad0 > S_(12) ? S_(12) : rad0;   // 圆角上限 8→12：默认格宽下约 17%，看得出的柔和
     // 每格要用的缩放量全部提到循环外：每格 5 次 S_、两次除法
@@ -4090,9 +4044,8 @@ static void PaintGrid(HDC dc, const RECT *clip)
     // 它只在格子标签这一处，与不变量 16 的其它点等价
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     RECT hit;
-    for (int row = 0; row * g_cols < limit && row * g_cols < SlotLimit(); row++) {   // 上界是内容坐标下的可视带，不是屏幕容量 g_slots
+    for (int row = g_scroll / RowPitch(); row * g_cols < SlotLimit(); row++) {
         int y = RowTop(row);
-        if (y >= g_ch) break;                       // 整行在可视区下方
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
         int vi = row * g_cols;
         for (int col = 0; col < g_cols; col++, vi++) {
@@ -4102,7 +4055,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
             if (clip && !IntersectRect(&hit, &r, clip)) continue;
             int ii = ItemAtView(vi);
             BOOL empty = (ii < 0 || !g_items[ii].path[0]);
-            BOOL hov = (vi == g_hoverCell) && ii >= 0;
+            BOOL hov = vi == g_hoverCell;
             // 拖动标示两路共用：内部排序（g_dragging）与外部 OLE 拖放（g_extDrag，
             // 无按下格概念）互斥，任一激活时落点格画常规底 + accent 边
             BOOL drag = (g_dragging && (vi == g_pressCell ||
@@ -4110,9 +4063,8 @@ static void PaintGrid(HDC dc, const RECT *clip)
                      || (g_extDrag && g_dropIn && vi == g_dropCell);
             if (hov || drag) {          // 简洁模式也显示键盘焦点与拖入落点
                 DrawRoundFill(dc, r, hov ? g_brCellHi : g_brCell, g_penAccent, rad);
-            } else if (g_gridLines) {
-                if (empty) DrawRoundFill(dc, r, g_brBG, g_penLine, rad);
-                else RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
+            } else if (!empty && g_gridLines) {
+                RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
             }
             // 空槽到此为止：它没有图标/名字，而 ii 此时是 -1（槽位在视图条目之外）——
             // 往下走就是 g_items[-1] 越界读写。外部拖放在空槽上悬停即可触发
@@ -4155,8 +4107,6 @@ static void PaintWindow(HDC dc, const RECT *clip)
     if (!clip || IntersectRect(&hit, &sr, clip)) PaintSidebar(dc, clip);
     if (!clip || IntersectRect(&hit, &tr, clip)) PaintTitle(dc);
     if (!clip || IntersectRect(&hit, &gr, clip)) PaintGrid(dc, clip);
-    // 小卡片最后画：压在侧栏/标题/格子之上；脏区不碰卡片时整段跳过
-    if (g_cardOn && (!clip || IntersectRect(&hit, &g_cardRect, clip))) DrawCard(dc);
     // 窗口外缘 1px 圆角描边：暗色面板在任意桌面上都有清晰边界。
     // 只在脏区触及四缘时画（内部悬停重绘不碰它），空心刷只描边不填底
     if (!clip || clip->left <= 0 || clip->top <= 0 ||
@@ -4645,7 +4595,7 @@ static BOOL ApplyCellBase(BOOL increase)
     // 150ms 后一次性丢——期间的旧图标由 DrawIconEx 缩到新尺寸，只差 1~2px
     SetTimer(g_hwnd, TIMER_ICONS, 150, NULL);   // 连续拨动会不断重置，只在停稳后触发
     ClampScroll();
-    RefreshHoverView();       // 布局变了：下标含义跟着变，文字与卡片重算
+    RefreshHoverView();       // 布局变了，刷新当前条目的标题
     InvalidateRect(g_hwnd, NULL, FALSE);
     g_cfgDirty = TRUE;        // 缩放是连续操作：落盘交给心跳防抖，别每格滚轮都写文件
     RefreshSettings();        // 设置页开着时“格子大小”读数跟着走
@@ -5891,7 +5841,7 @@ static void OnSize(HWND h, LPARAM l)
     if (rgn) SetWindowRgn(h, rgn, TRUE);
     ClampScroll();
     ClampGrpScroll();
-    RefreshHoverView();  // 尺寸变了：布局重排，文字与卡片一起重锚
+    RefreshHoverView();  // 尺寸变了，刷新当前条目的标题
     InvalidateRect(h, NULL, FALSE);
 }
 
@@ -6140,14 +6090,24 @@ static void OnMouseLeave(void)
     int oc = g_hoverCell, og = g_hoverGroup;
     g_hoverCell = g_hoverGroup = -1;
     g_hoverBtn = 0;
-    RefreshHoverSpots(oc, og, UpdateHoverText());   // 收起小卡片、擦旧格/侧栏/标题
+    RefreshHoverSpots(oc, og, UpdateHoverText());
 }
 
 static void OnLButtonDown(HWND h, LPARAM l)
 {
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
-    HoverFromPoint(p);
-    RefreshCard();      // 悬停可能瞬变（如唤醒后首次点击），卡片同步
+    int oc = g_hoverCell, og = g_hoverGroup;
+    RefreshHoverSpots(oc, og, HoverFromPoint(p));
+    if (g_hoverBtn == BTN_SEARCH) {
+        g_flashAt = 0;
+        if (g_filter[0] || g_searchInput) ClearFilter();
+        else {
+            g_searchInput = TRUE;
+            InvalidateTitle();
+        }
+        return;
+    }
+    if (g_searchInput && !g_filter[0]) ClearFilter();
     // 按下即入按压态（胶囊底深一档）——动作仍即时生效，这只是触感
     if (g_hoverBtn) { g_pressBtn = g_hoverBtn; InvalidateTitle(); }
     if (g_hoverBtn == BTN_CLOSE) { CloseToTray(); return; }
@@ -6239,7 +6199,7 @@ static BOOL OnLButtonUp(void)
         to = SwapSlots(from, to);
         InvalidateCell(from);
         InvalidateCell(to);
-        RefreshHoverView();  // 互换后同一悬停格对应的条目变了（文字与卡片一起）
+        RefreshHoverView();  // 互换后同一悬停格对应的条目变了
     } else {
         InvalidateCell(from);            // 拖出格子区：取消，抹掉源/落点高亮
         if (to >= 0 && to != from) InvalidateCell(to);
@@ -6260,9 +6220,10 @@ static void OnCaptureLost(void)
 
 static void OnRButtonUp(LPARAM l)
 {
+    if (g_searchInput && !g_filter[0]) ClearFilter();
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
-    HoverFromPoint(p);
-    RefreshCard();
+    int oc = g_hoverCell, og = g_hoverGroup;
+    RefreshHoverSpots(oc, og, HoverFromPoint(p));
     int cell = CellAt(p);         // 引导覆盖的占位格仍保留右键菜单
     if (cell >= 0) ShowCellMenu(cell);
     else if (g_hoverGroup == GROUP_ADD_HOVER) NewGroup();
@@ -6325,11 +6286,13 @@ static void OnKeyDown(WPARAM w)
             ReleaseCapture();
             return;
         }
-        if (g_filter[0]) ClearFilter();
+        if (g_filter[0] || g_searchInput) ClearFilter();
         else BeginHide(TRUE);
         return;
     }
     if (g_dlgOpen || g_pressCell >= 0) return;   // 对话框/拖动排序进行中：不抢键
+    // 等待首字时只接收 WM_CHAR，数字、回车和删除键都不能操作鼠标下的程序。
+    if (g_searchInput && !g_filter[0]) return;
     if ((w == 'C' || w == 'V') && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) {
         // Ctrl+C/V：复制悬停格 / 粘贴到悬停格（空格也填），无悬停格则追加
         ClipItem ci;
@@ -6398,7 +6361,7 @@ static void OnChar(WPARAM w)
         return;
     }
     if (w < 32) return;                         // 其余控制字符不管
-    if (w >= '1' && w <= '9' && !g_filter[0]) return;   // 空过滤时数字键归 WM_KEYDOWN 快速启动
+    if (w >= '1' && w <= '9' && !g_filter[0] && !g_searchInput) return;
     int n = (int)wlen_(g_filter);
     if (n >= 20 || (n == 19 && w >= 0xD800 && w <= 0xDBFF)) return;   // 满了；或最后一位放不下整对（截在代理中间同上）
     if (!n) RememberGroupScroll();
@@ -6485,7 +6448,7 @@ static int DropFinish(HWND h, const DropCtx *c)
     }
     SaveConfig();
     ClampScroll();
-    RefreshHoverView();                    // 落点那格可能换了目标：文字与卡片一起刷（只刷卡片会把标题停在旧条目名上）
+    RefreshHoverView();  // 落点那格可能换了目标
     int end = c->slot + c->applied;
     if (c->slot < 0 || end > ViewCount()) InvalidateRect(h, NULL, FALSE);
     else InvalidateCells(c->slot, end - 1);
@@ -6877,7 +6840,7 @@ static void OnTimer(HWND h, WPARAM w)
             g_scroll = (remain > -3 && remain < 3) ? g_scrollTo : g_scroll + remain / 3;
             RECT gr = { g_sideW, g_titleH, g_cw, g_ch };
             InvalidateRect(h, &gr, FALSE);
-            RefreshHoverView();  // 内容在光标下滑走了：文字与卡片都得跟着换人
+            RefreshHoverView();  // 滚动时更新标题
         }
         if (g_scroll == g_scrollTo) KillTimer(h, TIMER_SCROLL);
     } else if (w == TIMER_ICONS) {

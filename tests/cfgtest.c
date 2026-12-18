@@ -406,13 +406,13 @@ int main(void)
     DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     for (int i = 0; i < 3; i++) {
         MakeFontsAndBrushes();
-        Chk(g_brShadow && g_brSideSel && g_font && g_penAccent, "主窗绘制资源初始化失败");
-        HBRUSH shadow = g_brShadow, selected = g_brSideSel;
+        Chk(g_brCellHi && g_brSideSel && g_font && g_penAccent, "主窗绘制资源初始化失败");
+        HBRUSH hover = g_brCellHi, selected = g_brSideSel;
         CheckExit(i == 1, i == 2);
         LOGBRUSH info;
-        Chk(!GetObjectW(shadow, sizeof info, &info) && !GetObjectW(selected, sizeof info, &info),
-            "销毁后仍可读取阴影或选中分组的画刷");
-        Chk(!g_brShadow && !g_brSideSel && !g_font && !g_penAccent, "主窗销毁后保留失效的绘制句柄");
+        Chk(!GetObjectW(hover, sizeof info, &info) && !GetObjectW(selected, sizeof info, &info),
+            "销毁后仍可读取悬停或选中分组的画刷");
+        Chk(!g_brCellHi && !g_brSideSel && !g_font && !g_penAccent, "主窗销毁后保留失效的绘制句柄");
     }
     DWORD after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
     printf("主窗销毁三轮 GDI %lu -> %lu\n", before, after);

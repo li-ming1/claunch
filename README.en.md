@@ -113,8 +113,8 @@ should list only the 7 system DLLs.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
 3. Click “添加文件…” (Add files) in an empty group or right-click an empty cell. Hold `Ctrl` or `Shift` to select multiple files.
    Files fill empty cells in order, skipping existing items. You can also drag in programs, shortcuts, folders or the Recycle Bin.
-4. Click “+ 新建分组” at the bottom of the sidebar to create a group. Enable “简洁模式” in Settings to hide cell backgrounds and empty outlines.
-5. Type to search all groups. If there are no matches, click “清除搜索” or press `Esc` to return to your previous position.
+4. Click “+ 新建分组” at the bottom of the sidebar to create a group. Empty cells light up on hover or drag. Enable “简洁模式” in Settings to hide app backgrounds.
+5. Type to search all groups. For names starting with 1–9, click “搜索” (Search) at the top left first. Select a result to see its group in the title bar. Click “清除” (Clear) or press `Esc` to return to your previous position.
 6. Click an item to launch it. `Del` clears a cell, `Ctrl+Z` undoes an action or an entire import, and `Ctrl+Y` redoes it.
    Click the down arrow at the top right to hide the panel in the tray. Right-click the tray icon to show the panel, open settings, clear stale items or exit.
 

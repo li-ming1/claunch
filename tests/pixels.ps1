@@ -340,6 +340,18 @@ try {
             if ((Mouse-Tag) -ne $mt -or ![PX]::IsWindowVisible($w)) { continue }
             $clean = $true
             $d = PixelDiff $before $cap $sx 0 $bw $ty
+            # 前两格互换高亮时，相邻格和下一行的图标都应保持原样。
+            # 夹具用 Cell=96，按实际可用宽度反推列数，留出一条格间缝隙。
+            if ($k -eq 0) {
+                $gap = [Math]::Round(3 * $kdpi / 96)
+                $cols = [Math]::Floor(($bw - $sx + $gap) / ($kdpi + $gap) + 0.5)
+                if ($cols -ge 3) {
+                    $pitch = [int][Math]::Ceiling(($bw - $sx + $gap) / $cols)
+                    $right = PixelDiff $before $cap ($sx + 2 * $pitch) $ty $bw $bh
+                    $below = PixelDiff $before $cap $sx ($ty + $pitch) ($sx + 2 * $pitch) $bh
+                    if ($right -gt 0.02 -or $below -gt 0.02) { $fail += '悬停遮挡了相邻格或下一行' }
+                }
+            }
             Write-Host ("方向键 {0} → {1}，第 {2} 次标题区差异 {3:N2}%" -f $k, ($k + 1), $attempt, $d)
             if ($d -gt 0.02) { break }
         }
