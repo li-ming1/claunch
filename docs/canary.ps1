@@ -109,7 +109,7 @@ $canaries = @(
 
     @{ N = '70 链接失败'; M = 'replace'; F = 'build.ps1'; Find = '$LASTEXITCODE -ne 0'; Rep = '$false'; E = '构建必须检查退出码' }
     @{ N = '70 工具链定位'; M = 'replace'; F = 'tests/run.ps1'; Find = 'tools/msvc.ps1'; Rep = 'other.ps1'; E = '没有统一使用' }
-@{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }'; Rep = 'if (!b) return;'; E = '撤销栈降级没出声' }
+@{ N = '34 撤销降级出声'; M = 'replace'; F = 'claunch.c'; Find = 'if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return FALSE; }'; Rep = 'if (!b) return FALSE;'; E = '撤销栈降级没出声' }
 @{ N = '34b 失败先断重做'; M = 'replace'; F = 'claunch.c'; Find = '    SnapDropAll(g_redo, &g_redoN);'; Rep = ''; E = '没在失败返回之前断掉重做栈' }
 @{ N = '35 悬停画刷遗漏'; M = 'replace'; F = 'claunch.c'; Find = '&g_brCell, &g_brCellHi, &g_brLine'; Rep = '&g_brCell, &g_brLine'; E = '主题画刷和画笔的创建与释放清单不一致' }
 @{ N = '35 驻留泄漏实测'; M = 'replace'; F = 'tests/e2e.ps1'; Find = 'if ($g1 -gt ($g0 + 4)) { $fail += "GDI 对象多出 $($g1 - $g0) 个：显示/隐藏/换主题路径上有没释放的笔刷或 DC" }'; Rep = '# noop'; E = 'GDI 增长没有断言' }
@@ -129,12 +129,13 @@ $canaries = @(
 @{ N = '45 拖拽互换后刷悬停文字'; M = 'replace'; F = 'claunch.c'; Find = '        RefreshHoverView();  // 互换后同一悬停格对应的条目变了'; Rep = ''; E = 'OnLButtonUp 视图变了却没走 RefreshHoverView' }
 @{ N = '45 清理失效项走统一收尾'; M = 'replace'; F = 'claunch.c'; Find = '    if (removed) SyncAndSave();'; Rep = '    if (removed) SaveConfig();'; E = 'SweepCmd 清了失效项却不收尾' }
 @{ N = '45 拖入文件落到当前组'; M = 'replace'; F = 'claunch.c'; Find = '    RefreshHoverView();  // 落点那格可能换了目标'; Rep = ''; E = 'DropFinish 视图变了却没走 RefreshHoverView' }
+@{ N = '46 整理分组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '        if (!changed) UndoPush();'; Rep = ''; E = 'SortGroupByName 改了快照里的状态却没压撤销栈' }
 @{ N = '46 分组重排压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();   // 分组顺序与组的归属都在快照里：不压栈，Ctrl+Z 就越过这次重排去撤上一次'; Rep = ''; E = 'MoveGroup 改了快照里的状态却没压撤销栈' }
 @{ N = '46 新建组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    UndoPush();                              // 建组是可撤回的：不压栈 Ctrl+Z 会撤掉上一次'; Rep = ''; E = 'NewGroup 改了快照里的状态却没压撤销栈' }
 @{ N = '46 删组压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = ('    if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）' + "`r`n" + '    UndoPush();'); Rep = '    if (i < 0 || i >= g_nGroups) return;'; E = 'DeleteGroup 改了快照里的状态却没压撤销栈' }
 
 @{ N = '46 先补位再压栈'; M = 'replace'; F = 'claunch.c'; Find = ('    UndoPush();' + "`r`n" + '    int ii = ReserveSlot(vi, -1);'); Rep = '    int ii = ReserveSlot(vi, -1); UndoPush();'; E = 'PasteItem 落位前没压撤销栈' }
-@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    if (!c->applied) UndoPush();'; Rep = ''; E = 'DropApply 落位前没压撤销栈' }
+@{ N = '46 批量拖入压撤销栈'; M = 'replace'; F = 'claunch.c'; Find = '    if (!c->applied) c->undoable = UndoPush();'; Rep = ''; E = 'DropApply 落位前没压撤销栈' }
 @{ N = '36 危险热键拦截'; M = 'replace'; F = 'claunch.c'; Find = 'if (HotkeyRisky(mods, vk)) {'; Rep = 'if (0) {'; E = '捕获框不再拒「各程序常用」组合' }
 @{ N = '47 删组钳侧栏'; M = 'replace'; F = 'claunch.c'; Find = '        ClampGrpScroll();'; Rep = ''; E = 'DeleteGroup 没钳侧栏滚动' }
 @{ N = '47 侧栏写入点白名单'; M = 'prepend'; F = 'claunch.c'; V = 'void canary(void) { g_grpScroll = 0; }'; E = 'g_grpScroll 出现新的写入点' }

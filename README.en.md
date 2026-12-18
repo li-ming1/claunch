@@ -20,7 +20,8 @@ and adds no runtime dependency beyond that.
 - **Drop and go**: exe / .lnk / folders, plus shell virtual items such as Recycle Bin and
   This PC (OLE drag-and-drop). Virtual item icons are stateful (Recycle Bin full/empty, synced
   with the desktop on wake). Single click to launch with result feedback in the title bar;
-  right-click a cell for run-as-admin / open-file-location / properties; stale items are pruned automatically at startup,
+  right-click a cell to open its file location, edit its properties or clear it. Choose “更多操作” (More actions)
+  to run as administrator or insert or delete a cell. Stale items are pruned automatically at startup,
   and the tray menu's "Sweep stale items" runs the same check on demand (undoable).
 - **Five wake paths**: tray icon, global hotkey (default Ctrl+Alt+K, changeable in Settings;
   if taken, the original key is kept), double-click on empty desktop, holding the left
@@ -113,7 +114,9 @@ should list only the 7 system DLLs.
 2. Press `Ctrl+Alt+K` (or double-click empty desktop) to wake the panel; it pops up at the cursor.
 3. Click “添加文件…” (Add files) in an empty group or right-click an empty cell. Hold `Ctrl` or `Shift` to select multiple files.
    Files fill empty cells in order, skipping existing items. You can also drag in programs, shortcuts, folders or the Recycle Bin.
+   If you drop a file with the same path as another entry in the group, claunch keeps both entries and shows a notice in the title bar. Press `Ctrl+Z` to undo the entire drop.
 4. Click “+ 新建分组” at the bottom of the sidebar to create a group. Empty cells light up on hover or drag. Enable “简洁模式” in Settings to hide app backgrounds.
+   Right-click a group and select “按名称整理” (Sort by name) to sort its apps. Empty cells stay in place. Press `Ctrl+Z` to undo the sort.
 5. Type to search all groups. For names starting with 1–9, click “搜索” (Search) at the top left first. Select a result to see its group in the title bar. Click “清除” (Clear) or press `Esc` to return to your previous position.
 6. Click an item to launch it. `Del` clears a cell, `Ctrl+Z` undoes an action or an entire import, and `Ctrl+Y` redoes it.
    Click the down arrow at the top right to hide the panel in the tray. Right-click the tray icon to show the panel, open settings, clear stale items or exit.

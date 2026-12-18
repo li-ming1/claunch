@@ -884,7 +884,7 @@ if ($src -notmatch 'sd\[0\] \? sd : NULL, SW_SHOWNORMAL') {
 # 34 撤销栈降级必须出声、且先断重做：`SnapSave` 失败是 OOM 下的降级路径，
 #    两件事都不能少——(a) 断掉重做栈（否则 Ctrl+Y 把刚做的破坏性操作整个弹掉），
 #    (b) 给一条回执（否则 Ctrl+Z 静默跳过一层，用户以为撤销撤多了）
-if ($src -notmatch 'static void UndoPush\(void\)\r?\n\{\r?\n    BYTE \*b = SnapSave\(\);') {
+if ($src -notmatch 'static BOOL UndoPush\(void\)\r?\n\{\r?\n    BYTE \*b = SnapSave\(\);') {
     $fail += '找不到 UndoPush 的快照入口（函数被改名或结构变了）'
 }
 if ($src -notmatch 'SnapDropAll\(g_redo, &g_redoN\);\s*\r?\n\s*// 分配失败') {
@@ -1050,7 +1050,7 @@ if ($sweepBody -match 'PruneInvalidItems\(\)' -and $sweepBody -notmatch 'SyncAnd
 #    它们不在快照里，压了反而多出一层空撤销
 $undoSites = @('InsertSlotAt', 'ClearSlotAt', 'DeleteSlotAt', 'PruneInvalidItems', 'PasteItem', 'SwapSlots',
                'MoveGroup', 'NewGroup', 'DeleteGroup', 'HandleDroppedFiles', 'HandleShellIdList', 'ShowCellMenu',
-               'ShowGroupMenu', 'MoveItemToGroup', 'AddSelectedFiles')
+               'ShowGroupMenu', 'MoveItemToGroup', 'AddSelectedFiles', 'SortGroupByName')
 foreach ($k in $undoSites) {
     $body = Get-Body $k
     # 落位核心在 DropApply 里按条懒压栈（整批一条都不收就不占撤销层），所以调 DropApply

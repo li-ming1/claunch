@@ -172,6 +172,7 @@ __declspec(noinline) WCHAR *wstr_(const WCHAR *h, const WCHAR *nd)
 #define IDM_UNDO        1012    // 撤销上一次破坏性操作（清格/删格/删组/覆盖）
 #define IDM_REDO        1013    // 再推回去（只在真的撤销过之后存在）
 #define IDM_ADD_FILE    1014    // 空格右键直接选文件/快捷方式
+#define IDM_GRP_SORT    1015
 #define IDM_EXIT        1010
 
 // 托盘
@@ -544,8 +545,7 @@ static WCHAR *SplitField(WCHAR *s)
 }
 
 // 大小写不敏感的整串比较，只折叠 ASCII。替代 _wcsicmp——后者走 locale 表
-//（nlsdata/lcidtoname 一整条链，几十 KB），而这里的用途只有扩展名比对
-// ASCII 大写转小写（只用于比较/匹配）：三个比较器同款，免得三份字符表各自腐烂
+//（nlsdata/lcidtoname 一整条链，几十 KB）。扩展名、路径比较和查重共用折叠规则。
 static WCHAR LowW(WCHAR c)
 {
     return (c >= L'A' && c <= L'Z') ? (WCHAR)(c + 32) : c;
@@ -2078,7 +2078,7 @@ static void SnapDropAll(Snap *st, int *n)
     while (*n) HeapFree(GetProcessHeap(), 0, SnapTake(st, n));
 }
 
-static void UndoPush(void)
+static BOOL UndoPush(void)
 {
     BYTE *b = SnapSave();
     // 重做历史先断：失败的快照也要断。新的破坏性操作一开，前进方向的旧状态就
@@ -2086,8 +2086,9 @@ static void UndoPush(void)
     SnapDropAll(g_redo, &g_redoN);
     // 分配失败：本次操作不进撤销。沉默的后果是 Ctrl+Z 静默跳过一层、回到更早的
     // 状态——用户会以为“撤销把这个也一起撤了”，必须出声
-    if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return; }
+    if (!b) { Notify(L"内存不足：这次操作没进撤销栈"); return FALSE; }
     SnapPush(g_undo, &g_undoN, b);
+    return TRUE;
 }
 
 // 反序列化整份状态：图标/槽位/视图/配置一起跟上
@@ -2242,12 +2243,35 @@ static int SwapSlots(int from, int to)
     return to;
 }
 
-// 三种槽位操作共用的收尾：视图重算 + 滚动钳制 + 数据变更统一收尾
+// 槽位操作共用的收尾：视图重算 + 滚动钳制 + 数据变更统一收尾
 static void SlotOpRefresh(void)
 {
     ViewDirty();
     ClampScroll();
     SyncAndSave();
+}
+
+// 只移动指定组的非空条目。记录原槽位后稳定插入，空位、同名次序和图标所有权都保留。
+static void SortGroupByName(int group)
+{
+    int slots[MAX_ITEMS], count = 0;
+    BOOL changed = FALSE;
+    for (int i = 0; i < g_nItems; ++i) {
+        if (g_items[i].group != group || IsBlank(i)) continue;
+        slots[count] = i;
+        int pos = count++;
+        while (pos > 0 && CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE | SORT_DIGITSASNUMBERS,
+                                         g_items[slots[pos - 1]].name, -1, g_items[i].name, -1,
+                                         NULL, NULL, 0) == CSTR_GREATER_THAN) pos--;
+        if (slots[pos] == i) continue;
+        if (!changed) UndoPush();
+        changed = TRUE;
+        Item item = g_items[i];
+        for (int j = count - 1; j > pos; --j) g_items[slots[j]] = g_items[slots[j - 1]];
+        g_items[slots[pos]] = item;
+    }
+    if (changed) SlotOpRefresh();
+    else Notify(L"已按名称排序");
 }
 
 // 在视图位 vi 前插入一个空格（其后条目整体后移）；vi 超出视图则追加到末尾
@@ -5382,6 +5406,16 @@ static void PickFileAt(int vi)
     HeapFree(GetProcessHeap(), 0, files);
 }
 
+// 子菜单创建或挂接失败时，操作仍可从主菜单直接选择。
+static HMENU MoreMenu(HMENU menu)
+{
+    HMENU more = CreatePopupMenu();
+    if (!more) return menu;
+    if (AppendMenuW(menu, MF_POPUP, (UINT_PTR)more, L"更多操作")) return more;
+    DestroyMenu(more);
+    return menu;
+}
+
 // 格子右键菜单：有程序的格子给启动/属性等；空格也给槽位菜单（插入/删除）。
 // 菜单按视图位 vi 打开——插入/删除是槽位级操作，作用于可见格位
 static void ShowCellMenu(int vi)
@@ -5394,23 +5428,21 @@ static void ShowCellMenu(int vi)
     HMENU m = CreatePopupMenu();
     if (hasItem) {
         AppendMenuW(m, MF_STRING, IDM_LAUNCH, L"打开");
-        if (!virt) {
-            AppendMenuW(m, MF_STRING, IDM_ADMIN, L"以管理员身份运行");
-            AppendMenuW(m, MF_STRING, IDM_LOC, L"打开文件位置");
-        }
-        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        if (!virt) AppendMenuW(m, MF_STRING, IDM_LOC, L"打开文件位置");
+        AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&P)...");
+        AppendMenuW(m, MF_STRING, IDM_CLR_SLOT, L"清空格子\tDel");
     } else {
         AppendMenuW(m, MF_STRING, IDM_ADD_FILE, L"添加文件…");
     }
     if (ii >= 0) {
-        AppendMenuW(m, MF_STRING, IDM_INS_SLOT, L"在此插入格子");
-        AppendMenuW(m, MF_STRING, IDM_DEL_SLOT, L"删除格子");
-        if (hasItem) AppendMenuW(m, MF_STRING, IDM_CLR_SLOT, L"清空格子");
+        HMENU more = MoreMenu(m);
+        if (hasItem && !virt) AppendMenuW(more, MF_STRING, IDM_ADMIN, L"以管理员身份运行");
+        AppendMenuW(more, MF_STRING, IDM_INS_SLOT, L"在此插入格子");
+        AppendMenuW(more, MF_STRING, IDM_DEL_SLOT, L"删除格子");
     }
-    if (hasItem || g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (g_undoN || g_redoN) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     if (g_undoN) AppendMenuW(m, MF_STRING, IDM_UNDO, L"撤销(&U)\tCtrl+Z");
     if (g_redoN) AppendMenuW(m, MF_STRING, IDM_REDO, L"重做(&R)\tCtrl+Y");
-    if (hasItem) AppendMenuW(m, MF_STRING, IDM_PROPS, L"格子属性(&P)...");
     int cmd = PopupAt(m);
     if (!cmd) return;
     // 指针重解析：悬停可能已失效（删组/删格后旧下标），进 switch 前把
@@ -5457,6 +5489,7 @@ static void ShowGroupMenu(int gi)
     HMENU m = CreatePopupMenu();
     if (gi >= 0 && gi < g_nGroups) {    // 分组完全用户自治：任意行都可改名/删除（首组同理）
         AppendMenuW(m, MF_STRING, IDM_GRP_RENAME, L"重命名分组");
+        AppendMenuW(m, MF_STRING, IDM_GRP_SORT, L"按名称整理");
         AppendMenuW(m, MF_STRING, IDM_GRP_DEL, L"删除该分组");
         AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     }
@@ -5473,6 +5506,8 @@ static void ShowGroupMenu(int gi)
             GroupSetName(gi, nm);
             SyncAndSave();
         }
+    } else if (cmd == IDM_GRP_SORT) {
+        SortGroupByName(gi);
     } else if (cmd == IDM_GRP_DEL) {
         DeleteGroup(gi);
     } else if (cmd == IDM_GRP_NEW) {
@@ -6382,6 +6417,8 @@ typedef struct {
 
 typedef struct {
     int slot, group, applied;
+    BOOL undoable;            // 快照失败时保留内存不足提示，避免引导用户撤销更早的操作
+    BYTE placed[MAX_ITEMS];   // 记录实际写入的下标，覆盖、补位和追加都可能发生在同一批
     DropFilter filter;
 } DropCtx;
 
@@ -6412,6 +6449,7 @@ static void DropBegin(DropCtx *c, POINT p)
     c->group = GroupAt(p);
     c->slot = c->group >= 0 ? -1 : SlotAt(p);
     c->applied = 0;
+    ZeroMemory(c->placed, sizeof c->placed);
 }
 
 // 文件与 shell 项只在这里计数，跳过的输入不占格位。先确认能写，再为整批压一次栈。
@@ -6420,7 +6458,7 @@ static void DropApply(DropCtx *c, const WCHAR *path, const WCHAR *name)
     int vi = c->slot < 0 ? -1 : c->slot + c->applied;
     if (!path || !path[0] || wlen_(path) >= MAX_PATH) return;
     if (g_nItems >= MAX_ITEMS && ItemAtView(vi) < 0) return;
-    if (!c->applied) UndoPush();
+    if (!c->applied) c->undoable = UndoPush();
     int ii = ReserveSlot(vi, c->group);
     if (ii < 0) return;
     DropIcon(ii);
@@ -6431,7 +6469,30 @@ static void DropApply(DropCtx *c, const WCHAR *path, const WCHAR *name)
         name = label;
     }
     ItemSetText(&g_items[ii], name, path, NULL, NULL);
+    c->placed[ii] = TRUE;
     c->applied++;
+}
+
+// 整批落位后再比较，避免把后续会被覆盖的旧条目算进来。
+static BOOL DropHasDuplicate(const DropCtx *c)
+{
+    // 保存下标加一，0 为空。容量是格子上限的两倍，线性探测总能遇到空位。
+    int seen[MAX_ITEMS * 2] = {0};
+    for (int i = 0; i < g_nItems; ++i) {
+        const Item *item = &g_items[i];
+        if (!item->path[0]) continue;
+        unsigned hash = item->group;
+        for (const WCHAR *p = item->path; *p; ++p) hash = hash * 31 + LowW(*p);
+        unsigned slot = hash % ACNT(seen);
+        while (seen[slot]) {
+            int j = seen[slot] - 1;
+            if ((c->placed[i] || c->placed[j]) && item->group == g_items[j].group &&
+                SameTextI(item->path, g_items[j].path)) return TRUE;
+            slot = (slot + 1) % ACNT(seen);
+        }
+        seen[slot] = i + 1;
+    }
+    return FALSE;
 }
 
 static int DropFinish(HWND h, const DropCtx *c)
@@ -6440,6 +6501,7 @@ static int DropFinish(HWND h, const DropCtx *c)
         RestoreDropFilter(&c->filter);
         return 0;
     }
+    if (c->undoable && DropHasDuplicate(c)) Notify(L"组内有重复项，Ctrl+Z 撤销");
     ViewDirty();
     if (c->group >= 0) {
         SwitchGroup(c->group);

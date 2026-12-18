@@ -62,7 +62,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw ItemSetText ItemSetGroup RemoveItemAt GroupSetName AddGroup DefaultGroup TargetGroup`、`NameFromPath` |
 | 14 | 分组视图 | L4 | 分组切换、投影刷新与变更提交 | `SelectGroup RefreshGroupView SyncAndSave` |
 | 15 | 撤销 | L4 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop`、`RedoCmd` |
-| 16 | 槽位操作 | L4 | 视图槽位的插入/清空/删除与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems DeleteGroup MoveGroup MoveItemToGroup NotifyItemsFull`、`SlotOpRefresh SweepCmd` |
+| 16 | 槽位操作 | L4 | 视图槽位的插入、清空、删除、按名称整理与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems DeleteGroup MoveGroup MoveItemToGroup SortGroupByName NotifyItemsFull`、`SlotOpRefresh SweepCmd` |
 | 17 | 启动 | L3 | 拉起目标进程 / 打开位置 | `Launch OpenLocation`、`CmdLine` |
 | 18 | 配置 I/O | L2 | 流式行读写与缓冲输出（低内存，不整文件进内存）。一行最长 `LINE_MAX` 个 WCHAR，读包行缓冲、冲盘余量、写包/读包的行缓冲全由它派生 | `RdLine OutFlush FmtLine IniPath`、`SetDefaultRect` |
 | 19 | 配置 | L4 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig PaletteField kPalKeys PresetPalette`、`RgbToHex ParseHexColor` |
@@ -88,7 +88,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 39 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint DragIsStill` |
 | 40 | 唤醒快捷键 | L2 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
 | 41 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown`、`OnSize OnNcHitTest OnDpiChanged InternalDragScroll OnMouseLeave OnLButtonDown OnLButtonUp OnCaptureLost OnRButtonUp OnWheel OnChar` |
-| 42 | 拖放 | L6 | 两条投放路径（WM_DROPFILES / OLE）汇入同一落点逻辑 | `DropBegin DropApply DropFinish SuspendDropFilter RestoreDropFilter`、`HandleDroppedFiles OnDropFiles` |
+| 42 | 拖放 | L6 | WM_DROPFILES 与 OLE 共用落位逻辑，整批写入后检查目标组的重复路径 | `DropBegin DropApply DropFinish SuspendDropFilter RestoreDropFilter`、`HandleDroppedFiles OnDropFiles` |
 | 43 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop`、`OleUpdateOver OleClearOver` |
 | 44 | OLE 生命周期 | L5 | 主窗 OLE 延迟注册、撤销注册与释放 | `InitOleDrop CloseOleDrop` |
 | 45 | 窗口过程：生命周期与分发 | L6 | 心跳与定时器调度、窗口销毁和分派 | `OnTimer OnDestroy WndProc` |
@@ -279,7 +279,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     先把重做栈清掉再返回。留着重做栈的后果不是“多一层历史”，而是 `Ctrl+Y` 把
     刚做的这次破坏性操作整个弹掉（撤销方向可逆、重做方向不可逆）。失败分支必须
     `Notify`：静默跳过一层时 `Ctrl+Z` 会回到更早的状态，用户会以为“撤销把这也
-    一起撤了”。这条只能靠源码级不变量守（OOM 无法在探针里稳定复现）。
+    一起撤了”。`dropprobe` 模拟堆分配失败，验证拖入仍生效、旧操作不可重做，且重复提示不会盖住错误。
 35. `MakeThemeObjects` 创建的画刷和画笔必须全部登记在 `ReleaseThemeObjects`。主题更新与
     主窗销毁共用释放清单，字体按 DPI 重建并由 `ReleaseFonts` 回收。`cfgtest` 在销毁后检查
     句柄清空、旧画刷失效和三轮 GDI 计数。
@@ -365,7 +365,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 46. 撤销栈是整份状态的快照，不是操作日志。某个入口改了快照里的状态却没 `UndoPush`，
     Ctrl+Z 并不会“跳过”它：弹出来的快照来自更早的一次操作，于是一次撤销回到两件事
     之前（用户看到的是“撤销把上一个也撤了”），Ctrl+Y 同样。条目/分组入口逐个点名
-    （插格/清格/删格/剪枝/粘贴/分组重排/新建组/删组/批量拖入/拖放互换/两个右键菜单），
+    （插格/清格/删格/剪枝/粘贴/分组重排/新建组/删组/批量拖入/拖放互换/两个右键菜单）。
+    `SortGroupByName` 在首次移动条目前保存快照，跳过空位，保留同名条目的相对次序。
     `SwapSlots`、`PasteItem`、`AddSelectedFiles`、`DropApply` 在 `ReserveSlot` 补位和创建默认组前压栈。
     视图变更（滚动/缩放/主题/贴边）不进此表：它们
     不在快照里，压了反而多出一层空撤销。分组名只有一个写入口 `GroupSetName`（空名

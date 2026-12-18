@@ -104,7 +104,7 @@ int main(void)
     // 预算 200us（实测 9.6）：人眼察觉的键入中断在 16ms 一帧以上，一个字给 200us 已经很紧
     // 了；它要抓的是「重建视图里被塞进了别的东西」（排序、磁盘、SHGetFileInfo）
     Budget("每敲一个字（含视图重建）", perKey, 200.0, "键入路径上出现了随条目数增长的同步重活");
-    // 2. 一批 128 个文件的落位：DropBegin + 128 × DropApply（R109 动过的那条路径）。
+    // 2. 一批 128 个文件的落位和重复检查。只测内存处理，配置写盘另测。
     //    以前是「开拖前一次补齐 nf 个空格」，现在是「落一条补一条」，代价要有人看着
     Seed(128, 1);
     for (int i = 0; i < g_nItems; i++) g_items[i].path[0] = 0;      // 全清成空格
@@ -117,19 +117,23 @@ int main(void)
     DropBegin(&c, p);
     for (int k = 0; k < 128; k++) {
         WCHAR path[96];
-        Mk(path, ACNT(path), L"C:\\d\\f", k);
+        // 同目录文件通常有较长的公共前缀，逐对比较会重复扫描目录名。
+        Mk(path, ACNT(path), L"C:\\Program Files\\Common Files\\Vendor\\Desktop Tools\\Extensions\\Launchers\\tool-", k);
         DropApply(&c, path, NULL);
     }
+    BOOL duplicate = DropHasDuplicate(&c);
     ClampScroll();
     double dropUs = UsSince(t);
+    if (duplicate) {
+        printf("FAIL  不同文件被识别成重复项\n");
+        g_fail++;
+    }
     int placed = c.applied;
     if (placed != 128) {
         printf("FAIL  128 个文件只落位了 %d 条（空格没补够，或者落位提前终止）\n", placed);
         g_fail++;
     }
-    // 预算 500us（实测 26.5）：整次拖放的**全部**同步代价（128 次 ReserveSlot + 128 次入格），
-    // 人松手到看见结果能忍的量级在 100ms 上下
-    Budget("128 个文件一次落位", dropUs, 500.0, "拖放路径上有 O(n²)（逐条重建整个视图？）");
+    Budget("128 个文件落位及查重", dropUs, 500.0, "整批拖放处理超时");
 
     // 3. 一次完整重绘的视图代价：ViewDirty + ViewCount + 128 次命中查询。
     //    鼠标每移动一次要问好几次 ItemAtView，但单次查询只有几十纳秒（QPC 量不出来），

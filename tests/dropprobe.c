@@ -46,8 +46,21 @@ static FARPROC ResolveStub(HMODULE module, LPCSTR name)
     if (!strcmp(name, "CommDlgExtendedError")) return (FARPROC)ErrorStub;
     return GetProcAddress(module, name);
 }
+// 检查应用创建的真实菜单，只有选中的命令实际存在时才返回给窗口过程。
+static int menuChoice = -1;
+static BOOL hasOpen, hasProps, hasAdmin, hasLocation, hasSlots, hasSort;
+static BOOL MenuHas(HMENU menu, UINT command)
+{
+    int n = GetMenuItemCount(menu);
+    for (int i = 0; i < n; ++i)
+        if (GetMenuItemID(menu, i) == command) return TRUE;
+    return FALSE;
+}
+static int PickMenu(HMENU m);
+static BOOL failHeapAlloc;
+#define HeapAlloc(heap, flags, size) (failHeapAlloc ? NULL : HeapAlloc(heap, flags, size))
 #define GetProcAddress ResolveStub
-#define TrackPopupMenu(menu, flags, x, y, reserved, owner, rect) GetMenuItemID(menu, 0)
+#define TrackPopupMenu(menu, flags, x, y, reserved, owner, rect) PickMenu(menu)
 #define GetForegroundWindow() g_hwnd
 #define IsWindowVisible(hwnd) ((hwnd) == g_hwnd)
 #define SetForegroundWindow(hwnd) ((void)(hwnd))
@@ -57,7 +70,27 @@ static FARPROC ResolveStub(HMODULE module, LPCSTR name)
 #undef IsWindowVisible
 #undef TrackPopupMenu
 #undef GetProcAddress
+#undef HeapAlloc
 #include <stdio.h>
+
+static int PickMenu(HMENU m)
+{
+    if (menuChoice < 0) return (int)GetMenuItemID(m, 0);
+    hasOpen = MenuHas(m, IDM_LAUNCH);
+    hasProps = MenuHas(m, IDM_PROPS);
+    hasLocation = MenuHas(m, IDM_LOC);
+    hasSort = MenuHas(m, IDM_GRP_SORT);
+    hasSlots = hasAdmin = FALSE;
+    int cmd = MenuHas(m, menuChoice) ? menuChoice : 0;
+    for (int i = 0; i < GetMenuItemCount(m); ++i) {
+        HMENU sub = GetSubMenu(m, i);
+        if (!sub) continue;
+        hasSlots = MenuHas(sub, IDM_INS_SLOT) && MenuHas(sub, IDM_DEL_SLOT);
+        hasAdmin = MenuHas(sub, IDM_ADMIN);
+        if (MenuHas(sub, menuChoice)) cmd = menuChoice;
+    }
+    return cmd;
+}
 
 static int g_fail;
 static void Chk(BOOL c, const char *what)
@@ -471,6 +504,89 @@ int main(void)
     cancelPick = TRUE;
     WndProc(w, WM_LBUTTONDOWN, 0, center);
     Chk(!g_flashText[0], "主动取消被报成文件选择错误");
+
+    // 同组重复项按最终落位判断，覆盖自身、被后续项替换和跨组复用都无需提示。
+    SeedItems(0);
+    const WCHAR *copies[] = { L"C:\\Apps\\Tool.exe", L"C:\\APPS\\tool.exe" };
+    g_flashAt = 0;
+    DropAt(w, 0, copies, 2);
+    Chk(g_nItems == 2 && FlashActive() && wstr_(g_flashText, L"重复"), "批内重复拖入未提示或被去重");
+    g_flashAt = 0;
+    DropAt(w, 2, local + 1, 1);
+    Chk(!g_flashAt && g_nItems == 3, "本次拖入与已有重复项无关却提示重复");
+    Chk(UndoPop() && g_nItems == 2, "撤销新增文件误删已有重复项");
+    Chk(UndoPop() && !g_nItems, "重复拖入没有整批撤销");
+    DropAt(w, 0, copies, 1);
+    g_flashAt = 0;
+    DropAt(w, 0, copies, 1);
+    Chk(!g_flashAt, "原格覆盖自身误报重复");
+    DropAt(w, 1, copies + 1, 1);
+    Chk(g_nItems == 2 && FlashActive() && wstr_(g_flashText, L"重复"), "已有相对路径重复拖入未提示");
+    g_flashAt = 0;
+    DropAt(w, 0, local, 2);
+    Chk(!g_flashAt, "批内覆盖完成后已经唯一的目标误报重复");
+    AddGroup(L"工具组");
+    SelectGroup(1);
+    DropAt(w, 0, copies, 1);
+    Chk(g_nItems == 3 && !g_flashAt, "跨组使用相同目标误报重复");
+    RECT group = GroupRect(0);
+    POINT target = { (group.left + group.right) / 2, (group.top + group.bottom) / 2 };
+    DropCtx drop;
+    DropBegin(&drop, target);
+    DropApply(&drop, copies[0], NULL);
+    Chk(DropFinish(w, &drop) == 1 && g_curGroup == 0 && g_items[3].group == 0 &&
+        FlashActive() && wstr_(g_flashText, L"重复"), "拖到侧栏时未按目标组提示重复");
+    Chk(UndoPop() && g_curGroup == 1 && g_nItems == 3, "撤销侧栏拖入未恢复原组");
+
+    // 已有撤销和重做记录。若本次拖入无法留存快照，Ctrl+Z 会退到更早的状态。
+    g_flashAt = 0;
+    failHeapAlloc = TRUE;
+    DropAt(w, 1, copies, 1);
+    failHeapAlloc = FALSE;
+    Chk(g_nItems == 4 && !RedoPop(), "快照失败时未完成拖入或仍可重做旧操作");
+    Chk(FlashActive() && wstr_(g_flashText, L"内存不足") && !wstr_(g_flashText, L"Ctrl+Z"),
+        "重复提示覆盖了快照分配失败的提醒");
+
+    // 从右键菜单整理，夹入其他组、空位和两个同名程序。路径、参数和提示与名称一起移动。
+    SeedItems(0);
+    AddGroup(L"其他");
+    AddItemRaw(L"Zulu", L"z.exe", 0, L"-z", L"最后");
+    AddItemRaw(L"保留", L"keep.exe", 1, NULL, NULL);
+    AddItemRaw(L"", L"", 0, NULL, NULL);
+    AddItemRaw(L"alpha", L"a1.exe", 0, NULL, NULL);
+    AddItemRaw(L"Alpha", L"a2.exe", 0, NULL, NULL);
+    SnapDropAll(g_undo, &g_undoN);
+    LPARAM row = MAKELPARAM(target.x, target.y);
+    menuChoice = IDM_GRP_SORT;
+    WndProc(w, WM_RBUTTONUP, 0, row);
+    Chk(hasSort && !wcmp_(g_items[0].path, L"a1.exe") && !wcmp_(g_items[3].path, L"a2.exe") &&
+        !wcmp_(g_items[4].args, L"-z") && !wcmp_(g_items[4].tip, L"最后"), "分组菜单未按名称稳定整理完整条目");
+    Chk(IsBlank(2) && g_items[1].group == 1 && !wcmp_(g_items[1].path, L"keep.exe"), "整理移动了空位或其他分组");
+    WndProc(w, WM_RBUTTONUP, 0, row);
+    Chk(g_undoN == 1 && UndoPop() && !wcmp_(g_items[0].path, L"z.exe"), "重复整理压了空快照或无法一步撤销");
+    Chk(RedoPop() && !wcmp_(g_items[4].path, L"z.exe"), "整理无法重做");
+    AddItemRaw(L"工具10", L"ten.exe", 1, NULL, NULL);
+    AddItemRaw(L"工具2", L"two.exe", 1, NULL, NULL);
+    group = GroupRect(1);
+    WndProc(w, WM_RBUTTONUP, 0, MAKELPARAM(target.x, (group.top + group.bottom) / 2));
+    LoadConfig();
+    Chk(g_curGroup == 0 && g_nItems == 7 && !wcmp_(g_items[0].path, L"a1.exe") &&
+        IsBlank(2) && !wcmp_(g_items[4].tip, L"最后"), "重读后整理结果、空位或当前组丢失");
+    int two = -1, ten = -1;
+    for (int i = 0; i < g_nItems; ++i) {
+        if (!wcmp_(g_items[i].path, L"two.exe")) two = i;
+        if (!wcmp_(g_items[i].path, L"ten.exe")) ten = i;
+    }
+    Chk(two >= 0 && two < ten, "右键其他分组整理后数字 2 未排在 10 之前");
+
+    menuChoice = IDM_INS_SLOT;
+    WndProc(w, WM_RBUTTONUP, 0, MAKELPARAM(first.left + 4, first.top + 4));
+    Chk(hasOpen && hasProps && hasLocation && hasAdmin && hasSlots, "程序格子的常用命令或子菜单位置错误");
+    Chk(g_nItems == 8 && IsBlank(0) && UndoPop(), "子菜单插入格子或撤销失败");
+    menuChoice = 0;
+    ItemSetText(&g_items[0], L"回收站", L"::{645FF040-5081-101B-9F08-00AA002F954E}", NULL, NULL);
+    WndProc(w, WM_RBUTTONUP, 0, MAKELPARAM(first.left + 4, first.top + 4));
+    Chk(hasOpen && hasProps && hasSlots && !hasAdmin && !hasLocation, "虚拟项菜单显示了不适用的操作");
 
     DeleteFileW(g_ini);
     RemoveDirectoryW(L"drp");
