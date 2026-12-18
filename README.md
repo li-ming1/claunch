@@ -4,8 +4,7 @@
 
 单文件、零第三方依赖、零 C 运行库的 Windows 桌面格子启动器（x64 / Win10、11）。
 
-一个约 6700 行的 `claunch.c` 加一个汇编桩，编译产物约 95 KB，
-导入表中仅 7 个系统 DLL。专注桌面格子启动器这一件事，不引入任何额外的运行时依赖。
+由 `claunch.c` 和一个汇编桩编译成单个可执行文件，导入表中仅有 7 个系统 DLL。
 
 ## 特性
 
@@ -35,7 +34,7 @@
 | 托盘（静默） | 23 | 0.37 MB | 1.75 MB |
 | 唤醒可见 | 31~33 | ~11 MB | 2.5 MB |
 
-镜像约 95 KB；`dumpbin /dependents` 输出中不含任何 CRT DLL。
+R147 的 x64 构建实测为 96,256 字节（94 KiB）。`dumpbin /dependents` 输出中不含任何 CRT DLL。
 
 > 说明：`total WS` 含共享映像页（唤醒时载入的系统 DLL 共享页），
 > 任务管理器"内存"列显示的是**私有工作集**，不含它们。比较内存占用请以私有工作集为准。
@@ -92,7 +91,7 @@ pwsh -File tests/e2e.ps1     # 真 exe：转义往返 / 干净退出 / 原子替
 
 | 资产 | 内容 |
 |---|---|
-| `claunch.exe` | x64 可执行文件（约 95 KB，零 CRT 依赖），由 tag 触发的 CI 从干净源码构建 |
+| `claunch.exe` | x64 可执行文件（零 CRT 依赖），由 tag 触发的 CI 从干净源码构建 |
 | Source code (zip / tar.gz) | GitHub 自动附带的源码包 |
 
 日常构建（非 tag 的 push / PR）产物可在 [Actions](../../actions) 对应运行的

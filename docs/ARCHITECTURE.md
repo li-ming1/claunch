@@ -52,7 +52,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 3 | 数据 | L2 | 条目、分组、剪贴板的内存模型 | `Item Group ClipItem g_items g_groups` |
 | 4 | 状态 | L2 | 全局可变状态（窗口、滚动、悬停、淡入淡出、托盘、拖放、热键） | 全部 `g_*`、`AlphaMax` |
 | 5 | 跨段契约 | L0 | 反向依赖的唯一声明区：定义在后面、却被前面的段调用的函数 | 全部前置声明（`static ...;`） |
-| 6 | 工具 | L1 | 有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
+| 6 | 工具 | L1 | DPI 换算、有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW`、`wScanI4 ClampGroup HotkeyRisky` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
 | 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt GridSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH SidebarViewH GroupAddRect GroupVisible RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank EmptyView ShowEmptyGuide GuideAction GuideButtonRect SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
@@ -149,7 +149,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 3. 禁用 CRT 拼装原语；自身 exe 路径只经 `SelfPath()`（唯一实现，统一封 NUL——
    裸调 `GetModuleFileNameW` 超长时不写结尾 0）。
 4. 编译单元集合 == `{claunch.asm, claunch.c}`。
-5. `claunch.exe` ≤ 100000 字节。
+5. `claunch.exe` ≤ 100000 字节。体积自检使用恰好超出 1 字节的副本，见 ADR-095。
 6. 分段表：`claunch.c` 里每个 `// ---- 段名` 都与本文件第 2 节逐条对应——
    顺序一致、不重复、无未登记段。
 7. 调色板：`Palette` 的字段集 == `kPalKeys` 的键集（加字段必须同时给 ini 键与

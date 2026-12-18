@@ -1,5 +1,5 @@
 // libtest.c — 新工具原语与旧实现的穷举对拍：wcpy 对 wcsncpy_s(_TRUNCATE)，
-// wcat 对 wcscat_s，S_ 宏对 MulDiv。纯函数；结果写文件（无缓冲）。
+// wcat 对 wcscat_s，S_ 对 MulDiv。纯函数；结果写文件（无缓冲）。
 //
 // 注意：wcscat_s 溢出会走 CRT 的无效参数处理器直接终止进程（它没有"截断"
 // 语义），所以 wcat 只在"装得下"的定义域内与它对比；截断域单独断言。
@@ -42,7 +42,7 @@ int wmain(void)
             int a = MulDiv(v, g_dpi, 96), b = S_(v);
             nS++;
             if (a != b) {
-                if (bad < 10) fprintf(g_f, "DIFF S_: dpi=%d v=%d muldiv=%d macro=%d\n", g_dpi, v, a, b);
+                if (bad < 10) fprintf(g_f, "DIFF S_: dpi=%d v=%d muldiv=%d S_=%d\n", g_dpi, v, a, b);
                 bad++;
             }
         }

@@ -39,6 +39,12 @@ static void TestScore(void)
     Chk(MatchScore(L"记事本", L"", L"sb"),              2, L"记事本", L"sb");
     Chk(MatchScore(L"记事本", L"", L"jishiben"),        0, L"记事本", L"jishiben");
     Chk(MatchScore(L"QQ音乐", L"", L"qqyy"),            3, L"QQ音乐", L"qqyy");
+    // 每个有收录的首字母取一字，跨过没有对应汉字的 i、u 和 v。
+    const WCHAR *groups = L"啊八擦搭鹅发该哈击开拉妈拿欧怕七然撒他挖西压杂";
+    const WCHAR *initials = L"abcdefghjklmnopqrstwxyz";
+    Chk(MatchScore(groups, L"", initials), 3, groups, initials);
+    // “惧”和“哦”各收录两次，保留第一次出现的读法。
+    Chk(MatchScore(L"惧哦", L"", L"jn"), 3, L"惧哦", L"jn");
     // 路径兜底：名字不中才轮到路径，且只值 1 分
     Chk(MatchScore(L"WeChat", L"C:\\Program Files\\Tencent\\WeChat\\WeChat.exe", L"tencent"), 1,
         L"WeChat", L"tencent");

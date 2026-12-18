@@ -62,6 +62,16 @@ int main(void)
     // （否则这里的分支就是死代码——两边口径必须先分开再叠）
     Chk(HotkeyOk(MOD_CONTROL, 'C') && HotkeyOk(MOD_ALT, VK_F4), "风险集合仍在合法域内");
 
+    // 最长特殊键名必须完整，短键名不应带出上次写入的尾部。
+    WCHAR name[32];
+    g_hotMods = MOD_CONTROL | MOD_ALT;
+    g_hotVk = VK_NEXT;
+    HotkeyName(name, ACNT(name));
+    Chk(!wcmp_(name, L"Ctrl+Alt+PageDown"), "PageDown 键名被截断");
+    g_hotVk = VK_LEFT;
+    HotkeyName(name, ACNT(name));
+    Chk(!wcmp_(name, L"Ctrl+Alt+←"), "左箭头键名错误");
+
     if (g_fail) return 1;
     printf("hotkeytest ok\n");
     return 0;

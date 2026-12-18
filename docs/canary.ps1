@@ -186,7 +186,7 @@ $canaries = @(
 @{ N = '73 变异写回原树'; M = 'replace'; F = 'tests/mutate.ps1'; Find = '$sourcePath = Join-Path $work'; Rep = '$sourcePath = Join-Path $root'; E = '行为变异必须写副本里的 claunch.c' }
 @{ N = '73 变异编译失败跳过'; M = 'replace'; F = 'tests/mutate.ps1'; Find = 'if ($LASTEXITCODE -ne 0) { throw'; Rep = 'if ($LASTEXITCODE -ne 0) { continue'; E = '行为变异必须检查编译结果和预期断言' }
 @{ N = '73 像素测试清理同名进程'; M = 'append'; F = 'tests/pixels.ps1'; V = 'Get-Process claunch'; E = '禁止扫描并清理同名进程' }
-@{ N = '5 体积预算'; M = 'grow';   F = 'claunch.exe'; V = ''; E = 'size budget exceeded' }
+@{ N = '5 体积预算'; M = 'grow';   F = 'claunch.exe'; V = 100001; E = 'size budget exceeded' }
 @{ N = '1 导入表与实现同步'; M = 'garble'; F = 'claunch.exe'; V = ''; E = 'import table' }
 )
 
@@ -336,8 +336,8 @@ try {
             'append'      { $text + "`n" + $c.V + "`n" }
             'create'      { $c.V + "`n" }
             'replace'     { if (-not $text.Contains($c.Find)) { $null } else { $text.Replace($c.Find, $c.Rep) } }
-            # 改产物字节：grow 在后面接 4KB 零字节（体积超预算），garble 把头部 1KB 写成 0xCC（导入表读不出）
-            'grow'        { $bin = [byte[]]($orig + [byte[]]::new(4096)); '' }
+            # 基线已过预算检查。直接补到上限外第一个字节，避免程序变小后固定增量仍未超限。
+            'grow'        { $bin = [byte[]]($orig + [byte[]]::new($c.V - $orig.Length)); '' }
             'garble'      { $bin = [byte[]]$orig.Clone()
                             for ($i = 0; $i -lt [Math]::Min(1024, $bin.Length); $i++) { $bin[$i] = 0xCC }; '' }
         }

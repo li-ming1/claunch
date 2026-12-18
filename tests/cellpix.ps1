@@ -39,6 +39,7 @@ public static class CX {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool EnumWindows(Proc p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
@@ -75,6 +76,11 @@ function Find-Main([int]$procId) {
 }
 
 function Capture($w, $bw, $bh, $name) {
+    # 空位高亮和标题提示会给基线多算约一格。同步通知测试窗口鼠标移出，不移动实际光标。
+    $result = [IntPtr]::Zero
+    if ([CX]::SendMessageTimeout($w, 0x02A3, [IntPtr]::Zero, [IntPtr]::Zero, 2, 1000, [ref]$result) -eq [IntPtr]::Zero) {
+        throw "$name 截图前窗口未响应 WM_MOUSELEAVE"
+    }
     $bmp = New-Object System.Drawing.Bitmap $bw, $bh
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     # 先用一个不可能出现的洋红打底：PrintWindow 不画的地方会留着它。

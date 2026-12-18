@@ -69,10 +69,10 @@ $muts = @(
     @{ N = 'H1 捕获框 ESC 不销窗'; T = 'e2e'; E = '模态循环出不来'
        Find = "        if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; DestroyWindow(h); return 0; }"
        Rep  = "        if (vk == VK_ESCAPE && !mods) { g_capOk = FALSE; return 0; }" }
-    # 缩放宏失效（永远按 96 算）：任何“尺寸 == S_(n)”的断言都必须能看见
-    @{ N = 'D4 缩放宏失效'; T = 'e2e'; E = '设置页真宽'
-       Find = '#define S_(v) (((v) * g_dpi + 48) / 96)'
-       Rep  = '#define S_(v) (((v) * 96 + 48) / 96)' }
+    # 缩放函数失效（永远按 96 算）：任何“尺寸 == S_(n)”的断言都必须能看见
+    @{ N = 'D4 缩放函数失效'; T = 'e2e'; E = '设置页真宽'
+       Find = '    return (v * g_dpi + 48) / 96;'
+       Rep  = '    return v;' }
     # 设置页开得开、关得掉：这两条以前完全没人验（无任何测试写过 IDM_SETTINGS）。
     # WM_CLOSE 不关窗 → “关不掉”，再点齿轮就再也开不出来
     @{ N = 'S1 设置页关不掉'; T = 'e2e'; E = 'WM_CLOSE 后 2.5 秒还开着'
