@@ -72,13 +72,13 @@ pwsh -File build.ps1
 产物：`claunch.exe`（无 CRT 依赖）、`claunch.map`（RVA→符号，`claunch_crash.txt` 靠它
 对号）、`claunch.pdb`。CI 只上传 `exe`。
 
-改完代码提交前跑本地门禁（这条命令与 CI 使用同一组构建、架构、canary 和行为检查）：
+改完代码提交前跑本地门禁（这条命令与 CI 使用同一组构建、架构和行为检查）：
 
 ```powershell
 pwsh -File tests/gate.ps1 -NoReal
 ```
 
-`-NoReal` 跳过需要桌面会话的真机门禁；门禁会先编译，再检查架构不变量、门禁自检和行为探针。
+`-NoReal` 跳过需要桌面会话的真机门禁；门禁会先编译（带静态分析），再检查架构不变量和行为探针。
 
 > `ml64` 的对象名要写成 `/Fo claunch_chkstk.obj`（**空格**，不是 `/Fo:…`）。
 > 冒号形式在这里会静默不产出文件且返回 0。

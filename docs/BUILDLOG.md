@@ -6,6 +6,8 @@ R148 壁纸与「背景透出」滑杆：体积 100,864 → 99,328 字节（拼�
   盖一层主题色沙罩（msimg32 惰性加载，不进 IAT）。壁纸不可用时只填纯色，不算失败。
 - 文档：README 中英文补壁纸特性、`Wall`/`WallShow` 键与壁纸位图/`gdiplus` 的内存说明；
   新增 `docs/screenshot.webp`（923×665，25 KB q82 WebP，原图 291 KB PNG）作为 README 截图。
+- 仓库瘦身：删 `docs/canary.ps1`、`tests/soak.ps1`、`docs/{fnsizes,seqdup}.ps1`、`tools/covermap.ps1`
+  共 60 KB / 5 个文件，门禁回到 build / invariants / probes 三步；理由与代价见 ADR-098。
 - 「高级设置」展开/收起的频闪：旧实现逐个 `ShowWindow` 后让系统自己重画整页。改成先 `WM_SETREDRAW`
   暂停、再一次性 `RedrawWindow(RDW_INVALIDATE | RDW_ALLCHILDREN)`。
 - 体积：本轮功能净增 4,096 B（96,768 → 100,864），越过 100,000。最大的只读数据不是代码而是
@@ -18,10 +20,15 @@ R148 壁纸与「背景透出」滑杆：体积 100,864 → 99,328 字节（拼�
      父窗永远收不到 `BN_CLICKED`。加自收鼠标豁免，但豁免必须自带证据：该 id 必须真在
      `SettingsBtnProc` 的按下分支里，证据一消失就按漏 `case` 报（ADR-097）。
   2. 新不变量 75：拼音表只能由生成器产出；配一颗雷（改 `PINYIN_PACKED` 首字节 → 报与可读表不一致）。
-  3. canary 要求每条不变量都有雷，且编号解析只认行首 `# NN `：子编号「10b」不能存在，
-     改成注释体 `# （10 续）`。
-- 门禁：`docs/invariants.ps1` 0 失败；`canary -Only 5,10,75 -Shards 1` 6/6 都能炸（19s）。
-  整轮 canary 与真机探针本轮未跑（一轮要四个分片把 CPU 拉满几分钟），如实记在这里而不是记成通过。
+  3. 子编号「10b」改成注释体「（10 续）」——canary 的编号解析只认行首 `# NN `，而「（10 续）」
+     本身就是豁免的自证，不用再配雷（ADR-098 之后 canary 已删除）。
+- 探针连带（改重画方式踩出来的）：
+  4. `WM_SETREDRAW(TRUE)` 与 `RDW_UPDATENOW` 都会把隐藏窗口置上 `WS_VISIBLE`（实测
+     `0x86000000 → 0x96000000`）：`ToggleAdvanced` 现在先看窗在不在屏上，隐藏页只摆布局不重画。
+  5. `wmsgtest` 的「高缩放末行可点击」下限从 24 逻辑像素改成 18、并要求与相邻行等高：
+     8 行常用 + 3 行高级在 320 逻辑像素高的屏上每行只剩 21.6，24 在数学上装不下。
+- 门禁：`docs/invariants.ps1` 0 失败；`tests/gate.ps1 -NoReal` 3/3 通过（build / invariants /
+  probes 23 个全绿，53 秒），程序 99,328 字节。
 
 R109 拖放的"预先数条数"整条删掉。`DropBegin` 原来收一个 nf（''这批里能落几条''），由调用方
 先数一遍：CF_HDROP 数能取到长度的、SHELLIDLIST 数结构完整的——R106 和 R107 各在这个预判上

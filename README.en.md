@@ -91,15 +91,15 @@ are already in a dev prompt), so you never type the compile line by hand: the fl
 Outputs: `claunch.exe` (no CRT dependency), `claunch.map` (RVA to symbol, used to name
 addresses in `claunch_crash.txt`), `claunch.pdb`. CI uploads only the exe.
 
-Before committing, run the local gate. It uses the same build, architecture, canary, and
-behavior checks as CI:
+Before committing, run the local gate. It uses the same build, architecture, and behavior
+checks as CI:
 
 ```powershell
 pwsh -File tests/gate.ps1 -NoReal
 ```
 
-`-NoReal` skips the real-desktop gates. The gate builds first, then runs the architecture
-invariants, invariant canary, and behavior probes.
+`-NoReal` skips the real-desktop gates. The gate builds first (with static analysis), then runs
+the architecture invariants and behavior probes.
 
 > The `ml64` object name must be `/Fo claunch_chkstk.obj` — with a **space**, not `/Fo:…`.
 > The colon form silently produces no file yet returns 0.

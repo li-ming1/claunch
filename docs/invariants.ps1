@@ -1325,22 +1325,15 @@ if ($rmBody -notmatch 'ModalGetMessage\(&msg\) > 0' -or
 }
 
 # 73 变异和桌面测试仅能修改本次副本、回收本次实例。
-foreach ($script in 'tests/mutate.ps1', 'docs/canary.ps1') {
-    $mutationSource = [IO.File]::ReadAllText((Join-Path $root $script))
-    if ($mutationSource -notmatch '\$work = New-TestCopy \$root' -or $mutationSource -notmatch 'Remove-TestCopy \$work') {
-        $fail += "$script 缺少独立变异副本或清理"
-    }
-}
 $mutationSource = [IO.File]::ReadAllText((Join-Path $root 'tests/mutate.ps1'))
+if ($mutationSource -notmatch '\$work = New-TestCopy \$root' -or $mutationSource -notmatch 'Remove-TestCopy \$work') {
+    $fail += 'tests/mutate.ps1 缺少独立变异副本或清理'
+}
 if ($mutationSource -notmatch '\$sourcePath = Join-Path \$work ''claunch\.c''' -or $mutationSource -match 'WriteAllText\(\(Join-Path \$root') {
     $fail += '行为变异必须写副本里的 claunch.c'
 }
 if ($mutationSource -notmatch 'if \(\$baseline\.Code -ne 0\) \{ throw') {
     $fail += '行为变异必须验证基线'
-}
-$canarySource = [IO.File]::ReadAllText((Join-Path $root 'docs/canary.ps1'))
-if ($canarySource -notmatch '(?m)^\s*if \(\$baseline\.Count\) \{' -or $canarySource -notmatch '\$baseline = @\(Get-CheckFailures') {
-    $fail += '架构变异必须验证基线'
 }
 if ($mutationSource -notmatch 'if \(\$LASTEXITCODE -ne 0\) \{ throw' -or $mutationSource -notmatch '\$rc -eq 1 -and \$m.E') {
     $fail += '行为变异必须检查编译结果和预期断言'

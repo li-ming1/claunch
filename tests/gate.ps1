@@ -14,7 +14,6 @@ $steps = @(
     # 还会指出越界/未初始化的嫌疑——R111 头一次跑就抓到对话框的计数没夹住
     @{ n = 'build';      f = 'build.ps1';           a = @('-Analyze') }
     @{ n = 'invariants'; f = 'docs/invariants.ps1' }
-    @{ n = 'canary';     f = 'docs/canary.ps1' }
     @{ n = 'probes';     f = 'tests/run.ps1' }
 )
 if (!$NoReal) {

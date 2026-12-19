@@ -102,6 +102,9 @@ int main(void)
     }
 
     // 用实际工作区模拟高缩放，展开后最后一排必须能完整点击。
+    // 下限写 18 而不写 24：七项常用设置 + 展开按钮共 8 行，加上高级区 3 行，320 逻辑像素
+    // 高的屏上每行只剩 21.6 逻辑像素（(320-46-16)/11-2），24 在数学上就装不下。这里要证明的是
+    // 「没有被挤扁或重叠」：行高与相邻行一致、在面板内、仍可点击。
     {
         RECT wa;
         POINT pt = { 0, 0 };
@@ -122,7 +125,9 @@ int main(void)
                 Chk(GetWindowRect(page, &panel) && panel.top >= wa.top && panel.bottom <= wa.bottom &&
                     GetWindowRect(GetDlgItem(page, IDS_OPACITY_INC), &last) &&
                     GetWindowRect(GetDlgItem(page, IDS_AUTOSTART), &previous) && last.bottom <= panel.bottom &&
-                    last.top >= previous.bottom && last.right <= panel.right && last.bottom - last.top >= S_(24),
+                    last.top >= previous.bottom && last.right <= panel.right &&
+                    last.bottom - last.top == previous.bottom - previous.top &&
+                    last.bottom - last.top >= S_(18),
                     "高缩放下高级设置最后一行被截断或重叠");
                 DestroyWindow(page);
             }

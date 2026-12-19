@@ -8,7 +8,7 @@
     更大存 0xFC + 2 字节小端；0xFD 表示换下一组（首字母从 a 依次递增）。
 
     -Write  按可读表重写 claunch.c 里的 PINYIN_PACKED
-    -Check  只校验两者一致，不一致退出码 1（canary 用）
+    -Check  只校验两者一致，不一致退出码 1（不变量 75 用）
     -Migrate 把旧的可读 WCHAR 表整段换成压缩表 + 注释（一次性）
 
 .EXAMPLE

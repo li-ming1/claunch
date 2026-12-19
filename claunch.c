@@ -4881,7 +4881,10 @@ static void ToggleAdvanced(HWND h)
     // 只上屏一帧：改尺寸、换区域、显隐高级项的中间态一律不重画。否则 SetWindowPos 之后、
     // 新区域和高级项都还没到位的那一帧会被 DWM 合成出去——窗里会闪一下旧内容
     // （60fps 录屏实测：一次点击上屏两帧，第二帧是没画过的旧画面）。
-    SendMessageW(h, WM_SETREDRAW, FALSE, 0);
+    // 隐藏页不走这套：WM_SETREDRAW(TRUE) 与 RDW_UPDATENOW 都会把隐藏窗口置上 WS_VISIBLE
+    // （实测 0x86000000 → 0x96000000），探针里同步摆一次布局就把整页弹出来了。
+    BOOL onScreen = IsWindowVisible(h);
+    if (onScreen) SendMessageW(h, WM_SETREDRAW, FALSE, 0);
     BOOL ok = SetWindowPos(h, NULL, fit.left, fit.top, width, height,
                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW) != 0;
     if (ok) {
@@ -4889,6 +4892,7 @@ static void ToggleAdvanced(HWND h)
         SetFocus(GetDlgItem(h, IDS_ADVANCED));
         ShowAdvanced(h, expanded);
     }
+    if (!onScreen) return;
     SendMessageW(h, WM_SETREDRAW, TRUE, 0);   // 失败也要放开，否则整页永久冻住
     if (!ok) return;
     RedrawWindow(h, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
