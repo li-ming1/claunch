@@ -22,7 +22,7 @@
 | 唤醒 | `StartFadeIn` `g_wakeAt` `HookEdgeWake` `HookDragWake` | 显示隐藏 / 唤醒快捷键 | show / activate / open |
 | 隐藏 | `BeginHide` `StepFade` `g_alpha` `ApplyAlpha` | 显示隐藏 | close / dismiss |
 | 置顶 | `g_pinned` `BTN_PIN` `PaintTitleButtons`（`Pin*` 只指置顶） | 状态 / 标题栏按钮图形 | always-on-top / stick |
-| 拼音首字母 | `PyMapInit` `PyInitial` `g_pyMap` `PINYIN_GROUPS`（`Py*` 只指拼音） | 拼音首字母 | pinyin / py / initial |
+| 拼音首字母 | `PyMapInit` `PyInitial` `g_pyMap` `PINYIN_PACKED`（`Py*` 只指拼音） | 拼音首字母 | pinyin / py / initial |
 | 修剪 | `PruneInvalidItems` `g_needPrune`；手动体检 `SweepCmd` | 槽位操作 | clean / validate / verify |
 | 撤销 | `Snap` `SnapSave` `SnapLoad` `UndoPush` `UndoCmd` `RedoCmd` | 撤销 | history / rollback / revert |
 | 剪贴板 | `ClipItem` `ClipGet` `ClipSet` `PasteItem` | 剪贴板 | copy buffer / pasteboard |

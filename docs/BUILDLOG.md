@@ -1,3 +1,26 @@
+R148 壁纸与「背景透出」滑杆：体积 100,864 → 99,328 字节（拼音表改成生成物）
+
+- 设置页新增三个控件：`IDS_WALL`（选图，`PickPath` 后 GDI+ 解码并按不超过 1600 px 缓存）、
+  `IDS_WALL_SHOW`（自绘滑杆 0~100 调「背景透出」）、`IDS_WALL_CLEAR`（回到纯色）。落盘
+  `[settings] Wall=` / `WallShow=`，默认 0 / 60。整窗绘制先 `StretchBlt` 切边铺底，再 `AlphaBlend`
+  盖一层主题色沙罩（msimg32 惰性加载，不进 IAT）。壁纸不可用时只填纯色，不算失败。
+- 「高级设置」展开/收起的频闪：旧实现逐个 `ShowWindow` 后让系统自己重画整页。改成先 `WM_SETREDRAW`
+  暂停、再一次性 `RedrawWindow(RDW_INVALIDATE | RDW_ALLCHILDREN)`。
+- 体积：本轮功能净增 4,096 B（96,768 → 100,864），越过 100,000。最大的只读数据不是代码而是
+  2,155 条拼音首字母表的 `static const` 字面量（4,362 B）。改成「可读表 + 生成器」：源码注释里的
+  可读表仍是唯一真源，`PINYIN_PACKED` 由 `tools/genpinyin.ps1 -Write` 产出（2,918 B，每个汉字
+  1~2 字节：高 4 位存 GBK 序号 - 0xC0，低 4 位存低字节 - 0x40；序号 0x100 的汉字单独一张 ASCII 表），
+  `PyMapInit` 运行时解包。等价性靠 `-Check` 逐条比对（2,155 条、0 差异）。→ 99,328 B。
+- 门禁连带（都是新代码踩出来的，一并修）：
+  1. 不变量 10 把 `IDS_WALL_SHOW` 报成死按钮——它自绘，自己在自己的 `WM_LBUTTONDOWN` 里取值，
+     父窗永远收不到 `BN_CLICKED`。加自收鼠标豁免，但豁免必须自带证据：该 id 必须真在
+     `SettingsBtnProc` 的按下分支里，证据一消失就按漏 `case` 报（ADR-097）。
+  2. 新不变量 75：拼音表只能由生成器产出；配一颗雷（改 `PINYIN_PACKED` 首字节 → 报与可读表不一致）。
+  3. canary 要求每条不变量都有雷，且编号解析只认行首 `# NN `：子编号「10b」不能存在，
+     改成注释体 `# （10 续）`。
+- 门禁：`docs/invariants.ps1` 0 失败；`canary -Only 5,10,75 -Shards 1` 6/6 都能炸（19s）。
+  整轮 canary 与真机探针本轮未跑（一轮要四个分片把 CPU 拉满几分钟），如实记在这里而不是记成通过。
+
 R109 拖放的"预先数条数"整条删掉。`DropBegin` 原来收一个 nf（''这批里能落几条''），由调用方
 先数一遍：CF_HDROP 数能取到长度的、SHELLIDLIST 数结构完整的——R106 和 R107 各在这个预判上
 错了一次（漏了 >= MAX_PATH 的会把空格撑出来吃光预算，坏了 CIDA 的把它当成能收）。第三处内部

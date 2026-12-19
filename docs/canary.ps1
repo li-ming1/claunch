@@ -187,6 +187,7 @@ $canaries = @(
 @{ N = '73 变异编译失败跳过'; M = 'replace'; F = 'tests/mutate.ps1'; Find = 'if ($LASTEXITCODE -ne 0) { throw'; Rep = 'if ($LASTEXITCODE -ne 0) { continue'; E = '行为变异必须检查编译结果和预期断言' }
 @{ N = '73 像素测试清理同名进程'; M = 'append'; F = 'tests/pixels.ps1'; V = 'Get-Process claunch'; E = '禁止扫描并清理同名进程' }
 @{ N = '5 体积预算'; M = 'grow';   F = 'claunch.exe'; V = 100001; E = 'size budget exceeded' }
+@{ N = '75 拼音打包图漂移'; M = 'replace'; F = 'claunch.c'; Find = '0xFC, 0x00, 0x00, 0xFC, 0xCB, 0x02, 0x8A'; Rep = '0xFC, 0x00, 0x00, 0xFC, 0xCB, 0x02, 0x8B'; E = '75. 拼音表与' }
 @{ N = '1 导入表与实现同步'; M = 'garble'; F = 'claunch.exe'; V = ''; E = 'import table' }
 )
 

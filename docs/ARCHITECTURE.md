@@ -76,8 +76,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
 | 28 | 标题栏按钮图形 | L3 | 搜索、置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
 | 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
-| 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择 | `DlgCtxOf DlgControl DlgButton PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal` |
-| 31 | 设置页 | L5 | 非模态设置页的创建、高级选项展开、绘制和状态刷新 | `CreateSettingsDialog CreateSettingsPage ToggleAdvanced CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings` |
+| 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择；壁纸图片的解码 | `DlgCtxOf DlgControl DlgButton PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal LoadWall` |
+| 31 | 设置页 | L5 | 非模态设置页的创建、高级选项展开、绘制和状态刷新 | `CreateSettingsDialog CreateSettingsPage ToggleAdvanced CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings RefreshStepValues` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
 | 33 | 对话框：分发 | L5 | 对话框窗口过程与非模态设置页入口 | `DlgProc ShowSettingsDialog` |
 | 34 | 外观设置 | L5 | 自定义主题：表驱动颜色的录入 + 不透明度 | `ShowAppearanceDialog SetThemePreset` |
@@ -120,6 +120,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
 | `s_tray` / `s_traySize` | 托盘 | `TrayAdd` 注册，`TrayRemove` 释放。图标、尺寸、提示在 Shell 成功后更新，失败可重试。按钮绘制、点击和悬停共用 `TrayAvailable` |
 | 托盘/热键/自启 | 托盘 / 热键 / 自启 | `TrayAdd/Remove`、`ApplyHotkey`、`SetAutostart` |
+| `g_wall` / `g_wallShow` / `g_wallBmp` | 设置页 / 整窗绘制 | `SetWallShow()` 改比例并落盘，`LoadWall()` 解码与缓存，`PaintWall()` 只读。换图、换主题、改比例走同一条重建路径 |
 
 ### 3.1 全局状态清单（按声明所在的段）
 
@@ -129,7 +130,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 
 | 声明段 | 状态 |
 |---|---|
-| 常量 | `g_pal g_theme g_opacity g_gridLines` |
+| 常量 | `g_pal g_theme g_opacity g_gridLines g_wall g_wallBmp g_wallW g_wallH g_wallDC g_wallShow` |
 | 数据 | `g_items g_nItems g_groups g_nGroups` |
 | 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brSideSel g_penLine g_penAccent g_brPinOff g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_memFresh g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_searchInput g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
 | 拼音首字母 | `g_pyMap` |
@@ -159,6 +160,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
    调用方的层号大于或等于目标段层号。
 10. 设置页四路同步：`CreateSettingsPage` 建的每个自绘控件必须在
     `HandleSettingsCommand` 里有 `case`，反之亦然。`RefreshStepValues` 同步初始读数与后续更新。
+    唯一的豁免是自绘滑杆 `IDS_WALL_SHOW`：它在自己的 `WM_LBUTTONDOWN` 里取值，父窗收不到
+    `BN_CLICKED`；豁免必须自带证据（该 id 必须真在那个按下分支里），证据消失即按漏 `case` 报。
     `ApplyCellBase` 处理按钮和滚轮共用的尺寸变化。钩子与原生滚轮都按事件中的 Ctrl 状态处理。
 11. 撤销快照读写同构：`SnapSave` 写进去的字段宽度序列必须与 `SnapLoad`
     读回来的一一对应，且算长表达式与写入序列**双向**包含对方用到的宽度（宽度由
@@ -506,6 +509,10 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 
 74. `GetMessageW` 只在正值时派发消息。模态框关闭时由内层循环消费退出消息，主窗已销毁时
     `ModalGetMessage` 将退出码交还外层循环。`wmsgtest` 验证队列，`e2e` 验证模态期间退出。
+
+75. 拼音表（`PINYIN_PACKED`）只能由 `tools/genpinyin.ps1` 生成。源码注释里的可读表是唯一
+    人读副本，`-Migrate` 由它重建打包图，`-Write` 覆写，`-Check` 逐条比对；手改打包图、
+    或改了可读表没同步，`docs/invariants.ps1` 第 75 条直接红。
 
 ## 5. 扩展手册（改这里有唯一正确答案）
 

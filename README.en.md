@@ -43,7 +43,7 @@ This is what the project actually optimizes for. All figures are measured:
 | Tray (silent) | 23 | 0.37 MB | 1.75 MB |
 | Panel visible | 31–33 | ~11 MB | 2.5 MB |
 
-The R147 x64 build measures 96,256 bytes (94 KiB). `dumpbin /dependents` shows no CRT DLL.
+The R148 x64 build measures 99,328 bytes (97 KiB). `dumpbin /dependents` shows no CRT DLL.
 
 > Note: `Total WS` includes shared image pages (the shared pages of system DLLs pulled in on
 > wake); Task Manager's "Memory" column shows the **private working set**, which excludes them.

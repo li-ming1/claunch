@@ -11,6 +11,7 @@
 
 # 运行时生成的配置（程序自己写入，第四十轮由 kk 改名 claunch 后一直是新名）
 claunch.ini
+claunch.bak
 
 # 编辑器/系统
 .vs/

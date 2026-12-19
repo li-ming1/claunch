@@ -323,7 +323,17 @@ $done  = @([regex]::Matches($hm,
 if (-not $built.Count -or -not $done.Count) {
     $fail += "设置页扫描不到控件 id（建 $($built.Count) 个 / 处理 $($done.Count) 个）"
 } else {
-    $noh = @($built | Where-Object { $done -notcontains $_ })
+    # （10 续）自绘滑杆 IDS_WALL_SHOW 在自己的 WM_LBUTTONDOWN 里取值并捕获鼠标，父窗收不到
+    #     BN_CLICKED，所以它没有 case 是设计而不是漏。豁免必须自带证据：那个 id 真在
+    #     SettingsBtnProc 的按下分支里，否则这条豁免就成了藏死按钮的后门。
+    $selfHandled = @('IDS_WALL_SHOW')
+    $btnBody = Get-Body SettingsBtnProc
+    foreach ($sid in $selfHandled) {
+        if ($btnBody -notmatch ('(?s)id\s*==\s*' + [regex]::Escape($sid)) -or $btnBody -notmatch 'WM_LBUTTONDOWN') {
+            $fail += "自收鼠标的控件 $sid 在 SettingsBtnProc 里找不到它的 WM_LBUTTONDOWN 分支"
+        }
+    }
+    $noh = @($built | Where-Object { $done -notcontains $_ -and $selfHandled -notcontains $_ })
     $nob = @($done  | Where-Object { $built -notcontains $_ })
     if ($noh.Count) { $fail += "设置页控件建了但没行为（漏 case）: $($noh -join ' ')" }
     if ($nob.Count) { $fail += "设置页有 case 但控件不存在（陈旧 id）: $($nob -join ' ')" }
@@ -1350,6 +1360,13 @@ foreach ($entry in 'build.ps1', 'tests/run.ps1', 'docs/invariants.ps1') {
 }
 if ($buildSrc -notmatch '\$LASTEXITCODE -ne 0' -or $buildSrc -notmatch 'Remove-Item -LiteralPath \$outputPath') {
     $fail += '70. 构建必须检查退出码并移除旧产物'
+}
+
+# 75 拼音表以打包形式存放，注释里的可读表只作校对。手改打包图会让某个字的读音惄惄错位，
+# 而读音错了搜索只是“排得怪”——人眼永远发现不了。所以让工具自己逐条比对。
+& pwsh -NoProfile -File (Join-Path $root 'tools/genpinyin.ps1') -Check *> $null
+if ($LASTEXITCODE -ne 0) {
+    $fail += '75. 拼音表与 tools/genpinyin.ps1 的可读表不一致（改表请走 -Migrate）'
 }
 
 if ($fail) {    $fail | ForEach-Object { Write-Host "FAIL: $_" }
