@@ -362,7 +362,10 @@ static HBRUSH g_brWhite;              // 强调底上的白色元素（开关旋
 static int    g_cw, g_ch;
 static HDC    g_memDC;          // 离屏缓冲：WM_SIZE 释放旧缓冲，首次可见绘制时按最终尺寸创建
 static HBITMAP g_memBmp;
+static HRGN   g_updRgn;         // WM_PAINT 复用更新区，避免每帧建删 GDI 区域
 static BOOL   g_memFresh;       // 缓冲重建后第一帧必须整窗重画
+static BOOL   g_exactClip;       // 当前缓冲裁剪是复杂更新区（RectVisible 才有信息）
+static const RECT *g_paintClip;  // PaintWindow 传给 PaintHit，省每格一个参数
 
 static int  g_titleH = 34, g_sideW = 84, g_gap = 3, g_cell = 72, g_grpH = 34;   // 格子正方形
 // 上行的数值是 96dpi 下的结果，启动后 ScaleMetrics() 按实际 DPI 重算；两处必须
@@ -754,7 +757,8 @@ static int IconSize(void)
 // 字段转义表：'|' 分字段、'%' 引导转义，两者都要编码才能原样往返。
 // CR/LF 也得转：一字段一行是这个格式唯一的硬约束，写侧不自己守就是“条目被拆两行”，
 // 后半截成孤儿行被下次落盘抹掉。剪贴板粘一列路径就是这种输入
-static const struct { WCHAR ch; WCHAR code[4]; } kEsc[] = {
+// 放 .data 吃现成 512B 对齐余量：省一次性 rdata 边界，表本身从不写
+static struct { WCHAR ch; WCHAR code[4]; } kEsc[] = {
     { L'|', L"%7C" },
     { L'%', L"%25" },
     { L'\r', L"%0D" },
@@ -4120,7 +4124,17 @@ static void EnsureMemBuffer(HWND h)
     }
 }
 
-static void PaintSidebar(HDC dc, const RECT *clip)
+// 绘制剔除：先碰外接框（简单矩形就到此为止），复杂更新区再问 dc 的真实裁剪。
+// 不能只信 clip：多块失效时它只是外接框；也不能每次都问 GDI：悬停单格也走这里
+static BOOL PaintHit(HDC dc, const RECT *r)
+{
+    if (!g_paintClip) return TRUE;
+    if (r->right <= g_paintClip->left || r->left >= g_paintClip->right ||
+        r->bottom <= g_paintClip->top || r->top >= g_paintClip->bottom) return FALSE;
+    return !g_exactClip || RectVisible(dc, r);
+}
+
+static void PaintSidebar(HDC dc)
 {
     RECT sr = { 0, 0, g_sideW, g_ch };
     // 设了壁纸就别铺侧栏底色：整块不透明的板会把图从中间切断
@@ -4128,13 +4142,12 @@ static void PaintSidebar(HDC dc, const RECT *clip)
     RECT ln = { g_sideW - 1, 0, g_sideW, g_ch };
     FillRect(dc, &ln, g_brLine);
 
-    RECT hit;
     int view = SidebarViewH();
     const int pad = S_(4);
     for (int i = 0; i < g_nGroups; i++) {
         RECT r = GroupRect(i);
         if (!GroupVisible(r)) continue;
-        if (clip && !IntersectRect(&hit, &r, clip)) continue;   // 行不在脏区：整行跳过
+        if (!PaintHit(dc, &r)) continue;   // 行不在脏区：整行跳过
         BOOL sel = (i == g_curGroup), hov = (i == g_hoverGroup);
         // 选中/悬停行画成内缩圆角胶囊（选中绿调淡底、悬停格色浅底）——
         // 行与行之间留出呼吸，侧栏不再是一块整板
@@ -4162,7 +4175,7 @@ static void PaintSidebar(HDC dc, const RECT *clip)
     }
 
     RECT add = GroupAddRect();
-    if (!clip || IntersectRect(&hit, &add, clip)) {
+    if (PaintHit(dc, &add)) {
         BOOL hov = g_hoverGroup == GROUP_ADD_HOVER;
         DrawRoundFill(dc, add, hov ? g_brCellHi : g_brSide, hov ? g_penAccent : g_penLine, S_(8));
         DrawText1(dc, g_font, add, L"+ 新建分组", hov ? C_TEXT : C_DIM, DT_CENTER | DT_END_ELLIPSIS);
@@ -4310,10 +4323,7 @@ static void PaintGrid(HDC dc, const RECT *clip)
     // 例外：手写字体/颜色四件套——密集绘制路径不为每个格子加一次 SelectObject。
     // 它只在格子标签这一处，与不变量 16 的其它点等价
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
-    BOOL allow = !(g_wallBmp && g_wallShow > 0) &&
-                 (!clip || (clip->left <= 0 && clip->top <= 0 &&
-                            clip->right >= g_cw && clip->bottom >= g_ch));
-    RECT hit;
+    BOOL allow = !clip && !(g_wallBmp && g_wallShow > 0);
     for (int row = g_scroll / RowPitch(); row * g_cols < SlotLimit(); row++) {
         int y = RowTop(row);
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
@@ -4321,8 +4331,8 @@ static void PaintGrid(HDC dc, const RECT *clip)
         for (int col = 0; col < g_cols; col++, vi++) {
             int x = ColX(col);
             RECT r = { x, y, x + g_cell, y + g_cell };
-            // 脏区剔除：悬停/拖动时只脏 1~2 格，与更新区不相交的整格连 GDI 调用都不发
-            if (clip && !IntersectRect(&hit, &r, clip)) continue;
+            // 按真实更新区剔除脏格：多块失效的外接矩形不再拖累无关格
+            if (!PaintHit(dc, &r)) continue;
             int ii = ItemAtView(vi);
             BOOL empty = (ii < 0 || !g_items[ii].path[0]);
             BOOL hov = vi == g_hoverCell;
@@ -4340,22 +4350,17 @@ static void PaintGrid(HDC dc, const RECT *clip)
             // 往下走就是 g_items[-1] 越界读写。外部拖放在空槽上悬停即可触发
             if (empty) continue;
             if (!g_items[ii].iconTried) EnsureIcon(ii);     // 已解析的格子省一次调用
-            // 滚动露出条带只切到格子的一段：图标/文字各自与脏区不相交就跳过，
-            // 省掉 GDI 裁剪前的字形整形/图标解码开销（整格重绘时两判定恒真）
+            // 格子是剔除粒度；命中后图标/标签交给 dc 裁剪，不再各问一次
             if (g_items[ii].icon) {
-                RECT ir = { x + iconX, y + iconY, x + iconX + isz, y + iconY + isz };
-                if (!clip || IntersectRect(&hit, &ir, clip))
-                    DrawIconEx(dc, x + iconX, y + iconY, g_items[ii].icon, isz, isz,
-                               0, NULL, DI_NORMAL);
+                DrawIconEx(dc, x + iconX, y + iconY, g_items[ii].icon, isz, isz,
+                           0, NULL, DI_NORMAL);
             }
             RECT lr = { x + lblIn, y + g_cell - lblTop,
                         x + g_cell - lblIn, y + g_cell - lblBot };
             // 例外：格子标签也手写四件套——每格一次 SelectObject 不值得，文字色循环外已设
-            if (!clip || IntersectRect(&hit, &lr, clip)) {
-                if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name, allow))
-                    DrawTextW(dc, g_items[ii].name, -1, &lr,
-                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            }
+            if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name, allow))
+                DrawTextW(dc, g_items[ii].name, -1, &lr,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
     }
     SelectObject(dc, ob); SelectObject(dc, op);
@@ -4463,13 +4468,13 @@ static void PaintWindow(HDC dc, const RECT *clip)
     HFONT old = (HFONT)SelectObject(dc, g_font);
     SetBkMode(dc, TRANSPARENT);
 
-    RECT hit;
     RECT sr = { 0, 0, g_sideW, g_ch };
     RECT tr = { 0, 0, g_cw, g_titleH };
     RECT gr = { g_sideW, g_titleH, g_cw, g_ch };
-    if (!clip || IntersectRect(&hit, &sr, clip)) PaintSidebar(dc, clip);
-    if (!clip || IntersectRect(&hit, &tr, clip)) PaintTitle(dc);
-    if (!clip || IntersectRect(&hit, &gr, clip)) PaintGrid(dc, clip);
+    g_paintClip = clip;
+    if (PaintHit(dc, &sr)) PaintSidebar(dc);
+    if (PaintHit(dc, &tr)) PaintTitle(dc);
+    if (PaintHit(dc, &gr)) PaintGrid(dc, clip);
     // 窗口外缘 1px 圆角描边：暗色面板在任意桌面上都有清晰边界。
     // 只在脏区触及四缘时画（内部悬停重绘不碰它），空心刷只描边不填底
     if (!clip || clip->left <= 0 || clip->top <= 0 ||
@@ -6489,6 +6494,11 @@ static void OnDpiChanged(HWND h, WPARAM w, LPARAM l)
 static void OnPaint(HWND h)
 {
     PAINTSTRUCT ps;
+    BOOL vis = IsWindowVisible(h);
+    // 多块失效（标题栏 + 两个格子 + 侧栏）的更新区不是矩形：
+    // ps.rcPaint 只是外接框。先取真实区域，BeginPaint 验证后就没有了
+    if (!g_updRgn) g_updRgn = CreateRectRgn(0, 0, 0, 0);
+    int rgnType = g_updRgn ? GetUpdateRgn(h, g_updRgn, FALSE) : ERROR;
     HDC dc = BeginPaint(h, &ps);
     // 自愈：缓存的 g_cw/g_ch 与真实客户区不一致（DPI 切换/跨屏等路径丢过
     // WM_SIZE）时，绘制前补一次 OnSize 同步——布局永远贴着真实客户区，
@@ -6499,25 +6509,29 @@ static void OnPaint(HWND h)
     // 隐藏窗没有可画的内容：Windows 会给不可见的层面板发
     // WM_PAINT——整段跳过（图标/shell 管线/离屏缓冲全不碰），一次省
     // ~16MB 工作集 + ~50 GDI。唤醒后窗口可见，照常全量绘制
-    if (IsWindowVisible(h)) {
+    if (vis) {
         EnsureMemBuffer(h);      // 隐藏期间缓冲已释放：唤醒后首绘前重建
         if (!g_memDC) {
             PaintWindow(dc, NULL);       // 缓冲不可用：直绘兜底，无裁剪全画
-        } else {
-            // 只重画更新区域：整窗重画会拖垮消息队列（悬停文字/右键跟着卡）。
-            // 上屏的永远是同帧刚画过的 rc——缓冲其余部分保持上一帧、与屏幕一致
+        } else if (g_memFresh || rgnType != NULLREGION) {
             RECT rc = ps.rcPaint;
-            if (g_memFresh) { rc.left = 0; rc.top = 0; rc.right = g_cw; rc.bottom = g_ch; }
-            // 裁剪走 IntersectClipRect：memDC 每次画完都 SelectClipRgn(NULL)
-            // 新位图在 OnPaint 按需创建，裁剪区初始是整幅位图，
-            // 四次矩形求交等价于替换裁剪区，但省掉每次绘制一次 GDI 区域对象
-            // 的创建+销毁——WM_PAINT 是悬停/拖动/滚动每条热路径的终点
-            IntersectClipRect(g_memDC, rc.left, rc.top, rc.right, rc.bottom);
-            PaintWindow(g_memDC, &rc);     // 裁剪区即 rc：直接传，省一次 GetClipBox
+            BOOL full = g_memFresh ||
+                        (rgnType == SIMPLEREGION && rc.left <= 0 && rc.top <= 0 &&
+                         rc.right >= g_cw && rc.bottom >= g_ch);
+            if (g_memFresh) {
+                rc = (RECT){ 0, 0, g_cw, g_ch };   // 新缓冲整幅画满，屏幕仍按更新区上屏
+                g_memFresh = FALSE;
+            }
+            // 只有非整窗才裁剪缓冲：复杂更新区按真实形状，简单矩形四次求交；
+            // 整窗保持默认裁剪，RectVisible 才不会被旧裁剪误导，贴片也才允许捕获
+            g_exactClip = !full && rgnType == COMPLEXREGION;
+            SelectClipRgn(g_memDC, g_exactClip ? g_updRgn : NULL);
+            if (!full && !g_exactClip)
+                IntersectClipRect(g_memDC, rc.left, rc.top, rc.right, rc.bottom);
+            PaintWindow(g_memDC, full ? NULL : &rc);
             SelectClipRgn(g_memDC, NULL);
             BitBlt(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
                    g_memDC, rc.left, rc.top, SRCCOPY);
-            g_memFresh = FALSE;
         }
     }
     EndPaint(h, &ps);

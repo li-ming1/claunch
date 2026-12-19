@@ -387,21 +387,34 @@ try {
 
     # 3) 清理失效项：先把悬停放到第 0 格（就是要被清掉的那条），再删掉它的目标文件、发 IDM_SWEEP。
     #    标题必须从「记号0」换成别人。——R64 的 SweepCmd 只落盘不除尾，死条目的名字就留在标题栏。
+    $mtHome = Mouse-Tag
     [PX]::PostMessageW($w, $WM_KEYDOWN, [IntPtr]$VK_HOME, [IntPtr]0x01470001) | Out-Null
     [PX]::PostMessageW($w, $WM_KEYUP, [IntPtr]$VK_HOME, [IntPtr]0xC1470001) | Out-Null
     Start-Sleep -Milliseconds 200
     Remove-Item $gone -Force
     $before = Capture-Stable $w $bw $bh -NoPark   # 悬停是上一行 HOME 建立的，别被 Park-Cursor 清掉
     $mt2 = Mouse-Tag
+    # 真的鼠标在 HOME→before 之间动过，会在清理前就把悬停打回无悬停，清理后自然"标题不变"。
+    # 先证明 before 的标题确实与无悬停的 $back 不同、且 HOME 之后到 $mt2 鼠标没动，否则这一步量不准。
+    $preSweepTitle = PixelDiff $back $before $sx 0 $bw $ty
+    $sweepReady = $true
+    if ($preSweepTitle -lt 0.05) {
+        $script:unmeasured += '清理前 Home 悬停没建立（鼠标覆盖了键盘悬停）'
+        $sweepReady = $false
+    }
+    if ($mt2 -ne $mtHome) {
+        $script:unmeasured += 'Home 到清理前鼠标被动了'
+        $sweepReady = $false
+    }
     [PX]::PostMessageW($w, $WM_COMMAND, [IntPtr]$IDM_SWEEP, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Milliseconds 1800   # 等那条「已清理 N 个」回执过期（FLASH_MS=1200），否则比的是回执不是悬停名
     $after = Capture-Stable $w $bw $bh -NoPark
     $dSweepTitle = PixelDiff $before $after $sx 0 $bw $ty
     $dSweepGrid = PixelDiff $before $after $sx $ty $bw $bh
     Write-Host ("清理悬停格之后 标题区 {0:N2}%  格子区 {1:N1}%" -f $dSweepTitle, $dSweepGrid)
-    $sweepClean = (Mouse-Tag) -eq $mt2
-    if (-not $sweepClean) { $script:unmeasured += '清理后重绘（鼠标被动了）' }
-    elseif ($dSweepTitle -lt 0.1) {
+    $sweepClean = $sweepReady -and ((Mouse-Tag) -eq $mt2)
+    if (-not $sweepClean -and $sweepReady) { $script:unmeasured += '清理后重绘（鼠标被动了）' }
+    elseif ($sweepClean -and $dSweepTitle -lt 0.1) {
         $fail += "清理掉悬停格之后标题区没变（$([Math]::Round($dSweepTitle,2))%）：死条目的名字还留在标题栏"
     }
     if ($sweepClean -and $dSweepGrid -lt 0.5) {
