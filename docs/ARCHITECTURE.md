@@ -75,7 +75,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle`、`FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
 | 28 | 标题栏按钮图形 | L3 | 搜索、置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
-| 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer` |
+| 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer DropWallCache` |
 | 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择；壁纸图片的解码 | `DlgCtxOf DlgControl DlgButton PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal LoadWall` |
 | 31 | 设置页 | L5 | 非模态设置页的创建、高级选项展开、绘制和状态刷新 | `CreateSettingsDialog CreateSettingsPage ToggleAdvanced CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings RefreshStepValues` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
@@ -120,7 +120,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 数据收尾 | 条目/分组数据变更 | `SyncAndSave` |
 | `s_tray` / `s_traySize` | 托盘 | `TrayAdd` 注册，`TrayRemove` 释放。图标、尺寸、提示在 Shell 成功后更新，失败可重试。按钮绘制、点击和悬停共用 `TrayAvailable` |
 | 托盘/热键/自启 | 托盘 / 热键 / 自启 | `TrayAdd/Remove`、`ApplyHotkey`、`SetAutostart` |
-| `g_wall` / `g_wallShow` / `g_wallBmp` | 设置页 / 整窗绘制 | `SetWallShow()` 改比例并落盘，`LoadWall()` 解码与缓存，`PaintWall()` 只读。换图、换主题、改比例走同一条重建路径 |
+| `g_wall` / `g_wallShow` / `g_wallBmp` | 设置页 / 整窗绘制 | `SetWallShow()` 改比例并落盘，`LoadWall()` 解码并丢合成缓存，`PaintWall()` 按尺寸/透出度/底色复用合成层。换图与改尺寸丢缓存，换主题或改比例按 key 重建 |
 
 ### 3.1 全局状态清单（按声明所在的段）
 

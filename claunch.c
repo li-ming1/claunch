@@ -466,6 +466,7 @@ typedef struct {
 // 形状，所以全部集中在这一个段——想知道某个后面的段被谁提前使上，只读这里
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetText 在定义之前用（有空路径就取名的兜底）
 static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒首绘重建
+static void DropWallCache(void);      // 壁纸合成缓存释放（双缓冲/壁纸源变更时）
 static void ApplyAlpha(void);
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
@@ -4094,6 +4095,7 @@ static void PaintTitleButtons(HDC dc)
 // 首绘/尺寸变化时惰性重建（OnSize 必重建保尺寸配对，OnPaint 兜底）
 static void ReleaseMemBuffer(void)
 {
+    DropWallCache();
     if (g_memDC) { DeleteDC(g_memDC); g_memDC = NULL; }
     if (g_memBmp) { DeleteObject(g_memBmp); g_memBmp = NULL; }
 }
@@ -4310,9 +4312,36 @@ static PFN_AlphaBlend AlphaBlendProc(void)
     return (PFN_AlphaBlend)p;
 }
 
-static HDC s_veilDC;             // 1x1 纯色位图：每帧一次 SetPixel 的代价可以忽略
+static HDC s_veilDC;             // 1x1 纯色纱罩：合成壁纸缓存时铺满整块
 
-static void PaintWall(HDC dc)
+// 壁纸+纱罩合成缓存：窗口内容每帧重画，但底板（缩放后的壁纸与半透明纱罩）只在
+// 尺寸/透出度/主题底色变化时重算。拖动透出条或透明渐变时，省掉每帧 StretchBlt 和 AlphaBlend
+static HDC     s_wallCacheDC;
+static HBITMAP s_wallCacheBmp;
+static int     s_wallCacheShow;
+static COLORREF s_wallCacheBG;
+
+static void DropWallCache(void)
+{
+    if (s_wallCacheDC) { DeleteDC(s_wallCacheDC); s_wallCacheDC = NULL; }
+    if (s_wallCacheBmp) { DeleteObject(s_wallCacheBmp); s_wallCacheBmp = NULL; }
+}
+
+static BOOL BuildWallCache(void)
+{
+    HDC scr = GetDC(g_hwnd);
+    HDC dc = CreateCompatibleDC(scr);
+    HBITMAP bmp = CreateCompatibleBitmap(scr, g_cw, g_ch);
+    ReleaseDC(g_hwnd, scr);
+    if (!dc || !bmp) { if (dc) DeleteDC(dc); if (bmp) DeleteObject(bmp); return FALSE; }
+    SelectObject(dc, bmp);
+    s_wallCacheDC = dc;
+    s_wallCacheBmp = bmp;
+    s_wallCacheShow = -1;
+    return TRUE;
+}
+
+static void DrawWall(HDC dc)
 {
     // PaintWindow 已先填底色：透出 0% 时无需缩放壁纸或创建纱罩 DC。
     if (!g_wallBmp || g_cw <= 0 || g_ch <= 0 || g_wallShow <= 0) return;
@@ -4340,6 +4369,18 @@ static void PaintWall(HDC dc)
     SetPixelV(s_veilDC, 0, 0, C_BG);
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, (BYTE)((100 - g_wallShow) * 255 / 100), 0 };
     blend(dc, 0, 0, g_cw, g_ch, s_veilDC, 0, 0, 1, 1, bf);
+}
+
+static void PaintWall(HDC dc)
+{
+    if (!g_wallBmp || g_wallShow <= 0) return;   // 0 尺寸时 Build 必败，交 DrawWall 的尺寸门槛拦下
+    if (!s_wallCacheDC && !BuildWallCache()) { DrawWall(dc); return; }   // 建不起缓存：直绘兜底
+    if (s_wallCacheShow != g_wallShow || s_wallCacheBG != C_BG) {
+        DrawWall(s_wallCacheDC);
+        s_wallCacheShow = g_wallShow;
+        s_wallCacheBG = C_BG;
+    }
+    BitBlt(dc, 0, 0, g_cw, g_ch, s_wallCacheDC, 0, 0, SRCCOPY);
 }
 
 // clip = 双缓冲路径的更新区（就是 memDC 当前的裁剪区，WM_PAINT 直接传入，
@@ -4425,6 +4466,7 @@ static FARPROC GpProc(const char *name)
 // 按 g_wall 重新解码；空路径 = 清掉壁纸（算成功）。失败时不留下半张图
 static BOOL LoadWall(void)
 {
+    DropWallCache();
     if (g_wallDC) { DeleteDC(g_wallDC); g_wallDC = NULL; }
     if (g_wallBmp) { DeleteObject(g_wallBmp); g_wallBmp = NULL; }
     g_wallW = g_wallH = 0;
