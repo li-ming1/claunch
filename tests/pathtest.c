@@ -50,10 +50,14 @@ int wmain(void)
 
     // 装不下：原样返回（宁可没解析，也不截断成另一个路径）
     {
-        WCHAR tiny[10];
+        // Eq 走 wcscmp，比较的缓冲区必须自带终止符：tiny 只给 AbsPath 10 个槽位，
+        // 第 11 个留给 '\0'。否则读到的是栈上的垃圾——CI 上 10 个 Z 之后恰好是 '?'、
+        // 本地是 0，同一份代码两种结果（git 提交后的首轮 CI 就是这么红的）。
+        WCHAR tiny[11];
         for (int i = 0; i < 10; i++) tiny[i] = 0x5A;
+        tiny[10] = 0;
         Base(L"C:\\app\\");
-        Eq(AbsPath(L"tool.lnk", tiny, ACNT(tiny)), L"tool.lnk", L"装不下：原样返回");
+        Eq(AbsPath(L"tool.lnk", tiny, ACNT(tiny) - 1), L"tool.lnk", L"装不下：原样返回");
         Eq(tiny, L"ZZZZZZZZZZ", L"装不下：out 未被写");
     }
 
