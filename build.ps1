@@ -52,7 +52,7 @@ $asmLog = Invoke-BuildStep ml64.exe @('/nologo', '/c', '/Fo', 'claunch_chkstk.ob
 $compile = @('/nologo', '/std:c11', '/W4', '/O1', '/utf-8', '/D', 'CLAUNCH_NOCRT')
 $link = @(
     '/GS', '/GL', '/Zi', 'claunch.c', '/link', '/NODEFAULTLIB', '/ENTRY:wWinMainCRTStartup', '/SUBSYSTEM:WINDOWS',
-    '/LTCG', '/OPT:REF', '/OPT:ICF', '/MAP', '/OUT:claunch.exe', '/MANIFEST:EMBED', '/MANIFESTINPUT:claunch.manifest',
+    '/LTCG', '/OPT:REF', '/OPT:ICF', '/NOCOFFGRPINFO', '/EMITVOLATILEMETADATA:NO', '/PDBALTPATH:claunch.pdb', '/MAP', '/OUT:claunch.exe', '/MANIFEST:EMBED', '/MANIFESTINPUT:claunch.manifest',
     'claunch_chkstk.obj', 'kernel32.lib', 'user32.lib', 'shell32.lib', 'gdi32.lib', 'imm32.lib', 'advapi32.lib', 'ole32.lib'
 )
 $log = Invoke-BuildStep cl.exe ($compile + $link) @('claunch.exe', 'claunch.map', 'claunch.pdb')

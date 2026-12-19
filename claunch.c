@@ -467,6 +467,7 @@ typedef struct {
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetText 在定义之前用（有空路径就取名的兜底）
 static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒首绘重建
 static void DropWallCache(void);      // 壁纸合成缓存释放（双缓冲/壁纸源变更时）
+static void DropLabelCache(void);     // 标签贴片缓存释放（隐藏/缩放时）
 static void ApplyAlpha(void);
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
@@ -4096,6 +4097,7 @@ static void PaintTitleButtons(HDC dc)
 static void ReleaseMemBuffer(void)
 {
     DropWallCache();
+    DropLabelCache();
     if (g_memDC) { DeleteDC(g_memDC); g_memDC = NULL; }
     if (g_memBmp) { DeleteObject(g_memBmp); g_memBmp = NULL; }
 }
@@ -4227,6 +4229,67 @@ static void PaintEmptyGuide(HDC dc)
     DrawText1(dc, g_font, help, tip, C_DIM, DT_CENTER);
 }
 
+// 标签贴片缓存：网格重绘的主要 CPU 开销是每格 DrawTextW。把（底色+圆角卡片+文字）
+// 做成按条目下标直映射的贴片，滚动、局部重绘、悬停复原都整块 BitBlt。命中校验文字
+// 与全部配色，改名/换主题不会串图；壁纸底随格位移动而变，壁纸可见时绕过。
+#define LBL_N 512                   // 标签贴片直映槽数：序号 & 511；整张 2×256 位图，滚动换帧不重排字
+                                          // 同余序号同屏会互相顶替：只回退重建，正确性不受影响
+
+typedef struct {
+    WCHAR    text[48];
+    COLORREF bg, fg, cell;
+    UINT32   gen;
+    BOOL     lines;
+} LblTile;
+
+static LblTile s_lbl[LBL_N];
+static HDC     s_lblDC;
+static HBITMAP s_lblBmp;
+static int     s_lblW, s_lblH;
+static RECT    s_lblRc;
+static UINT32  s_lblGen;              // 丢缓存/改尺寸即换代，旧贴片自然失效
+
+__declspec(noinline) static void DropLabelCache(void)
+{
+    if (s_lblDC) { DeleteDC(s_lblDC); s_lblDC = NULL; }
+    if (s_lblBmp) { DeleteObject(s_lblBmp); s_lblBmp = NULL; }
+    s_lblW = s_lblH = 0;
+    ++s_lblGen;
+}
+
+// 贴片只在无壁纸整窗重绘时落成：从已画好的底+卡片+文字带切出，命中路径只 BitBlt。
+// 壁纸底随格位移动而变、局部裁剪区外是旧像素，两者都不采。
+__declspec(noinline) static BOOL LabelTile(HDC dc, int ii, const RECT *lr,
+                                         const WCHAR *txt, BOOL allow)
+{
+    LblTile *e = &s_lbl[ii & (LBL_N - 1)];
+    int w = lr->right - lr->left, h = lr->bottom - lr->top;
+    int tx = (ii & 1) * w, ty = ((ii & (LBL_N - 1)) >> 1) * h;
+    if (!(s_lblDC && s_lblW == w && s_lblH == h && e->gen == s_lblGen &&
+          e->lines == g_gridLines && e->bg == C_BG && e->fg == C_TEXT &&
+          e->cell == C_CELL && !wcmp_(e->text, txt))) {
+        if (!allow) return FALSE;
+        if (!s_lblDC || s_lblW != w || s_lblH != h) {
+            DropLabelCache();
+            s_lblDC = CreateCompatibleDC(dc);
+            s_lblBmp = CreateCompatibleBitmap(dc, w * 2, h * (LBL_N / 2));
+            if (!s_lblDC || !s_lblBmp) { DropLabelCache(); return FALSE; }
+            SelectObject(s_lblDC, s_lblBmp);
+            s_lblW = w; s_lblH = h;
+        }
+        s_lblRc.left = tx; s_lblRc.top = ty;
+        s_lblRc.right = tx + w; s_lblRc.bottom = ty + h;
+        BitBlt(s_lblDC, tx, ty, w, h, dc, lr->left, lr->top, SRCCOPY);
+        DrawText1(s_lblDC, g_font, s_lblRc, txt, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
+        wcpy(e->text, ACNT(e->text), txt);
+        e->bg = C_BG; e->fg = C_TEXT; e->cell = C_CELL;
+        e->lines = g_gridLines;
+        e->gen = s_lblGen;
+    }
+    BitBlt(dc, lr->left, lr->top, w, h, s_lblDC, tx, ty, SRCCOPY);
+    return TRUE;
+}
+
 static void PaintGrid(HDC dc, const RECT *clip)
 {
     if (ShowEmptyGuide()) {
@@ -4247,6 +4310,9 @@ static void PaintGrid(HDC dc, const RECT *clip)
     // 例外：手写字体/颜色四件套——密集绘制路径不为每个格子加一次 SelectObject。
     // 它只在格子标签这一处，与不变量 16 的其它点等价
     SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
+    BOOL allow = !(g_wallBmp && g_wallShow > 0) &&
+                 (!clip || (clip->left <= 0 && clip->top <= 0 &&
+                            clip->right >= g_cw && clip->bottom >= g_ch));
     RECT hit;
     for (int row = g_scroll / RowPitch(); row * g_cols < SlotLimit(); row++) {
         int y = RowTop(row);
@@ -4285,9 +4351,11 @@ static void PaintGrid(HDC dc, const RECT *clip)
             RECT lr = { x + lblIn, y + g_cell - lblTop,
                         x + g_cell - lblIn, y + g_cell - lblBot };
             // 例外：格子标签也手写四件套——每格一次 SelectObject 不值得，文字色循环外已设
-            if (!clip || IntersectRect(&hit, &lr, clip))
-                DrawTextW(dc, g_items[ii].name, -1, &lr,
-                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if (!clip || IntersectRect(&hit, &lr, clip)) {
+                if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name, allow))
+                    DrawTextW(dc, g_items[ii].name, -1, &lr,
+                              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            }
         }
     }
     SelectObject(dc, ob); SelectObject(dc, op);
@@ -5418,7 +5486,7 @@ static void ShowAppearanceDialog(HWND owner)
         n++;
     }
     if (n + 1 > DLG_MAX_FIELDS) {     // +1 = 不透明度那一行
-        Notify(L"外观设置：颜色项超过对话框能放下的行数（要加颜色得先改 DLG_MAX_FIELDS）");
+        Notify(L"外观设置：颜色项超出对话框行数");
         return;
     }
     int iOpacity = n;
