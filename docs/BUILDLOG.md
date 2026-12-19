@@ -2,7 +2,7 @@ R148 壁纸与「背景透出」滑杆：体积 100,864 → 99,328 字节（拼�
 
 - 设置页新增三个控件：`IDS_WALL`（选图，`PickPath` 后 GDI+ 解码并按不超过 1600 px 缓存）、
   `IDS_WALL_SHOW`（自绘滑杆 0~100 调「背景透出」）、`IDS_WALL_CLEAR`（回到纯色）。落盘
-  `[settings] Wall=` / `WallShow=`，默认 0 / 60。整窗绘制先 `StretchBlt` 切边铺底，再 `AlphaBlend`
+  `[Theme] Wall=` / `WallShow=`，默认无图 / 45。整窗绘制先 `StretchBlt` 切边铺底，再 `AlphaBlend`
   盖一层主题色沙罩（msimg32 惰性加载，不进 IAT）。壁纸不可用时只填纯色，不算失败。
 - 「高级设置」展开/收起的频闪：旧实现逐个 `ShowWindow` 后让系统自己重画整页。改成先 `WM_SETREDRAW`
   暂停、再一次性 `RedrawWindow(RDW_INVALIDATE | RDW_ALLCHILDREN)`。

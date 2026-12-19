@@ -30,6 +30,10 @@ The build combines `claunch.c` and an assembly stub into one executable that imp
   type-to-search across groups (prefix > word-start > substring > pinyin initials, `jsb` → Notepad),
   Ctrl+C/V to copy/paste the hovered cell, Ctrl+Z to undo a delete/clear/group-removal/overwrite
   and Ctrl+Y to redo it, Esc to clear the search box.
+- **Wallpaper**: pick an image in Settings to sit behind the panel (cached with its long edge
+  scaled to 1600 px); the “背景透出” (background show-through) slider blends it with the theme
+  colour from 0–100% (default 45), and “清除” (Clear) returns to a solid background. The choice
+  is stored in the config and survives restarts.
 - **Silent start**: goes straight to the tray; stale-item cleanup is deferred to the first wake;
   run-at-startup writes to HKCU Run. Launching a second instance (arguments ignored) simply
   wakes the panel and exits — usable as a wake shortcut for the taskbar or scripts.
@@ -44,6 +48,11 @@ This is what the project actually optimizes for. All figures are measured:
 | Panel visible | 31–33 | ~11 MB | 2.5 MB |
 
 The R148 x64 build measures 99,328 bytes (97 KiB). `dumpbin /dependents` shows no CRT DLL.
+
+With a wallpaper set, waking also keeps one bitmap whose long edge is at most 1600 px resident
+(up to ~10 MB of private commit; an unscaled 4000 px original would have taken 64 MB) and loads
+`gdiplus.dll` to decode the image — both only when a wallpaper is actually configured, so a
+process without one matches the table above. Clearing the wallpaper releases the bitmap.
 
 > Note: `Total WS` includes shared image pages (the shared pages of system DLLs pulled in on
 > wake); Task Manager's "Memory" column shows the **private working set**, which excludes them.
@@ -136,7 +145,7 @@ the config). Keys:
 | `Cell=<40..160>` | Base cell size (the value remembered by Ctrl+wheel) |
 | `[Groups] G0…` | Group names; indices must be contiguous from 0 |
 | `[Items] I0…` | Items, five fields: `name\|path\|group\|args\|tooltip` (last three optional) |
-| `[Theme]` section | Appearance: `Preset=dark/light/custom`, `Alpha=30..100` (opacity), `GridLines=0/1` (0 for compact mode, 1 for the grid), plus 16 color keys `Bg`/`Side`/`Cell`/`CellHi`/`Line`/`Accent`/`Accel`/`Text`/`Dim`/`Panel`/`Shadow`/`SideSel`/`Bad`/`Close`/`ClosePr`/`BtnPr` (`RRGGBB`, overriding the preset's same-named fields) |
+| `[Theme]` section | Appearance: `Preset=dark/light/custom`, `Alpha=30..100` (opacity), `GridLines=0/1` (0 for compact mode, 1 for the grid), `Wall=<image path>`, `WallShow=0..100` (background show-through, default 45 — higher shows more of the image), plus 16 color keys `Bg`/`Side`/`Cell`/`CellHi`/`Line`/`Accent`/`Accel`/`Text`/`Dim`/`Panel`/`Shadow`/`SideSel`/`Bad`/`Close`/`ClosePr`/`BtnPr` (`RRGGBB`, overriding the preset's same-named fields) |
 
 ## License
 
