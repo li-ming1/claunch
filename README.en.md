@@ -6,6 +6,10 @@ A single-file, zero third-party-dependency, zero C-runtime Windows desktop grid 
 
 The build combines `claunch.c` and an assembly stub into one executable that imports only seven Windows system DLLs.
 
+<p align="center">
+  <img src="docs/screenshot.webp" alt="The claunch panel: wallpaper, search field, group row and cell grid" width="720">
+</p>
+
 ## Features
 
 - **Dense grid**: square slot model. Drag-and-drop swaps with the target cell, clearing a cell

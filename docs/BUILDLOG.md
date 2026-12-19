@@ -4,6 +4,8 @@ R148 壁纸与「背景透出」滑杆：体积 100,864 → 99,328 字节（拼�
   `IDS_WALL_SHOW`（自绘滑杆 0~100 调「背景透出」）、`IDS_WALL_CLEAR`（回到纯色）。落盘
   `[Theme] Wall=` / `WallShow=`，默认无图 / 45。整窗绘制先 `StretchBlt` 切边铺底，再 `AlphaBlend`
   盖一层主题色沙罩（msimg32 惰性加载，不进 IAT）。壁纸不可用时只填纯色，不算失败。
+- 文档：README 中英文补壁纸特性、`Wall`/`WallShow` 键与壁纸位图/`gdiplus` 的内存说明；
+  新增 `docs/screenshot.webp`（923×665，25 KB q82 WebP，原图 291 KB PNG）作为 README 截图。
 - 「高级设置」展开/收起的频闪：旧实现逐个 `ShowWindow` 后让系统自己重画整页。改成先 `WM_SETREDRAW`
   暂停、再一次性 `RedrawWindow(RDW_INVALIDATE | RDW_ALLCHILDREN)`。
 - 体积：本轮功能净增 4,096 B（96,768 → 100,864），越过 100,000。最大的只读数据不是代码而是

@@ -6,6 +6,10 @@
 
 由 `claunch.c` 和一个汇编桩编译成单个可执行文件，导入表中仅有 7 个系统 DLL。
 
+<p align="center">
+  <img src="docs/screenshot.webp" alt="claunch 面板：背景壁纸、搜索框、分组行与格子区" width="720">
+</p>
+
 ## 特性
 
 - **密集格子**：正方形槽位模型。拖放即与落点互换、清空不挪其他格、可插入/删除格子、
