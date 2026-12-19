@@ -55,11 +55,11 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 6 | 工具 | L1 | DPI 换算、有界字符串与比较 | `wcpy wcat SplitField SameTextI`、`S_ ACNT`、`LowW` |
 | 7 | 格式化 | L1 | 自备 `printf` 子集（含 ini 行）+ 各域的唯一钳制/校验谓词 | `wfmt wfmtv wNum wStr wToI wScanU2 ClampCellBase ClampOpacity IconSize HotkeyOk IsModVk EscField UnescField FindTextI IsSepW`、`wScanI4 ClampGroup HotkeyRisky` |
 | 8 | 拼音首字母 | L1 | 中文搜索的拼音首字母映射（`Py*` 专指拼音，`Pin*` 专指置顶） | `PyMapInit PyInitial NameInitials MatchScore` |
-| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt GridSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH SidebarViewH GroupAddRect GroupVisible RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView IsBlank EmptyView ShowEmptyGuide GuideAction GuideButtonRect SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
+| 9 | 布局 | L2 | 格子/侧栏/滚动条的几何与命中 | `UpdateCell Rows ColX CellRect SlotAt AddSlotAt GridSlotAt CellAt InSidebar InGridArea DropGroupAt ScrollMax ClampScroll ScrollTo SidebarContentH SidebarViewH GroupAddRect GroupVisible RememberGroupScroll RestoreGroupView SwitchGroup`、`AlignScrolls UpdateBtnRects RowPitch RowTop ViewDirty ViewCount ItemAtView BuildSearchView IsBlank EmptyView ShowEmptyGuide GuideAction GuideButtonRect SlotLimit NavigationTarget ScrollCellIntoView ClampGrpScroll GroupRect GroupAt InGridColumn BtnAt` |
 | 10 | .lnk 解析 | L2 | MS-SHLLINK 的目标、图标、参数、工作目录 | `LnkInfo ParseLnk ParseLnkBuf LnkPutW LnkPutA` |
-| 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathCheckable HasExt IsVirtualPath` |
+| 11 | 相对路径 | L2 | 便携路径、虚拟项和文件系统检查边界 | `SelfPath AbsPath MakeRelative PathDriveType PathCheckable HasExt IsVirtualPath` |
 | 12 | 图标 | L3 | 图标获取、状态刷新与缓存生命周期 | `IconFor DropIcon DropAllIcons EnsureIcon RefreshVirtualIcons`、`CanvasBegin CanvasEnd` |
-| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw ItemSetText ItemSetGroup RemoveItemAt GroupSetName AddGroup DefaultGroup TargetGroup`、`NameFromPath` |
+| 13 | 条目与分组 | L3 | 条目的增删改与分组归属 | `AddItemRaw ItemSetText ItemSetGroup RemoveItems GroupSetName AddGroup DefaultGroup TargetGroup`、`NameFromPath` |
 | 14 | 分组视图 | L4 | 分组切换、投影刷新与变更提交 | `SelectGroup RefreshGroupView SyncAndSave` |
 | 15 | 撤销 | L4 | 快照式撤销栈（5 层） | `UndoCmd UndoPush UndoPop`、`RedoCmd` |
 | 16 | 槽位操作 | L4 | 视图槽位的插入、清空、删除、按名称整理与收尾 | `ReserveSlot SwapSlots InsertSlotAt ClearSlotAt DeleteSlotAt PruneInvalidItems DeleteGroup MoveGroup MoveItemToGroup SortGroupByName NotifyItemsFull`、`SlotOpRefresh SweepCmd` |
@@ -68,7 +68,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 19 | 配置 | L4 | ini 语义：加载、保存、落盘失败语义、调色板键表。`[Items]`/`[Groups]` 键里的序号只当标签（断号/乱号仍全收，写回时修成连续） | `LoadConfig WriteConfig SaveConfig PaletteField kPalKeys PresetPalette`、`RgbToHex ParseHexColor` |
 | 20 | 剪贴板 | L4 | 格子复制/粘贴（私有格式 + 文本兜底） | `ClipSet ClipGet PasteItem`、`ItemToClip` |
 | 21 | 窗口定位 | L2 | 工作区、矩形约束与前台激活 | `ForceForeground WorkAreaAt FitRectToWorkArea PlacePanel ClampToWorkArea MoveToPoint` |
-| 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel`、`ShowDocked CloseToTray TrimWS SettleDocked` |
+| 22 | 显示/隐藏 | L5 | 唤醒、淡入淡出、自动隐藏、贴边停靠 | `ShowLauncher BeginHide StepFade StepHeartbeat ShowPanel WakePrune`、`ShowDocked CloseToTray TrimWS SettleDocked` |
 | 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme IsDarkColor MixColor PaletteDerive` |
 | 24 | 悬停文字 | L3 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 25 | 悬停与搜索刷新 | L3 | 悬停目标、标题、搜索结果和滚动位置的刷新 | `RefreshHoverView ClearFilter RefreshHoverSpots ApplyFilter` |
@@ -87,7 +87,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 38 | 菜单 | L5 | 四个右键菜单的构建与分派 | `NewGroup PickFileAt PopupAt ShowCellMenu ShowGroupMenu ShowTitleMenu TrayShowMenu`、`RunCommand`。空白格菜单和空组按钮共用多选入口，整批检查后一次提交 |
 | 39 | 全局双击唤醒 | L6 | 鼠标钩子 + 桌面图标命中 | `HookThread MouseProc HookButtonDown HookDragWake HookEdgeWake HookWheel IsDesktopPoint DragIsStill` |
 | 40 | 唤醒快捷键 | L2 | 快捷键的注册/更换与可读名 | `ApplyHotkey HotkeyName ModsName` |
-| 41 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown`、`OnSize OnNcHitTest OnDpiChanged InternalDragScroll OnMouseLeave OnLButtonDown OnLButtonUp OnCaptureLost OnRButtonUp OnWheel OnChar` |
+| 41 | 窗口过程：消息处理 | L6 | 主窗口每条消息一个小函数 | `OnCreate OnPaint OnMouseMove OnKeyDown IsAutoRepeatLaunchKey`、`OnSize OnNcHitTest OnDpiChanged InternalDragScroll OnMouseLeave OnLButtonDown OnLButtonUp OnCaptureLost OnRButtonUp OnWheel OnChar` |
 | 42 | 拖放 | L6 | WM_DROPFILES 与 OLE 共用落位逻辑，整批写入后检查目标组的重复路径 | `DropBegin DropApply DropFinish SuspendDropFilter RestoreDropFilter`、`HandleDroppedFiles OnDropFiles` |
 | 43 | OLE 拖放 | L6 | shell 项 PIDL → 落位的解析与目标解析 | `HandleShellIdList DtDrop`、`OleUpdateOver OleClearOver` |
 | 44 | OLE 生命周期 | L5 | 主窗 OLE 延迟注册、撤销注册与释放 | `InitOleDrop CloseOleDrop` |
@@ -207,10 +207,10 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     里做（带显示命令的 `ShowWindow(g_hwnd, …)` 与 `StartFadeIn()` 都只许在那里出现）。
     热键/贴边/拖放兜底/钩子四条唤醒路径曾各写一遍，唆一条就是「面板弹出来三秒后
     自己消失」；`SW_HIDE` 不在此列（隐藏另有出口）。cmd 的差异由调用方就近写理由。
-    唤醒**前置**同理收在同一个函数：`HotkeyRetry()`（被占时自愈）、`InitOleDrop(g_hwnd)`
-    （先注册拖放目标再显示）、`WakePrune()`（失效清理，排在最后——它可能 `SaveConfig`）。
-    三条都是幂等的，各路径自带一份的代价不是多跑一次，而是**某条路径漏写**：拖放/钩子
-    唤醒曾经不注册 OLE 目标，首次由它们唤醒时面板接不住拖放。
+    显示前置同理收在同一个函数：`HotkeyRetry()`（被占时自愈）和 `InitOleDrop(g_hwnd)`
+    （先注册拖放目标再显示）。静默启动遗留的失效项由可见面板的 `StepHeartbeat()` 延后清理，
+    等淡入结束、设置页/菜单/拖放和鼠标手势空闲后再扫盘。这样首次绘制和正在进行的手势都不受
+    文件系统检查影响；发生删除时复用 `SyncAndSave()` 刷新悬停提示、托盘和配置。
 21. 第 4 节的规则编号与 `docs/invariants.ps1` 中的检查双向对应。先检查重号，再核对子判据。
     `docs/invnums.ps1` 读取脚本编号，子判据（`10a` 一类）按主编号归并。
 22. 术语表与代码同步：`docs/GLOSSARY.md` 反引号里的标识符必须在代码里真实存在。

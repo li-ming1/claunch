@@ -14,6 +14,56 @@ static void Chk(BOOL c, const char *what)
     if (!c) { printf("FAIL %s\n", what); fflush(stdout); g_fail = 1; }
 }
 
+// 壁纸透出端点是绘制热路径：0% 保留已填充的底色，100% 不创建纱罩 DC。
+static void TestWallEndpoints(void)
+{
+    HDC screen = GetDC(g_hwnd);
+    HDC source = screen ? CreateCompatibleDC(screen) : NULL;
+    HDC target = screen ? CreateCompatibleDC(screen) : NULL;
+    HBITMAP wall = screen ? CreateCompatibleBitmap(screen, 1, 1) : NULL;
+    HBITMAP back = screen ? CreateCompatibleBitmap(screen, 1, 1) : NULL;
+    HGDIOBJ oldSource = source && wall ? SelectObject(source, wall) : NULL;
+    HGDIOBJ oldTarget = target && back ? SelectObject(target, back) : NULL;
+    if (!screen || !source || !target || !wall || !back || !oldSource || oldSource == HGDI_ERROR ||
+        !oldTarget || oldTarget == HGDI_ERROR) {
+        Chk(FALSE, "壁纸端点探针分配 GDI 资源失败");
+        goto done;
+    }
+
+    HDC savedWallDC = g_wallDC;
+    HBITMAP savedWallBmp = g_wallBmp;
+    int savedWallW = g_wallW, savedWallH = g_wallH;
+    int savedWallShow = g_wallShow, savedW = g_cw, savedH = g_ch;
+    HDC savedVeilDC = s_veilDC;
+    g_wallDC = source; g_wallBmp = wall; g_wallW = g_wallH = 1;
+    g_cw = g_ch = 1;
+    SetPixelV(source, 0, 0, RGB(45, 90, 180));
+
+    g_wallShow = 0;
+    SetPixelV(target, 0, 0, C_BG);
+    PaintWall(target);
+    Chk(GetPixel(target, 0, 0) == C_BG, "壁纸透出 0% 改变了已填充的底色");
+    Chk(s_veilDC == savedVeilDC, "壁纸透出 0% 创建了纱罩 DC");
+
+    g_wallShow = 100;
+    PaintWall(target);
+    Chk(GetPixel(target, 0, 0) == RGB(45, 90, 180), "壁纸透出 100% 覆盖了原图颜色");
+    Chk(s_veilDC == savedVeilDC, "壁纸透出 100% 创建了无用的纱罩 DC");
+
+    g_wallDC = savedWallDC; g_wallBmp = savedWallBmp;
+    g_wallW = savedWallW; g_wallH = savedWallH;
+    g_wallShow = savedWallShow; g_cw = savedW; g_ch = savedH;
+
+done:
+    if (source && oldSource && oldSource != HGDI_ERROR) SelectObject(source, oldSource);
+    if (target && oldTarget && oldTarget != HGDI_ERROR) SelectObject(target, oldTarget);
+    if (wall) DeleteObject(wall);
+    if (back) DeleteObject(back);
+    if (source) DeleteDC(source);
+    if (target) DeleteDC(target);
+    if (screen) ReleaseDC(g_hwnd, screen);
+}
+
 // 建窗时可能已有普通消息排队，按产品顺序派发直到看到退出或读取错误。
 static int ReadUntilQuit(MSG *msg)
 {
@@ -257,6 +307,7 @@ int main(void)
     WndProc(w, WM_SIZE, SIZE_RESTORED, MAKELPARAM(rc.right, rc.bottom));
     Chk(g_scroll >= 0 && g_scroll <= ScrollMax(), "WM_SIZE 后滚位出界");
     Chk(RowPitch() <= 0 || g_scroll % RowPitch() == 0, "WM_SIZE 后滚位没对齐行高");
+    Chk(!g_memDC && !g_memBmp, "隐藏窗口收到 WM_SIZE 就分配了整窗缓冲");
 
     // 5) 心跳/动画：连发六拍，滚位与视图不能被定时器推到非法态
     for (int i = 0; i < 6; i++) WndProc(w, WM_TIMER, 0, 0);
@@ -269,6 +320,103 @@ int main(void)
     LRESULT er = WndProc(w, WM_ERASEBKGND, (WPARAM)dc, 0);
     ReleaseDC(w, dc);
     Chk(er != 0, "WM_ERASEBKGND 没声称擦过背景（每帧闪一下系统底色）");
+    TestWallEndpoints();
+
+    // 唤醒清理等淡入结束和当前手势收尾后再做，清理后要同步刷新悬停和落盘。
+    {
+        Item saved[2] = { g_items[0], g_items[1] };
+        int savedItems = g_nItems, savedUndo = g_undoN;
+        BOOL savedDirty = g_cfgDirty, savedNeedPrune = g_needPrune;
+        int savedHover = g_hoverCell;
+        BOOL savedHoverActive = g_hoverActive;
+        WCHAR savedHoverText[ACNT(g_hoverText)];
+        wcpy(savedHoverText, ACNT(savedHoverText), g_hoverText);
+
+        g_nItems = 2;
+        ZeroMemory(g_items, 2 * sizeof(g_items[0]));
+        wcpy(g_items[0].name, ACNT(g_items[0].name), L"死项");
+        wcpy(g_items[0].path, ACNT(g_items[0].path), L"C:\\_claunch_wake_prune_missing_.exe");
+        g_items[0].group = 0;
+        wcpy(g_items[1].name, ACNT(g_items[1].name), L"活项");
+        wcpy(g_items[1].path, ACNT(g_items[1].path), L"C:\\Windows\\notepad.exe");
+        g_items[1].group = 0;
+        g_filter[0] = 0;
+        g_hoverCell = 0;
+        g_hoverGroup = -1;
+        g_hoverBtn = 0;
+        g_hoverActive = FALSE;
+        UpdateHoverText();
+        g_cfgDirty = FALSE;
+        g_needPrune = TRUE;
+        g_pressCell = 0;
+        g_pressGroup = -1;
+        g_dragging = FALSE;
+        g_extDrag = FALSE;
+        g_menuOpen = FALSE;
+        g_dlgOpen = FALSE;
+        g_pinned = FALSE;
+        g_fadeDir = 0;
+        DeleteFileW(g_ini);
+
+        WndProc(w, WM_TIMER, TIMER_HIDE, 0);
+        Chk(g_nItems == 2 && g_needPrune, "按下格子时唤醒清理改动了槽位");
+        Chk(g_undoN == savedUndo, "按下格子时唤醒清理写入了撤销记录");
+
+        g_pressCell = -1;
+        g_extDrag = TRUE;
+        WndProc(w, WM_TIMER, TIMER_HIDE, 0);
+        Chk(g_nItems == 2 && g_needPrune, "外部拖放期间唤醒清理改动了槽位");
+
+        g_extDrag = FALSE;
+        g_menuOpen = TRUE;
+        WndProc(w, WM_TIMER, TIMER_HIDE, 0);
+        Chk(g_nItems == 2 && g_needPrune, "菜单期间唤醒清理改动了槽位");
+
+        g_menuOpen = FALSE;
+        g_dlgOpen = TRUE;
+        WndProc(w, WM_TIMER, TIMER_HIDE, 0);
+        Chk(g_nItems == 2 && g_needPrune, "对话框期间唤醒清理改动了槽位");
+
+        g_dlgOpen = FALSE;
+        g_hoverCell = 0;
+        g_pressCell = -1;
+        g_needPrune = TRUE;
+        WndProc(w, WM_TIMER, TIMER_HIDE, 0);
+        Chk(g_nItems == 1 && !wcmp_(g_items[0].name, L"活项"), "空闲心跳没有移除失效项");
+        Chk(!g_needPrune && GetFileAttributesW(g_ini) != INVALID_FILE_ATTRIBUTES,
+            "完成清理后没有清除标志并保存配置");
+        Chk(g_undoN == savedUndo + 1, "整批唤醒清理没有合并成一条撤销记录");
+        Chk(g_hoverActive && !wcmp_(g_hoverText, L"活项"), "清理后悬停文字仍指向失效项");
+        Chk(UndoPop() && g_nItems == 2 && !wcmp_(g_items[0].name, L"死项"), "一次撤销没有恢复整批清理");
+        Chk(RedoPop() && g_nItems == 1 && !wcmp_(g_items[0].name, L"活项"), "一次重做没有恢复清理结果");
+
+        DeleteFileW(g_ini);
+        int undoAfterPrune = g_undoN;
+        g_needPrune = TRUE;
+        WndProc(w, WM_TIMER, TIMER_HIDE, 0);
+        Chk(g_nItems == 1 && !g_needPrune && g_undoN == undoAfterPrune,
+            "没有失效项时没有完成无操作检查");
+        Chk(GetFileAttributesW(g_ini) == INVALID_FILE_ATTRIBUTES, "没有变化时不应重写配置");
+
+        ZeroMemory(g_items, 2 * sizeof(g_items[0]));
+        g_items[0] = saved[0];
+        g_items[1] = saved[1];
+        g_nItems = savedItems;
+        g_undoN = savedUndo;
+        g_cfgDirty = savedDirty;
+        g_needPrune = savedNeedPrune;
+        g_hoverCell = savedHover;
+        g_hoverActive = savedHoverActive;
+        wcpy(g_hoverText, ACNT(g_hoverText), savedHoverText);
+        g_pressCell = -1;
+        g_pressGroup = -1;
+        g_dragging = FALSE;
+        g_extDrag = FALSE;
+        g_menuOpen = FALSE;
+        g_dlgOpen = FALSE;
+        ViewDirty();
+        DeleteFileW(g_ini);
+    }
 
     DeleteFileW(g_ini);
     // 滚轮消息保留产生时的 Ctrl 标志。处理前松开 Ctrl 也得执行缩放。

@@ -219,6 +219,29 @@ int main(void)
         Chk(g_curGroup == 1 && g_scroll == want && g_scrollTo == want, "删组后没恢复接替组的滚位");
     }
 
+    // 批量删除中间分组后，后续的每组条目只移前一个组号。
+    SnapDropAll(g_undo, &g_undoN);
+    SnapDropAll(g_redo, &g_redoN);
+    g_nGroups = 4;
+    g_nItems = 4;
+    g_curGroup = 3;
+    for (int i = 0; i < g_nGroups; i++) wfmt(g_groups[i].name, ACNT(g_groups[i].name), L"组%d", i);
+    for (int i = 0; i < g_nItems; i++) {
+        ZeroMemory(&g_items[i], sizeof g_items[i]);
+        wfmt(g_items[i].path, ACNT(g_items[i].path), L"C:\\item%d.exe", i);
+        g_items[i].group = i;
+    }
+    ViewDirty();
+    DeleteGroup(1);
+    Chk(g_nGroups == 3 && g_nItems == 3, "删中间组没有一次删除整组条目");
+    Chk(g_items[0].group == 0 && g_items[1].group == 1 && g_items[2].group == 2,
+        "删中间组多减了一次后续条目的组号");
+    Chk(g_curGroup == 2, "删中间组没有同步调整当前组");
+    Chk(UndoPop() && g_nGroups == 4 && g_nItems == 4 &&
+        g_items[0].group == 0 && g_items[1].group == 1 &&
+        g_items[2].group == 2 && g_items[3].group == 3,
+        "撤销中间组删除没有恢复组号");
+
     DeleteFileW(g_ini);
     DestroyWindow(w);
     if (g_fail) { puts("== 有失败项 =="); return 1; }

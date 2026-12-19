@@ -40,6 +40,12 @@ int main(void)
 {
     SetupLayout();
 
+    // 物理按键的自动重复通过 lParam bit 30 标记：启动快捷键应忽略重复，方向导航仍可连按。
+    Chk(!IsAutoRepeatLaunchKey(VK_RETURN, 0x001C0001), "回车首次按下被误判为自动重复");
+    Chk(IsAutoRepeatLaunchKey(VK_RETURN, 0x401C0001), "回车自动重复没有在消息入口识别");
+    Chk(IsAutoRepeatLaunchKey('4', 0x40160001), "数字启动键自动重复没有在消息入口识别");
+    Chk(!IsAutoRepeatLaunchKey(VK_LEFT, 0xC04B0001), "方向键自动重复被过滤");
+
     // 1. 格子拖动中 Esc：取消拖动，且不启动淡出
     Reset();
     g_pressCell = 0; g_pressPt.x = 10; g_pressPt.y = g_titleH + 10; g_dragging = TRUE;

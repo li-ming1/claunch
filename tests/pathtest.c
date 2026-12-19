@@ -10,6 +10,27 @@
 #define UNICODE
 #define _UNICODE
 #define _CRT_SECURE_NO_WARNINGS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wchar.h>
+
+// 只模拟清理用的两个盘符，避免访问真实的可移动盘或网络共享。
+static UINT fixedChecks, removableChecks, fileChecks;
+static UINT WINAPI ProbeDriveType(LPCWSTR root)
+{
+    if (root[0] == L'X' || root[0] == L'x') { fixedChecks++; return DRIVE_FIXED; }
+    if (root[0] == L'Y') { removableChecks++; return DRIVE_REMOVABLE; }
+    return GetDriveTypeW(root);
+}
+
+static DWORD WINAPI ProbeAttributes(LPCWSTR path)
+{
+    fileChecks++;
+    return !wcscmp(path, L"X:\\keep") ? FILE_ATTRIBUTE_NORMAL : INVALID_FILE_ATTRIBUTES;
+}
+
+#define GetDriveTypeW ProbeDriveType
+#define GetFileAttributesW ProbeAttributes
 #include "../claunch.c"
 #include <stdio.h>
 
@@ -101,6 +122,27 @@ int wmain(void)
         if (!PathCheckable(L"tool.lnk"))                { g_bad++; printf("FAIL PathCheckable: 相对路径应可检查\n"); }
         if (!PathCheckable(L"C:\\"))                   { g_bad++; printf("FAIL PathCheckable: 本地盘应可检查\n"); }
     }
+
+    // 同一轮跨组、盘符大小写混用，下一轮必须重新判断盘符类型。
+    AddGroup(L"甲");
+    AddGroup(L"乙");
+    AddItemRaw(L"失效", L"X:\\gone", 0, NULL, NULL);
+    AddItemRaw(L"保留", L"X:\\keep", 1, NULL, NULL);
+    AddItemRaw(L"移动盘", L"Y:\\usb", 0, NULL, NULL);
+    AddItemRaw(L"失效", L"x:\\lost", 1, NULL, NULL);
+    AddItemRaw(L"", L"", 0, NULL, NULL);
+    AddItemRaw(L"共享", L"\\\\srv\\share", 1, NULL, NULL);
+    if (!PruneInvalidItems() || g_nItems != 4 || !IsBlank(2) || g_undoN != 1) {
+        g_bad++; puts("FAIL 清理项数、空位或撤销层数有误");
+    }
+    Eq(g_items[0].name, L"保留", L"保留跨组条目");
+    Eq(g_items[1].name, L"移动盘", L"保留移动盘");
+    Eq(g_items[3].name, L"共享", L"保留共享路径");
+    if (PruneInvalidItems() || g_undoN != 1 || fixedChecks != 2 || removableChecks != 2 || fileChecks != 4) {
+        g_bad++;
+        printf("FAIL 两次清理查询次数：固定盘 %u，可移动盘 %u，文件 %u\n", fixedChecks, removableChecks, fileChecks);
+    }
+    SnapDropAll(g_undo, &g_undoN);
 
     printf("%s  (pathtest, %d failure(s))\n", g_bad ? "FAIL" : "ok", g_bad);
     return g_bad ? 1 : 0;

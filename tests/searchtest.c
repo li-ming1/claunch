@@ -59,7 +59,7 @@ static void TestScore(void)
 static void TestOrder(void)
 {
     puts("-- 视图排序与跨组");
-    g_nItems = 4;
+    g_nItems = 6;
     ZeroMemory(g_items, sizeof(g_items));
     wcscpy(g_items[0].name, L"Visual Studio Code"); g_items[0].group = 0;
     wcscpy(g_items[0].path, L"C:\\vscode.exe");
@@ -69,16 +69,19 @@ static void TestOrder(void)
     wcscpy(g_items[2].path, L"C:\\co\\wechat.exe");     // 名字不中，路径中
     wcscpy(g_items[3].name, L"Console");            g_items[3].group = 2;
     wcscpy(g_items[3].path, L"C:\\console.exe");
+    wcscpy(g_items[4].name, L"Welcome");            g_items[4].group = 1;
+    wcscpy(g_items[4].path, L"C:\\welcome.exe");
+    wcscpy(g_items[5].name, L"Code");              // 手改配置留下名称，空路径仍是空位
 
     g_curGroup = 0;                       // 当前组里没有 Console/WeChat，跨组必须也搜到
     wcscpy(g_filter, L"co");
     ViewDirty();
     int count = ViewCount();
 
-    // 期：Command(4) Console(4，同分按配置顺序后排) → VSCode(3) → WeChat(1)
-    int want[4] = { 1, 3, 0, 2 };
-    if (count != 4) { printf("FAIL  命中数 %d 期 4\n", count); g_fail++; }
-    else for (int i = 0; i < 4; i++) {
+    // Command、Console 同分保序，其后是词首、子串、路径。空位不参与排序。
+    int want[] = { 1, 3, 0, 4, 2 };
+    if (count != ACNT(want)) { printf("FAIL  命中数 %d 期 %d\n", count, ACNT(want)); g_fail++; }
+    else for (int i = 0; i < count; i++) {
         int actual = ItemAtView(i);
         if (actual != want[i]) {
             printf("FAIL  第 %d 位是条目 %d 期 %d\n", i, actual, want[i]);
@@ -96,14 +99,22 @@ static void TestOrder(void)
 
     // 过滤词清空：回到当前组视图，空格子占位但不计入 viewEnd
     g_filter[0] = 0;
-    g_nItems = 5;
-    wcscpy(g_items[4].name, L"空位"); g_items[4].group = 0; g_items[4].path[0] = 0;
     ViewDirty();
     count = ViewCount();
-    // 组 0 = 条目 0、1 与空格 4；只有 0、1 有路径 → viewEnd=2
+    // 组 0 = 条目 0、1 与空格 5；只有 0、1 有路径 → viewEnd=2
     if (count != 3) { printf("FAIL  组视图 %d 期 3\n", count); g_fail++; }
     if (s_viewEnd != 2) { printf("FAIL  组视图 viewEnd %d 期 2（空格不该结束）\n", s_viewEnd); g_fail++; }
-    if (ItemAtView(2) != 4) { printf("FAIL  空格占位 %d 期 4\n", ItemAtView(2)); g_fail++; }
+    if (ItemAtView(2) != 5) { printf("FAIL  空格占位 %d 期 5\n", ItemAtView(2)); g_fail++; }
+
+    // 所有结果同分时保持原次序，并绕过多余的桶拷贝。
+    Item repeated = g_items[3];
+    for (int i = 0; i < MAX_ITEMS; i++) g_items[i] = repeated;
+    g_nItems = MAX_ITEMS;
+    wcscpy(g_filter, L"co");
+    ViewDirty();
+    if (ViewCount() != MAX_ITEMS) { puts("FAIL  同分满载搜索漏项"); g_fail++; }
+    else for (int i = 0; i < MAX_ITEMS; i++)
+        if (ItemAtView(i) != i) { printf("FAIL  同分结果位置 %d 对应 %d\n", i, ItemAtView(i)); g_fail++; break; }
 }
 
 int main(void)

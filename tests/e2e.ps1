@@ -315,8 +315,9 @@ try {
             # 托盘唤出后没动过鼠标：此刻确实没有悬停格（Pinned=1 已保证面板不会被收走）
             [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x25, [IntPtr]0x001C0001)   # VK_LEFT
             Start-Sleep -Milliseconds 200
-            foreach ($k in 1..10) {                                                  # 按住回车
-                [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x0D, [IntPtr]0x401C0001)
+            foreach ($k in 1..10) {                                                  # 首次按下后 9 次自动重复
+                $state = if ($k -eq 1) { 0x001C0001 } else { 0x401C0001 }
+                [void][W]::PostMessageW($hk, 0x0100, [IntPtr]0x0D, [IntPtr]$state)
                 Start-Sleep -Milliseconds 40
             }
             for ($i = 0; $i -lt 100 -and -not (Test-Path $mark); $i++) { Start-Sleep -Milliseconds 100 }

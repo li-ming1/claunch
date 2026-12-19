@@ -360,7 +360,7 @@ static HPEN   g_penAccent;            // 格子悬停/拖动焦点环（1px C_AC
 static HBRUSH g_brPinOff, g_brBtnPress, g_brClose, g_brClosePr;
 static HBRUSH g_brWhite;              // 强调底上的白色元素（开关旋钮/按键文字底）
 static int    g_cw, g_ch;
-static HDC    g_memDC;          // 离屏缓冲：WM_SIZE 重建，WM_PAINT 画进去再整体上屏
+static HDC    g_memDC;          // 离屏缓冲：WM_SIZE 释放旧缓冲，首次可见绘制时按最终尺寸创建
 static HBITMAP g_memBmp;
 static BOOL   g_memFresh;       // 缓冲重建后第一帧必须整窗重画
 
@@ -794,18 +794,16 @@ static void UnescField(WCHAR *s)
     *d = 0;
 }
 
-// 大小写不敏感子串查找（ASCII 折叠大小写，CJK 原样比较。不引 shlwapi 的
-// StrStrIW——少一个 DLL 依赖，且名称≤47 字符，O(n*m) 可忽略）。返回命中
-// 位置，-1 未中
+// 大小写不敏感子串查找（ASCII 折叠大小写，CJK 原样比较。不引 shlwapi 的 StrStrIW，
+// 名称≤47 字符，但路径可以更长。先筛首字符，仅在候选位置比较其余部分。
 static int FindTextI(const WCHAR *hay, const WCHAR *needle)
 {
-    if (!needle[0]) return 0;
-    for (const WCHAR *p = hay; *p; p++) {
-        const WCHAR *a = p, *b = needle;
-        while (*b) {
-            if (LowW(*a) != LowW(*b)) break;
-            a++; b++;
-        }
+    WCHAR first = LowW(needle[0]);
+    if (!first) return 0;
+    for (const WCHAR *p = hay; *p; ++p) {
+        if (LowW(*p) != first) continue;
+        const WCHAR *a = p + 1, *b = needle + 1;
+        while (*b && LowW(*a) == LowW(*b)) { ++a; ++b; }
         if (!*b) return (int)(p - hay);
     }
     return -1;
@@ -994,8 +992,9 @@ static void PyMapInit(void)
 static unsigned char PyInitial(WCHAR c)
 {
     static BOOL ready = FALSE;
+    if (c < 0x4E00 || c > 0x9FA5) return 0;
     if (!ready) { PyMapInit(); ready = TRUE; }
-    return (c >= 0x4E00 && c <= 0x9FA5) ? g_pyMap[c - 0x4E00] : 0;
+    return g_pyMap[c - 0x4E00];
 }
 
 // 名字的拼音首字母序列：ASCII 原样小写、CJK 查首字母表、其余（符号）跳过。
@@ -1004,8 +1003,7 @@ static int NameInitials(const WCHAR *name, WCHAR *out, int cch)
 {
     int n = 0;
     for (const WCHAR *p = name; *p && n < cch - 1; p++) {
-        WCHAR c = *p;
-        if (c >= L'A' && c <= L'Z') c += 32;
+        WCHAR c = LowW(*p);
         if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9')) {
             out[n++] = c;
         } else {
@@ -1017,25 +1015,21 @@ static int NameInitials(const WCHAR *name, WCHAR *out, int cch)
     return n;
 }
 
-// 搜索打分：前缀 4 > 词首 3 > 名内子串 2 > 拼音首字母 3/2 > 路径子串 1 > 0。
-// 词首 = 词分隔符（空格/括号/点/横线/中点…）之后——"HP Support Assistant"
-// 输 hp、sa 均为词首；CJK 无词边界，按子串计分
+// 搜索权重：路径 1、子串 2、词首或拼音首字母 3、名称前缀 4。
+enum { MATCH_NONE, MATCH_PATH, MATCH_PART, MATCH_WORD, MATCH_PREFIX };
+
 static int MatchScore(const WCHAR *name, const WCHAR *path, const WCHAR *q)
 {
     int pos = FindTextI(name, q);
-    if (pos >= 0) {
-        if (pos == 0) return 4;
-        if (IsSepW(name[pos - 1])) return 3;
-        return 2;
-    }
-    // 拼音首字母命中（jsb → 记事本），计分并入词首/子串档
+    if (pos == 0) return MATCH_PREFIX;
+    if (pos > 0) return IsSepW(name[pos - 1]) ? MATCH_WORD : MATCH_PART;
     WCHAR ini[64];
     if (NameInitials(name, ini, ACNT(ini))) {
-        int pp = FindTextI(ini, q);
-        if (pp == 0) return 3;
-        if (pp > 0) return 2;
+        pos = FindTextI(ini, q);
+        if (pos == 0) return MATCH_WORD;
+        if (pos > 0) return MATCH_PART;
     }
-    return (path[0] && FindTextI(path, q) >= 0) ? 1 : 0;
+    return (path[0] && FindTextI(path, q) >= 0) ? MATCH_PATH : MATCH_NONE;
 }
 
 // ---------------------------------------------------------------- 布局
@@ -1133,28 +1127,43 @@ static void ViewDirty(void)
     s_viewValid = FALSE;
 }
 
+// 相同分数的常见输入在一次扫描后直接结束。分数混杂时再稳定计数分桶。
+static int BuildSearchView(void)
+{
+    BYTE scores[MAX_ITEMS];
+    int offsets[MATCH_PREFIX + 1] = {0};
+    int hits = 0, first = MATCH_NONE;
+    BOOL uniform = TRUE;
+    for (int i = 0; i < g_nItems; ++i) {
+        const Item *it = &g_items[i];
+        int score = it->path[0] ? MatchScore(it->name, it->path, g_filter) : MATCH_NONE;
+        scores[i] = (BYTE)score;
+        if (!score) continue;
+        s_viewIdx[hits++] = i;
+        if (first == MATCH_NONE) first = score;
+        else if (first != score) uniform = FALSE;
+        ++offsets[score];
+    }
+    if (uniform) return hits;
+    for (int score = MATCH_PREFIX, n = 0; score > MATCH_NONE; --score) {
+        int count = offsets[score];
+        offsets[score] = n;
+        n += count;
+    }
+    for (int i = 0; i < g_nItems; ++i) {
+        int score = scores[i];
+        if (score) s_viewIdx[offsets[score]++] = i;
+    }
+    return hits;
+}
+
 static void EnsureView(void)
 {
     if (s_viewValid) return;
-    s_viewN = 0;
     if (g_filter[0]) {
-        // 搜索模式：跨全部分组的极速匹配，按相关度排序（前缀>词首>子串>路径，
-        // 同分保持配置顺序）。≤128 条插入排序，键入速率下零感知
-        struct { int idx, score; } hits[MAX_ITEMS];
-        int n = 0;
-        for (int i = 0; i < g_nItems; i++) {
-            int s = MatchScore(g_items[i].name, g_items[i].path, g_filter);
-            if (s > 0) { hits[n].idx = i; hits[n].score = s; n++; }
-        }
-        for (int i = 1; i < n; i++) {
-            int idx = hits[i].idx, sc = hits[i].score;
-            int j = i - 1;
-            while (j >= 0 && hits[j].score < sc) { hits[j + 1] = hits[j]; j--; }
-            hits[j + 1].idx = idx; hits[j + 1].score = sc;
-        }
-        for (int i = 0; i < n; i++) s_viewIdx[s_viewN++] = hits[i].idx;
-        s_viewEnd = s_viewN;         // 搜索命中的都是真实条目
+        s_viewN = s_viewEnd = BuildSearchView();
     } else {
+        s_viewN = 0;
         int end = 0;
         for (int i = 0; i < g_nItems; i++) {
             if (g_items[i].group != g_curGroup) continue;
@@ -1674,18 +1683,29 @@ static void MakeRelative(WCHAR *path)
     path[n] = 0;
 }
 
-// 路径存在性检查的安全边界：断连的映射盘（盘符在、网络不通）会让
-// GetFileAttributesW 阻塞数秒，而启动修剪与图标加载都在 UI 线程上——
-// 只对本地盘做存在性检查；UNC/映射盘/未知类型/URL 一律返回 FALSE
-// （跳过），由调用方决定降级策略（修剪=保留条目、图标=走注册表关联链）
+// 断开的映射盘会让 GetFileAttributesW 在 UI 线程阻塞数秒。先判 UNC、URL 和盘符，
+// 清理时按盘符缓存本轮结果，避免每条本地路径重复查同一个驱动器。缓存不跨清理复用。
+enum { DRIVE_UNCHECKED = 0xFF };
+
+static UINT PathDriveType(const WCHAR *path, BYTE *types)
+{
+    if (!path[0] || (path[0] == L'\\' && path[1] == L'\\') || wstr_(path, L"://"))
+        return DRIVE_UNKNOWN;
+    if (path[1] != L':') return DRIVE_FIXED;
+    unsigned drive = LowW(path[0]) - L'a';
+    if (drive >= 26) return DRIVE_UNKNOWN;
+    if (types && types[drive] != DRIVE_UNCHECKED) return types[drive];
+
+    WCHAR root[] = { path[0], L':', L'\\', 0 };
+    UINT type = GetDriveTypeW(root);
+    if (types) types[drive] = (BYTE)type;
+    return type;
+}
+
 static BOOL PathCheckable(const WCHAR *path)
 {
-    if (path[0] == L'\\' && path[1] == L'\\') return FALSE;   // UNC
-    if (wstr_(path, L"://")) return FALSE;                   // URL（http://、steam://…）
-    if (path[1] != L':') return TRUE;                        // 相对路径：无盘符
-    WCHAR root[4] = { path[0], L':', L'\\', 0 };
-    UINT t = GetDriveTypeW(root);             // 查映射表，不产生文件系统 I/O
-    return t == DRIVE_FIXED || t == DRIVE_REMOVABLE || t == DRIVE_CDROM;
+    UINT type = PathDriveType(path, NULL);
+    return type == DRIVE_FIXED || type == DRIVE_REMOVABLE || type == DRIVE_CDROM;
 }
 
 // 扩展名判断：.lnk 检测等处共用（大小写不敏感）
@@ -1942,6 +1962,7 @@ static void RefreshVirtualIcons(void)
         if (g_items[i].ownIcon && g_items[i].icon) DestroyIcon(g_items[i].icon);
         g_items[i].icon = h;
         g_items[i].ownIcon = TRUE;
+        g_items[i].iconTried = TRUE;
         for (int v = 0; v < ViewCount(); v++)       // 在当前视图里才需局部重绘
             if (ItemAtView(v) == i) { InvalidateCell(v); break; }
     }
@@ -2082,13 +2103,18 @@ static void ItemSetGroup(int ii, int group)
     ViewDirty();
 }
 
-static void RemoveItemAt(int k)
+// slots 按原始下标递增，每次只搬动两个删除点之间的保留条目。
+static void RemoveItems(const int *slots, int count)
 {
-    if (k < 0 || k >= g_nItems) return;
-    DropIcon(k);
-    if (k + 1 < g_nItems)
-        memmove(&g_items[k], &g_items[k + 1], (size_t)(g_nItems - k - 1) * sizeof(Item));
-    g_nItems--;
+    for (int i = 0; i < count; ++i) {
+        int at = slots[i];
+        int end = i + 1 < count ? slots[i + 1] : g_nItems;
+        DropIcon(at);
+        int keep = end - at - 1;
+        if (keep > 0)
+            memmove(&g_items[at - i], &g_items[at + 1], (size_t)keep * sizeof(Item));
+    }
+    g_nItems -= count;
     ViewDirty();
 }
 
@@ -2446,37 +2472,28 @@ static void DeleteSlotAt(int vi)
     int at = ItemAtView(vi);
     if (at < 0) return;
     UndoPush();
-    RemoveItemAt(at);
+    RemoveItems(&at, 1);
     SlotOpRefresh();
 }
 
-// 启动时清理失效项目：路径已不存在（含 .lnk 被删）直接移除并写回配置。
-// URL（含 ://）不走 GetFileAttributes；UNC/映射盘/未知盘的连通性不可信
-// （PathCheckable 统一判定），跳过存在性检查——断连的映射盘宁可留着条目，
-// 也不能让启动修剪卡在网络上。空格（空路径）不是失效项：那是用户保留的空位
+// 只清理本地固定盘上的失效项。可移动盘暂时离线时保留入口，空位也原样保留。
+// UNC、URL 与映射盘不查文件属性，避免用户主动唤醒时卡在不可达的远程文件系统上。
 static BOOL PruneInvalidItems(void)
 {
-    BOOL removed = FALSE;
-    for (int i = 0; i < g_nItems; ) {
+    BYTE types[26];
+    memset(types, DRIVE_UNCHECKED, sizeof types);
+    int slots[MAX_ITEMS], count = 0;
+    for (int i = 0; i < g_nItems; ++i) {
         WCHAR abs[MAX_PATH];
-        const WCHAR *p = AbsPath(g_items[i].path, abs, ACNT(abs));   // 相对路径不解析会被误判失效删除
-        if (!p[0] || !PathCheckable(p)) { i++; continue; }
-        // 只修剪本地固定盘：U 盘/光盘没插时盘符还在、文件“不存在”，条目却是真身，
-        // 按失效删掉就是不可恢复的数据丢失（下次插上还得重配）
-        if (p[1] == L':') {
-            WCHAR root[4] = { p[0], L':', L'\\', 0 };
-            if (GetDriveTypeW(root) != DRIVE_FIXED) { i++; continue; }
-        }
-        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) {
-            if (!removed) UndoPush();      // 整批一次：修剪也能 Ctrl+Z 找回
-            RemoveItemAt(i);
-            removed = TRUE;
-        } else {
-            i++;
-        }
+        const WCHAR *path = AbsPath(g_items[i].path, abs, ACNT(abs));
+        if (PathDriveType(path, types) != DRIVE_FIXED) continue;
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) slots[count++] = i;
     }
-    if (removed) ClampScroll();
-    return removed;
+    if (!count) return FALSE;
+    UndoPush();
+    RemoveItems(slots, count);
+    ClampScroll();
+    return TRUE;
 }
 
 // 手动体检：与启动修剪同一套判定（PruneInvalidItems），回执说清删了几条。
@@ -2496,16 +2513,19 @@ static void SweepCmd(void)
 
 static void DeleteGroup(int i)
 {
-    if (i < 0 || i >= g_nGroups) return;    // 分组完全用户自治：首组也可删（连同其条目）
+    if (i < 0 || i >= g_nGroups) return;    // 分组由用户自主管理，首组也可删除
     UndoPush();
-    for (int k = 0; k < g_nItems; ) {
-        if (g_items[k].group == i) RemoveItemAt(k);
-        else k++;
+    int slots[MAX_ITEMS], count = 0;
+    for (int k = 0; k < g_nItems; ++k) {
+        int group = g_items[k].group;
+        if (group == i) slots[count++] = k;
     }
+    RemoveItems(slots, count);
     if (i + 1 < g_nGroups) {
         memmove(&g_groups[i], &g_groups[i + 1], (size_t)(g_nGroups - i - 1) * sizeof(Group));
     }
     g_nGroups--;
+    // 分组数组收缩后，再按新编号更新留下来的条目。
     for (int k = 0; k < g_nItems; k++)
         if (g_items[k].group > i) ItemSetGroup(k, g_items[k].group - 1);
     if (g_curGroup == i && !g_filter[0]) {
@@ -3296,14 +3316,13 @@ static void StartFadeIn(void)
     SetTimer(g_hwnd, TIMER_FADE, 12, NULL);
 }
 
-// 静默启动延后的失效清理：任一唤醒路径（面板/拖放唤醒）首次执行一次。
+// 静默启动延后的失效清理：由可见面板的心跳在淡入和当前交互结束后执行。
 // 非静默启动不走这里——启动时就地清完（见 wWinMain）。
-// 外部拖放悬停中跳过：清理会挪动视图序号，光标下的落点会跳
 static void WakePrune(void)
 {
     if (!g_needPrune || g_extDrag) return;
     g_needPrune = FALSE;
-    if (PruneInvalidItems()) SaveConfig();
+    if (PruneInvalidItems()) SyncAndSave();
 }
 
 // 热键抢不到就别一直撑着：占用者退出后，下次唤醒时自己把热键拿回来。
@@ -3324,13 +3343,11 @@ static void HotkeyRetry(void)
 // 但心跳没重启，三秒后自己消失」。cmd 用哪个由调用方就近写理由。
 // 唤醒前置也在这里：三条都是幂等且只在唤醒时才该发生的事，调用方各自写一遍就会漏
 // （钩子/拖放唤醒路径就漏过——首次唤醒是钩子触发时拖放目标根本没注册）。
-// 顺序：热键自愈（可能弹气球）→ 注册拖放目标（可被命中前就位）→ 失效清理（最后做，
-// 它可能 SaveConfig，落在其他前置都跑完之后才不丢它们的写入）。
+// 热键自愈与拖放注册在显示前完成。失效清理由心跳延到淡入和当前交互结束后。
 static void ShowPanel(DWORD cmd, BOOL activate)
 {
     HotkeyRetry();
     InitOleDrop(g_hwnd);
-    WakePrune();
     if (!IsWindowVisible(g_hwnd)) ShowWindow(g_hwnd, cmd);
     if (activate) ForceForeground(g_hwnd);
     StartFadeIn();
@@ -3427,6 +3444,14 @@ static void StepHeartbeat(HWND h, BOOL setOpen)
     if (g_extDrag) {          // 外部拖放悬停中：绝不自动隐藏（进入时已就地稳住）
         g_outSince = 0;
         return;
+    }
+    if (g_needPrune) {
+        if (g_fadeDir || g_pressCell >= 0 || g_pressGroup >= 0 || g_searchInput ||
+            (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+            g_outSince = 0;
+            return;
+        }
+        WakePrune();
     }
     if (g_pinned || !IsWindowVisible(h) || g_fadeDir) { g_outSince = 0; return; }
     if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) { g_outSince = 0; return; }
@@ -4011,10 +4036,7 @@ static BOOL FlashActive(void)
 // 启动视图位 vi 的格子并在标题栏闪现结果（单击抬起/回车/数字键 1-9 共用）
 static void LaunchView(int vi)
 {
-    // 同一格 600ms 内只启一次：键盘自动重复 30ms 一发，而面板要等新进程抢焦点
-    // （或移出自动隐藏）才收起，这中间能发好几发——实测按住回车 400ms 开了 4 次。
-    // 换格不受影响（自己做完一步就换一格的节奏不会被它逮），也就不会阻碍
-    // “方向键选下一个再回车”这类连续操作
+    // 同一格 600ms 内只启一次：独立的双击/重复命令不能多开进程，换格操作不受影响。
     static ULONGLONG lastAt; static int lastVi = -1;
     ULONGLONG now = GetTickCount64();
     if (vi == lastVi && now - lastAt < 600) return;
@@ -4292,7 +4314,8 @@ static HDC s_veilDC;             // 1x1 纯色位图：每帧一次 SetPixel 的
 
 static void PaintWall(HDC dc)
 {
-    if (!g_wallBmp || g_cw <= 0 || g_ch <= 0) return;
+    // PaintWindow 已先填底色：透出 0% 时无需缩放壁纸或创建纱罩 DC。
+    if (!g_wallBmp || g_cw <= 0 || g_ch <= 0 || g_wallShow <= 0) return;
     int sw = g_wallW, sh = g_wallH, sx = 0, sy = 0;
     // 源矩形按面板宽高比裁中间一条：图不被拉变形（长整数：超大图也不溢出）
     if ((long long)sw * g_ch > (long long)sh * g_cw) {
@@ -4304,6 +4327,7 @@ static void PaintWall(HDC dc)
     StretchBlt(dc, 0, 0, g_cw, g_ch, g_wallDC, sx, sy, sw, sh, SRCCOPY);
     SetStretchBltMode(dc, COLORONCOLOR);  // 还原，别把模式漏给同一 DC 后面的绘制
 
+    if (g_wallShow >= 100) return;
     PFN_AlphaBlend blend = AlphaBlendProc();
     if (!blend) return;                   // 没有 msimg32：原图直接用，不要纱罩
     if (!s_veilDC) {
@@ -6283,20 +6307,19 @@ static void OnSize(HWND h, LPARAM l)
     g_cw = LOWORD(l);
     g_ch = HIWORD(l);
     UpdateCell();       // 横向铺满的正方格宽随窗口变化
-    // 离屏缓冲按新尺寸重建：先放旧的再惰性建新的（失败则 OnPaint 直绘兜底）
+    // 隐藏窗口尺寸变化时通常不会重绘，最终尺寸由 OnPaint 按需创建缓冲。
     ReleaseMemBuffer();
-    EnsureMemBuffer(h);
     int rad = WIN_RADIUS;
     HRGN rgn = CreateRoundRectRgn(0, 0, g_cw + 1, g_ch + 1, rad, rad);
     if (rgn) SetWindowRgn(h, rgn, TRUE);
     ClampScroll();
     ClampGrpScroll();
-    RefreshHoverView();  // 尺寸变了，刷新当前条目的标题
+    RefreshHoverView();
     InvalidateRect(h, NULL, FALSE);
 }
 
 // WS_POPUP 无边框：手动给边缘 6px 命中区，窗口才能拉伸。
-// 不在边缘返回 0（HTNOWHERE），调用方转交 DefWindowProc
+// 不在边缘返回 0（HTNOWHERE），调用方转交 DefWindowProc。
 static LRESULT OnNcHitTest(HWND h, LPARAM l)
 {
     POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
@@ -6376,7 +6399,7 @@ static void OnPaint(HWND h)
             RECT rc = ps.rcPaint;
             if (g_memFresh) { rc.left = 0; rc.top = 0; rc.right = g_cw; rc.bottom = g_ch; }
             // 裁剪走 IntersectClipRect：memDC 每次画完都 SelectClipRgn(NULL)
-            // 复位成整幅位图（WM_SIZE 重建时也是全新 DC），起始裁剪即全图，
+            // 新位图在 OnPaint 按需创建，裁剪区初始是整幅位图，
             // 四次矩形求交等价于替换裁剪区，但省掉每次绘制一次 GDI 区域对象
             // 的创建+销毁——WM_PAINT 是悬停/拖动/滚动每条热路径的终点
             IntersectClipRect(g_memDC, rc.left, rc.top, rc.right, rc.bottom);
@@ -6792,6 +6815,13 @@ static void OnKeyDown(WPARAM w)
     BOOL moved = ScrollCellIntoView(target);
     RefreshHoverSpots(oldCell, oldGroup, UpdateHoverText());
     if (moved) InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
+// Windows WM_KEYDOWN 的 bit 30 表示这次是按住期间的自动重复；启动类按键忽略重复，
+// 避免慢启动/慢 Shell 让消息排队超过 LaunchView 的时间防抖后再次启动。
+static BOOL IsAutoRepeatLaunchKey(WPARAM key, LPARAM state)
+{
+    return (state & 0x40000000) && (key == VK_RETURN || (key >= '1' && key <= '9'));
 }
 
 // 可打印字符 → 搜索过滤（退格删字符，Esc 清空）。主窗 IME 已断开，
@@ -7413,7 +7443,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_RBUTTONUP:         OnRButtonUp(l);                           return 0;
     case WM_APP_WHEEL:
     case WM_MOUSEWHEEL:        OnWheel(h, m, w, l);                      return 0;
-    case WM_KEYDOWN:           OnKeyDown(w);                             return 0;
+    case WM_KEYDOWN:           if (!IsAutoRepeatLaunchKey(w, l)) OnKeyDown(w); return 0;
     case WM_CHAR:              OnChar(w);                                return 0;
     // 输入法：这行挡的是 IME 自己的候选/组字窗，不是按键——实测（tmp/ime2.ps1，中文
     // 布局 0x08040804 下打 zu）改前改后都是标题区 8.33% / 格子区 10.53%，字照常进过滤框。
@@ -7625,7 +7655,6 @@ static int AppMain(HINSTANCE inst)
     // 图标预热从静默驻留开始：把首次唤醒的 Shell 提取开销提前到用户看不见的时候
     PostMessageW(g_hwnd, WM_APP_PRELOAD, 0, 0);
     KillTimer(g_hwnd, TIMER_HIDE);
-    ReleaseMemBuffer();                // 双缓冲 ~2MB 从未被画过：直接放
     TrimWS();                          // 托盘就绪即回落低位工作集（软调入按需，无感）
 
     MSG msg;
