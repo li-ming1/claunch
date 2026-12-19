@@ -32,7 +32,9 @@
 # 真桌面上踩过的两个坑：
 #   · 面板「鼠标移出即隐藏」：运行期间人动一下鼠标面板就收走了，PrintWindow 抓到旧帧、
 #     所有差异变 0%——所以每步截图前 Show-Panel + Park-Cursor（一开始就是忘这上面，
-#     三次里红一次）。
+#     三次里红一次）。Park 停在标题栏而不是中央：中央可能压在格子上，SetCursorPos
+#     的鼠标消息晚到会把键盘刚建立的悬停顶成空格高亮；停好后还要等这条消息落地，
+#     再发键盘键（见 Move-Hover 前）。
 #   · 单实例互斥体是全局名：上一轮没死透的进程会让新起的进程直接退出。
 #
 # 真机脚本（要能建窗口的桌面会话，和 smoke/soak 同类），不在 CI 的探针名单上：
@@ -168,7 +170,8 @@ function Move-Hover($w, $n) {
 function Park-Cursor($w) {
     $rr = New-Object PX+RECT
     [PX]::GetWindowRect($w, [ref]$rr) | Out-Null
-    [PX]::SetCursorPos([int](($rr.L + $rr.R) / 2), [int](($rr.T + $rr.B) / 2)) | Out-Null
+    # 标题栏中央：在窗口内（不会触发移出隐藏），又不在任何格子上。
+    [PX]::SetCursorPos([int](($rr.L + $rr.R) / 2), $rr.T + 12) | Out-Null
 }
 
 # 光标位置指纹：分辨「画面真没变」和「有人动了鼠标、悬停被重置」。
@@ -331,6 +334,7 @@ try {
         for ($attempt = 1; $attempt -le 3; $attempt++) {
             Show-Panel $w
             Park-Cursor $w
+            Start-Sleep -Milliseconds 250   # 等 SetCursorPos 的鼠标消息落地，别顶掉下面的键盘悬停
             $mt = Mouse-Tag
             Move-Hover $w $k
             $before = Capture-Stable $w $bw $bh -NoPark
