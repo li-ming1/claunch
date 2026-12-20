@@ -483,6 +483,7 @@ static void NotifyFmt(const WCHAR *fmt, ...);        // 同上，要带数字时
 static void AlignScrolls(void);                     // 同上：滚位（含切组备忘）一次性对齐到行边界
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
 static void InvalidateTitle(void);
+static void InvalidateTitleText(void);
 static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
 static int  Rows(void);
@@ -1489,7 +1490,8 @@ static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
 // 几何缓存成矩形表，命中/绘制只读——热路径上不做乘除
 static RECT g_btnRect[BTN_SEARCH + 1];  // 下标即按钮编码（0 号位不用）
 static int  g_pressBtn = 0;   // 正按下的按钮：纯视觉反馈，动作仍即时生效
-static int  g_btnZoneW;       // 按钮集群总宽（三钮+间距+右边距）：标题文字右边界据此避让
+static RECT g_titleAll;       // 整条标题带：按钮/回执失效用，缓成全局免每次在栈上摆 RECT
+static RECT g_titleText;      // 标题栏文字区：悬停文字变化只脏这一块，按钮不跟着重画
 
 static void UpdateBtnRects(void)
 {
@@ -1502,7 +1504,8 @@ static void UpdateBtnRects(void)
     SetRect(&g_btnRect[BTN_PIN], x, y, x + w, y + h);
     x -= w + S_(4);                           // 设置：最左
     SetRect(&g_btnRect[BTN_SET], x, y, x + w, y + h);
-    g_btnZoneW = g_cw - x;                    // 即 3w + 2间隙 + 右边距，少两处 S_
+    SetRect(&g_titleAll, 0, 0, g_cw, g_titleH);
+    SetRect(&g_titleText, g_sideW + S_(8), 0, x - S_(8), g_titleH);
 }
 
 static int BtnAt(POINT p)
@@ -3784,6 +3787,7 @@ static BOOL HoverFromPoint(POINT p)
     } else nb = BtnAt(p);
     if (nc == g_hoverCell && ng == g_hoverGroup && nb == g_hoverBtn)
         return FALSE;
+    if (nb != g_hoverBtn) InvalidateTitle();
     g_hoverCell = nc; g_hoverGroup = ng; g_hoverBtn = nb;
     return UpdateHoverText();
 }
@@ -3792,7 +3796,7 @@ static BOOL HoverFromPoint(POINT p)
 // 组内内容或顺序变化后，即使悬停下标相同，标题也要跟着当前条目更新。
 static void RefreshHoverView(void)
 {
-    if (UpdateHoverText()) InvalidateTitle();
+    if (UpdateHoverText()) InvalidateTitleText();
 }
 
 // 鼠标与键盘共用局部重绘，清掉旧高亮并画出新目标。
@@ -3809,7 +3813,7 @@ static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
             RECT button = GuideButtonRect();
             InvalidateRect(g_hwnd, &button, FALSE);
         }
-        if (txtChg) InvalidateTitle();
+        if (txtChg) InvalidateTitleText();
     }
 }
 
@@ -3984,10 +3988,24 @@ static void DragGroupEnd(void)       // 分组重排收尾（按下态 + 落点�
     SetDropGroup(-1);
 }
 
-static void InvalidateTitle(void)
+// 绘制剔除：先碰外接框（简单矩形就到此为止），复杂更新区再问 dc 的真实裁剪。
+// 不能只信 clip：多块失效时它只是外接框；也不能每次都问 GDI：悬停单格也走这里
+static BOOL PaintHit(HDC dc, const RECT *r)
 {
-    RECT r = { 0, 0, g_cw, g_titleH };
-    InvalidateRect(g_hwnd, &r, FALSE);
+    if (!g_paintClip) return TRUE;
+    if (r->right <= g_paintClip->left || r->left >= g_paintClip->right ||
+        r->bottom <= g_paintClip->top || r->top >= g_paintClip->bottom) return FALSE;
+    return !g_exactClip || RectVisible(dc, r);
+}
+
+__declspec(noinline) static void InvalidateTitle(void)
+{
+    InvalidateRect(g_hwnd, &g_titleAll, FALSE);
+}
+
+static void InvalidateTitleText(void)
+{
+    InvalidateRect(g_hwnd, &g_titleText, FALSE);
 }
 
 // 侧栏整段失效（悬停行/选中行变化）：InvalidateTitle/InvalidateCell/InvalidateGroup 同族
@@ -4059,17 +4077,20 @@ static void PaintTitleButtons(HDC dc)
     RECT search = g_btnRect[BTN_SEARCH];
     BOOL active = g_searchInput || g_filter[0];
     BOOL hot = g_hoverBtn == BTN_SEARCH;
-    DrawRoundFill(dc, search, hot ? g_brCellHi : g_brCell, active ? g_penAccent : g_penLine, S_(8));
-    if (g_fontIcon) {
-        RECT icon = search;
-        icon.left += S_(10);
-        DrawText1(dc, g_fontIcon, icon, active ? L"\xE711" : L"\xE721", active ? C_ACCENT : C_DIM, DT_LEFT);
-        search.left += S_(19);
+    if (PaintHit(dc, &search)) {
+        DrawRoundFill(dc, search, hot ? g_brCellHi : g_brCell, active ? g_penAccent : g_penLine, S_(8));
+        if (g_fontIcon) {
+            RECT icon = search;
+            icon.left += S_(10);
+            DrawText1(dc, g_fontIcon, icon, active ? L"\xE711" : L"\xE721", active ? C_ACCENT : C_DIM, DT_LEFT);
+            search.left += S_(19);
+        }
+        DrawText1(dc, g_font, search, g_filter[0] ? L"清除" : g_searchInput ? L"取消" : L"搜索", C_TEXT, DT_CENTER);
     }
-    DrawText1(dc, g_font, search, g_filter[0] ? L"清除" : g_searchInput ? L"取消" : L"搜索", C_TEXT, DT_CENTER);
 
     for (int b = BTN_PIN; b <= BTN_SET; b++) {
         RECT r = g_btnRect[b];
+        if (!PaintHit(dc, &r)) continue;
         BOOL hov = (g_hoverBtn == b), prs = (g_pressBtn == b);
         BOOL exitsApp = b == BTN_CLOSE && !TrayAvailable();
         if (hov || prs) {
@@ -4122,16 +4143,6 @@ static void EnsureMemBuffer(HWND h)
         if (dc) DeleteDC(dc);
         if (bmp) DeleteObject(bmp);
     }
-}
-
-// 绘制剔除：先碰外接框（简单矩形就到此为止），复杂更新区再问 dc 的真实裁剪。
-// 不能只信 clip：多块失效时它只是外接框；也不能每次都问 GDI：悬停单格也走这里
-static BOOL PaintHit(HDC dc, const RECT *r)
-{
-    if (!g_paintClip) return TRUE;
-    if (r->right <= g_paintClip->left || r->left >= g_paintClip->right ||
-        r->bottom <= g_paintClip->top || r->top >= g_paintClip->bottom) return FALSE;
-    return !g_exactClip || RectVisible(dc, r);
 }
 
 static void PaintSidebar(HDC dc)
@@ -4198,8 +4209,10 @@ static void PaintSidebar(HDC dc)
 
 static void PaintTitle(HDC dc)
 {
-    RECT ttl = { g_sideW + S_(8), 0, g_cw - g_btnZoneW - S_(8), g_titleH };
-    if (FlashActive()) {
+    RECT ttl = g_titleText;
+    if (!PaintHit(dc, &ttl)) {
+        // 更新区只碰按钮/分隔线时全部跳过
+    } else if (FlashActive()) {
         // 启动反馈优先：刚点过启动，先让用户看到结果（悬停/搜索都让位）
         DrawText1(dc, g_fontT, ttl, g_flashText, g_flashColor, DT_CENTER | DT_END_ELLIPSIS);
     } else if (g_filter[0]) {
@@ -6684,10 +6697,11 @@ static void OnMouseLeave(void)
     g_tracking = FALSE;
     g_outSince = GetTickCount64();   // 精确移出时刻：下一拍心跳即可触发隐藏
     g_pressBtn = 0;     // 光标离开：按压态作废（按下中移出窗口很常见）
-    int oc = g_hoverCell, og = g_hoverGroup;
+    int oc = g_hoverCell, og = g_hoverGroup, ob = g_hoverBtn;
     g_hoverCell = g_hoverGroup = -1;
     g_hoverBtn = 0;
     RefreshHoverSpots(oc, og, UpdateHoverText());
+    if (ob) InvalidateTitle();
 }
 
 static void OnLButtonDown(HWND h, LPARAM l)
@@ -6932,12 +6946,13 @@ static void OnKeyDown(WPARAM w)
     }
     int target = NavigationTarget(w, g_hoverCell);
     if (target < 0) return;
-    int oldCell = g_hoverCell, oldGroup = g_hoverGroup;
+    int oldCell = g_hoverCell, oldGroup = g_hoverGroup, oldBtn = g_hoverBtn;
     g_hoverCell = target;
     g_hoverGroup = -1;
     g_hoverBtn = 0;
     BOOL moved = ScrollCellIntoView(target);
     RefreshHoverSpots(oldCell, oldGroup, UpdateHoverText());
+    if (oldBtn) InvalidateTitle();
     if (moved) InvalidateRect(g_hwnd, NULL, FALSE);
 }
 

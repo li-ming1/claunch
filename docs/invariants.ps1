@@ -1040,8 +1040,24 @@ if ($mgBody -notmatch 'g_groups\[to\] = tmp;' -or
 }
 # 45 内容变化后，相同下标可能对应另一条目。统一重算悬停详情并刷新标题。
 $rhvBody = Get-Body RefreshHoverView
-if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'InvalidateTitle\(\)') {
+if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'InvalidateTitleText\(\)') {
     $fail += 'RefreshHoverView 缺少悬停文字重算或标题重绘'
+}
+# R154 标题窄失效不能把按钮/离开/换格路径一起收窄：文字变只脏文字带，按钮或标题带变必须整带重画。
+$rhsBody = Get-Body RefreshHoverSpots
+if ($rhsBody -notmatch 'if \(txtChg\) InvalidateTitleText\(\);') {
+    $fail += 'RefreshHoverSpots 的悬停文字变化应只重画标题文字带（R154）'
+}
+$hfBody = Get-Body HoverFromPoint
+if ($hfBody -notmatch 'if \(nb != g_hoverBtn\) InvalidateTitle\(\);') {
+    $fail += 'HoverFromPoint 换标题按钮时没重画整条标题带（R154 靠它清旧按钮高亮）'
+}
+if ($kbBody -notmatch 'if \(oldBtn\) InvalidateTitle\(\);') {
+    $fail += 'OnKeyDown 方向键清按钮高亮时没重画标题带（R154）'
+}
+$mlBody = Get-Body OnMouseLeave
+if ($mlBody -notmatch 'if \(ob\) InvalidateTitle\(\);') {
+    $fail += 'OnMouseLeave 清按钮高亮时没重画标题带（R154）'
 }
 $viewSites = @{
     'TIMER_SCROLL' = [regex]::Match((Get-Body OnTimer), '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if').Groups[1].Value
