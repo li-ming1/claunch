@@ -3584,7 +3584,7 @@ static void MakeFonts(void)
     LOGFONTW lf;
     ZeroMemory(&lf, sizeof lf);
     lf.lfQuality = CLEARTYPE_QUALITY;
-    wcpy(lf.lfFaceName, LF_FACESIZE, L"Segoe UI");
+    wcpy(lf.lfFaceName, LF_FACESIZE, L"Microsoft YaHei UI");
     lf.lfHeight = -MulDiv(9, g_dpi, 72);
     lf.lfWeight = FW_NORMAL;
     g_font = CreateFontIndirectW(&lf);

@@ -1,3 +1,19 @@
+## ADR-099 · 正文改用 Microsoft YaHei UI，绕开每个中文 run 的字体链接
+
+**背景**：R158 后绘制耗时的大头从贴片变成文字。基准显示 `Segoe UI` 不含汉字，GDI 每次量宽/绘制
+中文都要走字体链接回退：`GetTextExtentPoint32W` 约 36µs、`ExtTextOutW` 约 44µs；同样 12px 汉字
+在 `Microsoft YaHei UI` 下约 6µs + 24µs。侧栏分组名、标题和格子悬停标签都被拖慢。
+
+**决定**：正文常规与标题字体统一换成 `Microsoft YaHei UI`（Win10/11 自带），图标仍用
+`Segoe MDL2 Assets` 并保留字体名校验。
+
+**理由**：不再对每个中文 run 做字体链接；实测侧栏 0.30–0.42 → 0.12–0.15ms、悬停网格
+0.20 → 0.08ms、整窗 0.6–0.9 → 0.4–0.45ms，exe 仍 99,840 B。中英文同一字族，标题 semibold
+与正文风格一致。
+
+**代价**：英文/数字字形从 Segoe UI 变为雅黑 UI，略宽、行高略高；像素门禁按新字体验收。
+若未来面向缺少雅黑的最小 Windows 镜像，需在 `MakeFonts` 做可用性探测后回退 Segoe UI。
+
 ## ADR-098 · 撤掉架构变异自检（canary）和三份一次性分析工具
 
 **背景**：v1.1.0 时仓库 8 个文件，到 R148 变成 60 个。其中 `docs/canary.ps1`（41 KB）专职「往
