@@ -4363,9 +4363,6 @@ static void PaintGrid(HDC dc, const RECT *clip)
     // 普通卡片在循环外选好画笔和画刷，悬停和空位用共用的圆角绘制原语。
     HPEN   op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
-    // 例外：手写字体/颜色四件套——密集绘制路径不为每个格子加一次 SelectObject。
-    // 它只在格子标签这一处，与不变量 16 的其它点等价
-    SetTextColor(dc, C_TEXT);            // 所有格子的标签同色：循环外设一次
     BOOL allow = !clip && !(g_wallBmp && g_wallShow > 0);
     for (int row = g_scroll / RowPitch(); row * g_cols < SlotLimit(); row++) {
         int y = RowTop(row);
@@ -4400,10 +4397,9 @@ static void PaintGrid(HDC dc, const RECT *clip)
             }
             RECT lr = { x + lblIn, y + g_cell - lblTop,
                         x + g_cell - lblIn, y + g_cell - lblBot };
-            // 例外：格子标签也手写四件套——每格一次 SelectObject 不值得，文字色循环外已设
+            // 贴片命中只 BitBlt；悬停/拖动与缓存未命中走单行文字唯一入口
             if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name, allow))
-                DrawTextW(dc, g_items[ii].name, -1, &lr,
-                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                DrawText1(dc, g_font, lr, g_items[ii].name, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
         }
     }
     SelectObject(dc, ob); SelectObject(dc, op);
@@ -4506,11 +4502,6 @@ static void PaintWindow(HDC dc, const RECT *clip)
     RECT rc = { 0, 0, g_cw, g_ch };
     FillRect(dc, &rc, g_brBG);           // DC 带裁剪时本条只碰脏区
     PaintWall(dc);                       // 底板换成壁纸（无壁纸时就是上面那条底色）
-    // 例外：三个绘制段共用同一正文字体/透明背景，选一次就够——各段自绘文字（如格子
-    // 标签）直接用，不各自 SelectObject；单行文字仍然走 DrawText1（它自己选/还原）
-    HFONT old = (HFONT)SelectObject(dc, g_font);
-    SetBkMode(dc, TRANSPARENT);
-
     RECT sr = { 0, 0, g_sideW, g_ch };
     RECT tr = { 0, 0, g_cw, g_titleH };
     RECT gr = { g_sideW, g_titleH, g_cw, g_ch };
@@ -4524,7 +4515,6 @@ static void PaintWindow(HDC dc, const RECT *clip)
         clip->right >= g_cw || clip->bottom >= g_ch) {
         DrawRoundFill(dc, rc, GetStockObject(NULL_BRUSH), g_penLine, WIN_RADIUS);
     }
-    SelectObject(dc, old);
 }
 
 // ---------------------------------------------------------------- 对话框

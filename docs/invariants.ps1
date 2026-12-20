@@ -457,8 +457,8 @@ if ($layStart -lt 0) {
 }
 
 # 15 单行文字绘制单一入口：选字体/透明底/单行标志/颜色这四件套曾经在十几处各写
-#    一遍（漏一件就是白底或换行），收进绘制段的 DrawText1。只留两个例外：整窗
-#    共选正文字体和密集的格子标签。例外处必须紧跟着注释标明
+#    一遍（漏一件就是白底或换行），收进绘制段的 DrawText1。R158 起没有例外：
+#    标题、侧栏、格子贴片和悬停/拖动标签都走它；手写或直接 DrawTextW 都红
 $dt = $functions['DrawText1']
 if (!$dt) {
     $fail += '绘制段找不到 DrawText1（单行文字的唯一入口被删了？）'
@@ -467,14 +467,11 @@ if (!$dt) {
     if ($src -match '\bDrawCenteredText\s*\(') {
         $fail += '出现 DrawCenteredText：它已被 DrawText1 取代，不许新旧并存'
     }
-    foreach ($pat in @('SetBkMode\(dc, TRANSPARENT\)', 'DT_VCENTER')) {
+    foreach ($pat in @('SetBkMode\(dc, TRANSPARENT\)', 'DT_VCENTER', '\bDrawTextW\s*\(')) {
         foreach ($m in [regex]::Matches($src, $pat)) {
             if ($m.Index -ge $dt.Index -and $m.Index -lt $dtEnd) { continue }
             $line = ($src.Substring(0, $m.Index) -split "`n").Count
-            $ctx  = ($src.Substring(0, $m.Index) -split "`n")[([Math]::Max(0, $line - 16))..($line - 1)] -join "`n"
-            if ($ctx -notmatch '例外：') {
-                $fail += "L$line 手写单行文字绘制（应用 DrawText1；确需自选字体就就近写「例外：」并说明理由）"
-            }
+            $fail += "L$line 手写单行文字绘制（一律走 DrawText1，不再留例外）"
         }
     }
 }
