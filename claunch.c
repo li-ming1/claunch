@@ -4387,12 +4387,13 @@ static void PaintGrid(HDC dc, const RECT *clip)
             if (hot) DrawRoundFill(dc, r, hov ? g_brCellHi : g_brCell, g_penAccent, rad);
             if (empty) continue;             // 空槽没有图标/名字，ii 此时为 -1，不能往下走
             if (!g_items[ii].iconTried) EnsureIcon(ii);     // 已解析的格子省一次调用
-            BOOL plain = !hot && !wall && y >= g_titleH && y + g_cell <= g_ch &&
-                         (!clip || (!g_exactClip && clip->left <= x && clip->top <= y &&
-                           clip->right >= x + g_cell && clip->bottom >= y + g_cell));
-            // 整格贴片命中：圆角卡片+图标+文字一并位图搬运，仅悬停/拖动与壁纸绕过
+            BOOL plain = !hot && !wall && y >= g_titleH && y + g_cell <= g_ch;
+            // 整格贴片命中：圆角卡片+图标+文字一并位图搬运，仅悬停/拖动与壁纸绕过；
+            // 复杂裁剪下已建贴片也可安全命中（目标 DC 负责裁剪），只是冷态不建表
             if (plain && CellTile(dc, ii, &r, FALSE))
                 continue;
+            plain = plain && (!clip || (!g_exactClip && clip->left <= x && clip->top <= y &&
+                                       clip->right >= x + g_cell && clip->bottom >= y + g_cell));
             if (!hot && g_gridLines) {
                 RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
             }

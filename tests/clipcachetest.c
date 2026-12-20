@@ -1,6 +1,6 @@
-// tests/clipcachetest.c — R163 整格贴片缓存的裁剪准入：简单矩形完整盖住整格才落贴片，
+// tests/clipcachetest.c — R163/R165 整格贴片缓存的裁剪准入：简单矩形完整盖住整格才冷建表，
 // 整片网格失效（滚动）与单格裁剪仍逐像素等于整窗重绘；切进整格内部的窄条与精确更新区
-// 不得冷建表，但绘制结果仍须与整窗一致。
+// 冷态不得建表，但已有整格贴片可在复杂/精确裁剪下安全命中（目标 DC 裁剪），结果仍与整窗一致。
 #define UNICODE
 #define _UNICODE
 #define _CRT_SECURE_NO_WARNINGS
@@ -123,26 +123,32 @@ int main(void)
     Chk(s_ctDC && s_ctBmp, "full-cell simple clip builds cell tile");
     Chk(DiffIn(bitsLive, full1, one) == 0, "full-cell simple clip equals full paint");
 
+    // 复杂/精确裁剪冷态不建表；已有整格贴片时仍可安全命中（目标 DC 裁剪）
+    int lblIn = S_(2), lblH = S_(14), lblBot = S_(3);
+    int lx = ColX(0) + lblIn, ly = g_cell - (lblH + lblBot);
+    RECT cut = { lx + 2, ly + 2, lx + 8, ly + 8 };
+    FillNoise(bitsLive);
+    PaintClip(dcLive, &cut, TRUE);
+    Chk(s_ctDC && s_ctBmp, "exact clip reuses existing cell tile");
+    Chk(DiffIn(bitsLive, full1, cut) == 0, "exact clip hit equals full paint");
+
     // 裁剪只切入标签带的一小块：简单矩形没整盖格子，冷态不得建表
     PaintFull(dcFull, 0);
     memcpy(full0, bitsFull, sizeof full0);
     DropCellCache();
     FillNoise(bitsLive);
-    int lblIn = S_(2), lblH = S_(14), lblBot = S_(3);
-    int lx = ColX(0) + lblIn, ly = g_cell - (lblH + lblBot);
-    RECT cut = { lx + 2, ly + 2, lx + 8, ly + 8 };
     PaintClip(dcLive, &cut, FALSE);
     Chk(!s_ctDC && !s_ctBmp, "partial label clip refuses cold cell tile");
     Chk(DiffIn(bitsLive, full0, cut) == 0, "partial label clip equals full paint");
 
-    // 精确更新区即使形状是整片网格，也不得借简单矩形缓存（克隆旧视口会串图）
+    // 精确更新区即使形状是整片网格，冷态也不得借简单矩形缓存（克隆旧视口会串图）
     DropCellCache();
     FillNoise(bitsLive);
     PaintClip(dcLive, &grid, TRUE);
     Chk(!s_ctDC && !s_ctBmp, "exact clip refuses cold cell tile");
     Chk(DiffIn(bitsLive, full0, grid) == 0, "exact clip equals full paint");
 
-    // 拒绝后整格/整片裁剪仍应恢复建表与命中
+    // 拒绝后简单整格裁剪仍应恢复建表与命中
     DropCellCache();
     FillNoise(bitsLive);
     PaintClip(dcLive, &grid, FALSE);
