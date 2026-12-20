@@ -4,8 +4,9 @@
 
 .DESCRIPTION
     可读源表放在 PINYIN_PACKED 上方的 /* 可读源表 ... */ 注释里，不参与编译。
-    编码：组内按码点升序存增量 d —— d<=250 存 1 字节；d<=506 存 0xFB + 1 字节；
-    更大存 0xFC + 2 字节小端；0xFD 表示换下一组（首字母从 a 依次递增）。
+    编码：组内按码点升序存增量 d（0 表示换下一组），每符号 Rice(k=7)：d>>7 个 1、
+    一个 0，再 7 位小端余数；比特从字节最低位起装入。末尾补 1 字节 0，
+    供 C 解码器跨字节一次读到 16 位。
 
     -Write  按可读表重写 claunch.c 里的 PINYIN_PACKED
     -Check  只校验两者一致，不一致退出码 1（不变量 75 用）
@@ -48,23 +49,33 @@ function Get-Pairs([string]$s) {
     return , $map
 }
 
-# 码点表 -> 压缩字节
+# 码点表 -> 压缩字节（Rice k=7 比特流，换组码 d=0）
+function Add-Rice($bits, [int]$d) {
+    for ($j = 0; $j -lt ($d -shr 7); $j++) { $bits.Add(1) }
+    $bits.Add(0)
+    for ($j = 0; $j -lt 7; $j++) { $bits.Add(($d -shr $j) -band 1) }
+}
+
 function Encode-Bytes($map) {
-    $out = [System.Collections.Generic.List[byte]]::new()
+    $bits = [System.Collections.Generic.List[int]]::new()
     for ($g = 0; $g -lt 26; $g++) {
         $cps = [System.Collections.Generic.List[int]]::new()
         foreach ($kv in $map.GetEnumerator()) { if ($kv.Value -eq $g) { $cps.Add($kv.Key) } }
         $cps.Sort()
         $prev = 0x4DFF
         foreach ($cp in $cps) {
-            $d = $cp - $prev
-            if ($d -le 250) { $out.Add([byte]$d) }
-            elseif ($d -le 506) { $out.Add(0xFB); $out.Add([byte]($d - 251)) }
-            else { $out.Add(0xFC); $x = $d - 507; $out.Add([byte]($x -band 0xFF)); $out.Add([byte](($x -shr 8) -band 0xFF)) }
+            Add-Rice $bits ($cp - $prev)
             $prev = $cp
         }
-        $out.Add(0xFD)
+        Add-Rice $bits 0
     }
+    $out = [System.Collections.Generic.List[byte]]::new()
+    for ($i = 0; $i -lt $bits.Count; $i += 8) {
+        $v = 0
+        for ($j = 0; $j -lt 8 -and $i + $j -lt $bits.Count; $j++) { $v = $v -bor ($bits[$i + $j] -shl $j) }
+        $out.Add([byte]$v)
+    }
+    $out.Add(0)   # C 侧跨字节读取 16 位时的尾部保护字节
     return , $out.ToArray()
 }
 
@@ -73,12 +84,23 @@ function Decode-Bytes([byte[]]$b) {
     $map = [System.Collections.Generic.Dictionary[int,int]]::new()
     $initial = 0
     $prev = 0x4DFF
-    $i = 0
-    while ($i -lt $b.Length) {
-        $d = [int]$b[$i]; $i++
-        if ($d -eq 0xFD) { $initial++; $prev = 0x4DFF; continue }
-        if ($d -eq 0xFB) { $d = 251 + [int]$b[$i]; $i++ }
-        elseif ($d -eq 0xFC) { $d = 507 + [int]$b[$i] + ([int]$b[$i + 1] -shl 8); $i += 2 }
+    $bit = 0
+    $nb = $b.Length * 8
+    while ($bit -lt $nb) {
+        $q = 0
+        while ($bit -lt $nb) {
+            $x = ($b[$bit -shr 3] -shr ($bit -band 7)) -band 1
+            $bit++
+            if ($x) { $q++ } else { break }
+        }
+        $r = 0
+        for ($k = 0; $k -lt 7 -and $bit -lt $nb; $k++) {
+            $x = ($b[$bit -shr 3] -shr ($bit -band 7)) -band 1
+            $r = $r -bor ($x -shl $k)
+            $bit++
+        }
+        $d = ($q -shl 7) + $r
+        if ($d -eq 0) { $initial++; $prev = 0x4DFF; continue }
         $prev += $d
         if ($prev -le 0x9FA5 -and !$map.ContainsKey($prev)) { $map[$prev] = $initial }
     }
@@ -113,8 +135,8 @@ if ($Migrate) {
     foreach ($lit in [regex]::Matches($body, 'L"([^"]*)"')) { [void]$oldsb.Append($lit.Groups[1].Value) }
     $map = Get-Pairs $oldsb.ToString()
     $blob = Encode-Bytes $map
-    $head = "// 汉字表按拼音首字母分组，组内按码点升序存增量：1 字节直存 1..250，0xFB 后接 1 字节存 251..506，`r`n" +
-            "// 0xFC 后接 2 字节小端存更大增量，0xFD 表示换下一组（首字母 a..z 依次）。可读源表见下方注释，`r`n" +
+    $head = "// 汉字表按拼音首字母分组，组内按码点升序存增量（0=换组），Rice(k=7) 比特流：`r`n" +
+            "// 每符号 d>>7 个 1 后跟 0，再 7 位小端余数，低位先装字节。可读源表见下方注释，`r`n" +
             "// 两者由 tools/genpinyin.ps1 生成和校验（tests 会跑 -Check）。`r`n"
     $new = $head + (Format-Blob $blob) + "`r`n/* 可读源表（不参与编译，改表后跑 tools/genpinyin.ps1 -Write）：`r`n" + $readable + "`r`n*/`r`n"
     $txt = $txt.Substring(0, $m.Index) + $new + $txt.Substring($m.Index + $m.Length)
@@ -135,8 +157,15 @@ $same = ($have.Length -eq $want.Length)
 if ($same) { for ($i = 0; $i -lt $have.Length; $i++) { if ($have[$i] -ne $want[$i]) { $same = $false; break } } }
 
 if ($Check) {
+    if ($same) {
+        $dec = Decode-Bytes $have
+        foreach ($kv in $pairs.GetEnumerator()) {
+            if (!$dec.ContainsKey($kv.Key) -or $dec[$kv.Key] -ne $kv.Value) { $same = $false; break }
+        }
+        if ($same -and $dec.Count -ne $pairs.Count) { $same = $false }
+    }
     if ($same) { "PINYIN_PACKED ok: $($want.Length) bytes, $($pairs.Count) chars"; exit 0 }
-    "PINYIN_PACKED 与可读表不一致（表 $($have.Length) 字节 / 应为 $($want.Length) 字节）" | Write-Error
+    "PINYIN_PACKED 与可读表不一致或解码不符（表 $($have.Length) 字节 / 应为 $($want.Length) 字节）" | Write-Error
     exit 1
 }
 
