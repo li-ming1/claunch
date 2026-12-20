@@ -15,6 +15,12 @@ static HBITMAP g_bmp[2];
 static HBRUSH g_bg, g_bg2;
 static int g_checks, g_bad;
 
+static void Chk(BOOL ok, const char *what)
+{
+    g_checks++;
+    if (!ok) { g_bad++; printf("FAIL %s\n", what); }
+}
+
 static HFONT MkFont(int h, int w, const WCHAR *face, BYTE q, BOOL italic)
 {
     LOGFONTW lf;
@@ -103,6 +109,25 @@ int main(void)
             }
         }
         SelectObject(g_dc[0], old);
+    }
+    // R161 度量缓存键：同槽冲突、同指针改文、字体代数和旧缓存投毒都必须重算。
+    {
+        RECT wide = { 7, 5, 157, 29 };
+        WCHAR mbuf[16];
+        wcpy(mbuf, ACNT(mbuf), L"A!");
+        One(mbuf, fonts[0], wide, DT_CENTER, g_bg);
+        wcpy(mbuf, ACNT(mbuf), L"Aa");     // 与 A! 同槽（hash & 63 相同），宽度不同
+        One(mbuf, fonts[0], wide, DT_CENTER, g_bg);
+        One(L"分组0", fonts[0], wide, DT_CENTER, g_bg);
+        int slot = -1;
+        for (int i = 0; i < (int)_countof(s_tm); i++)
+            if (s_tm[i].f == fonts[0] && !wcmp_(s_tm[i].s, L"分组0")) { slot = i; break; }
+        Chk(slot >= 0, "分组0 应已进入文字度量缓存");
+        if (slot >= 0) {
+            s_tm[slot].sz.cx += 23; s_tm[slot].sz.cy += 5;
+            ReleaseFonts();                 // 字体代数 +1：同字体同原文也不能复用投毒项
+            One(L"分组0", fonts[0], wide, DT_CENTER, g_bg);
+        }
     }
     for (int fi = 0; fi < (int)_countof(fonts); fi++) DeleteObject(fonts[fi]);
     DeleteObject(g_bg); DeleteObject(g_bg2);

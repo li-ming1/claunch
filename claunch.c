@@ -354,6 +354,7 @@ static int       g_dpi = 96;
 
 static HFONT  g_font, g_fontT;
 static HFONT  g_fontIcon;   // 标题栏图标（Segoe MDL2 Assets，缺失时显示短标签）
+static UINT   g_fontGen;    // 字体重建代数：文字度量缓存按它整批失效
 static HBRUSH g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine, g_brAccent, g_brAccel, g_brPanel;
 static HBRUSH g_brSideSel;           // 选中分组底色
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
@@ -3573,6 +3574,7 @@ static void ScaleMetrics(void)
 
 static void ReleaseFonts(void)
 {
+    g_fontGen++;
     if (g_font)  { DeleteObject(g_font);  g_font  = NULL; }
     if (g_fontT) { DeleteObject(g_fontT); g_fontT = NULL; }
     if (g_fontIcon) { DeleteObject(g_fontIcon); g_fontIcon = NULL; }
@@ -3854,16 +3856,28 @@ static void ClearFilter(void)
 // ---------------------------------------------------------------- 绘制
 // 单行文字的唯一入口：字体/颜色走形参，恒透明底 + 垂直居中 + 单行 + 不改 & 前缀，
 // 调用方只补对齐与省略号。这四件套散在十几处写过，漏一件就是白底或换行
+// 度量按哈希槽缓存：须字体同代且原文一致；20 字以内缓存，长串仍现算。
+typedef struct { HFONT f; UINT gen; SIZE sz; WCHAR s[20]; } TmEnt;
+static TmEnt s_tm[64];
 static void DrawText1(HDC dc, HFONT f, RECT r, const WCHAR *txt, COLORREF col, UINT flags)
 {
     HFONT old = (HFONT)SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, col);
     int n = 0;
-    while (txt[n] >= L' ') n++;
-    SIZE sz;
-    if (n && !txt[n] && GetTextExtentPoint32W(dc, txt, n, &sz) &&
-        sz.cx <= r.right - r.left) {      // 能放下才走直排：省略号/裁剪语义不变
+    UINT h = 0;
+    while (txt[n] >= L' ') h = h * 33 + txt[n++];
+    SIZE sz = {0};
+    BOOL got = FALSE;
+    if (n && !txt[n]) {
+        TmEnt *c = &s_tm[h & 63];
+        if (c->f == f && c->gen == g_fontGen && !wcmp_(c->s, txt)) { sz = c->sz; got = TRUE; }
+        else if (GetTextExtentPoint32W(dc, txt, n, &sz)) {
+            got = TRUE;
+            if (n < 20) { c->f = f; c->gen = g_fontGen; c->sz = sz; wcpy(c->s, ACNT(c->s), txt); }
+        }
+    }
+    if (got && sz.cx <= r.right - r.left) {      // 能放下才走直排：省略号/裁剪语义不变
         int x = r.left;
         if (flags & DT_CENTER) x += (r.right - r.left - sz.cx) / 2;
         else if (flags & DT_RIGHT) x = r.right - sz.cx;
@@ -4026,7 +4040,7 @@ __declspec(noinline) static void InvalidateTitleText(void)
 {
     RECT r = g_titleText;
     if (g_titleW >= 0 && !g_flashAt && !g_filter[0] && !g_searchInput) {
-        int lim = r.right - r.left, w = (int)wlen_(g_hoverText) * S_(32) + S_(4);
+        int lim = r.right - r.left, w = S_((int)wlen_(g_hoverText) * 32 + 4);
         if (w < g_titleW) w = g_titleW;
         if (w < lim) { r.left += (lim - w) / 2; r.right = r.left + w; }
     }
@@ -4259,7 +4273,7 @@ static void PaintTitle(HDC dc)
         DrawText1(dc, g_font, ttl, ttl.right - ttl.left < S_(120) ? L"输入搜索" : L"输入关键词搜索所有分组",
                   C_DIM, DT_LEFT | DT_END_ELLIPSIS);
     } else {
-        int lim = ttl.right - ttl.left, w = (int)wlen_(g_hoverText) * S_(32) + S_(4);
+        int lim = ttl.right - ttl.left, w = S_((int)wlen_(g_hoverText) * 32 + 4);
         DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,
                   DT_CENTER | DT_END_ELLIPSIS);
         g_titleW = w < lim ? w : -1;
