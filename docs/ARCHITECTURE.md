@@ -134,7 +134,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 数据 | `g_items g_nItems g_groups g_nGroups` |
 | 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brSideSel g_penLine g_penAccent g_brPinOff g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_updRgn g_memFresh g_exactClip g_paintClip g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_searchInput g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
 | 拼音首字母 | `g_pyMap` |
-| 布局 | `g_btnRect g_pressBtn g_titleText` |
+| 布局 | `g_btnRect g_pressBtn g_titleText g_titleW` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
 | 对话框 | `g_dlg g_set` |
 | 热键捕获 | `g_capMods g_capVk g_capOk g_capWarn` |
@@ -509,10 +509,11 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
     人读副本，`-Migrate` 由它重建打包图，`-Write` 覆写，`-Check` 逐条比对；手改打包图、
     或改了可读表没同步，`docs/invariants.ps1` 第 75 条直接红。
 
-76. 悬停移动只失效真正变化的目标，不再存在整条标题带矩形：文字变只脏文字带，按钮变只脏
-    旧/新按钮矩形（`InvalidateBtn`），分组悬停只脏旧/新行（`InvalidateGroup` 同时接管
-    新建与引导按钮）。离开窗口、方向键换格和按钮抬起都要同时擦旧悬停按钮与 `g_pressBtn`，
-    少擦一个就在标题栏留下按压残影。
+76. 悬停移动只失效真正变化的目标，不再存在整条标题栏重画：普通悬停文字变化只脏新旧文字带宽
+    的居中共心带（`g_titleW` 记上次已画出的带宽；放不下、闪示、过滤、搜索或未画出时退回
+    整段 `g_titleText`），按钮变只脏旧/新按钮矩形（`InvalidateBtn`），分组悬停只脏旧/新行
+    （`InvalidateGroup` 同时接管新建与引导按钮）。离开窗口、方向键换格和按钮抬起都要同时
+    擦旧悬停按钮与 `g_pressBtn`，少擦一个就在标题栏留下按压残影。
 
 ## 5. 扩展手册（改这里有唯一正确答案）
 

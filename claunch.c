@@ -1491,6 +1491,7 @@ static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
 static RECT g_btnRect[BTN_SEARCH + 1];  // 下标即按钮编码（0 号位不用）
 static int  g_pressBtn = 0;   // 正按下的按钮：纯视觉反馈，动作仍即时生效
 static RECT g_titleText;      // 标题栏文字区：悬停文字变化只脏这一块，按钮不跟着重画
+static int  g_titleW = -1;    // 上次画出的悬停文字带宽：只脏新旧较宽的居中带（-1=整段）
 
 static void UpdateBtnRects(void)
 {
@@ -1504,6 +1505,7 @@ static void UpdateBtnRects(void)
     x -= w + S_(4);                           // 设置：最左
     SetRect(&g_btnRect[BTN_SET], x, y, x + w, y + h);
     SetRect(&g_titleText, g_sideW + S_(8), 0, x - S_(8), g_titleH);
+    g_titleW = -1;
 }
 
 static int BtnAt(POINT p)
@@ -4009,7 +4011,13 @@ __declspec(noinline) static void InvalidateBtn(int b)
 
 __declspec(noinline) static void InvalidateTitleText(void)
 {
-    InvalidateRect(g_hwnd, &g_titleText, FALSE);
+    RECT r = g_titleText;
+    if (g_titleW >= 0 && !g_flashAt && !g_filter[0] && !g_searchInput) {
+        int lim = r.right - r.left, w = (int)wlen_(g_hoverText) * S_(32) + S_(4);
+        if (w < g_titleW) w = g_titleW;
+        if (w < lim) { r.left += (lim - w) / 2; r.right = r.left + w; }
+    }
+    InvalidateRect(g_hwnd, &r, FALSE);
 }
 
 // 侧栏整段失效（滚轮滚分组列表）：InvalidateBtn/InvalidateCell/InvalidateGroup 同族
@@ -4217,9 +4225,11 @@ static void PaintTitle(HDC dc)
     if (!PaintHit(dc, &ttl)) {
         // 更新区只碰按钮/分隔线时全部跳过
     } else if (FlashActive()) {
+        g_titleW = -1;
         // 启动反馈优先：刚点过启动，先让用户看到结果（悬停/搜索都让位）
         DrawText1(dc, g_fontT, ttl, g_flashText, g_flashColor, DT_CENTER | DT_END_ELLIPSIS);
     } else if (g_filter[0]) {
+        g_titleW = -1;
         WCHAR txt[128];
         int ii = ItemAtView(g_hoverCell);
         if (ii >= 0 && ttl.right - ttl.left < S_(160)) {
@@ -4232,11 +4242,14 @@ static void PaintTitle(HDC dc)
         }
         DrawText1(dc, g_fontT, ttl, txt, C_TEXT, DT_LEFT | DT_END_ELLIPSIS);
     } else if (g_searchInput) {
+        g_titleW = -1;
         DrawText1(dc, g_font, ttl, ttl.right - ttl.left < S_(120) ? L"输入搜索" : L"输入关键词搜索所有分组",
                   C_DIM, DT_LEFT | DT_END_ELLIPSIS);
     } else {
+        int lim = ttl.right - ttl.left, w = (int)wlen_(g_hoverText) * S_(32) + S_(4);
         DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,
                   DT_CENTER | DT_END_ELLIPSIS);
+        g_titleW = w < lim ? w : -1;
     }
     PaintTitleButtons(dc);    // 钉住/关闭：悬停底、按下底、字形
     // 标题栏底部 1px 分隔线：与侧栏右边线连贯，把头部与内容区从视觉上分开
@@ -4616,7 +4629,8 @@ typedef struct {
 static DlgCtx g_dlg;      // 模态小窗（属性/重命名/取色/热键捕获）共用
 static DlgCtx g_set;      // 设置页独立上下文：非模态，可与模态窗并存
 
-static DlgCtx *DlgCtxOf(HWND h)
+// noinline：不把三目复制进七个 DlgProc，省约 0.6KB 文本；全在对话框冷路径调用
+__declspec(noinline) static DlgCtx *DlgCtxOf(HWND h)
 {
     return (g_set.hwnd && h == g_set.hwnd) ? &g_set : &g_dlg;
 }

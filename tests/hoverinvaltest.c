@@ -66,6 +66,7 @@ static void Idle(void)
     g_filter[0] = 0;
     g_searchInput = FALSE;
     g_pinned = FALSE;
+    g_titleW = -1;
     UpdateHoverText();
     ResetInv();
 }
@@ -194,6 +195,62 @@ int main(void)
     Chk(!g_full && g_invN == 3 && EqualRect(&g_inv[0], &g_titleText) &&
         EqualRect(&g_inv[1], &g_btnRect[BTN_PIN]) && EqualRect(&g_inv[2], &g_btnRect[BTN_SET]),
         "按钮悬停+另一按压移出：标题文字+旧悬停按钮+按压按钮");
+
+    // ⑧ R156：普通悬停换字只脏新旧居中带的并集；放不下、闪示、过滤、搜索、几何重算退回整段。
+    Idle();
+    wcpy(g_hoverText, ACNT(g_hoverText), L"短名");
+    g_titleW = 8 * S_(32) + S_(4);          // 旧字比新字宽：带宽取旧
+    ResetInv();
+    InvalidateTitleText();
+    {
+        RECT want = g_titleText;
+        int lim = want.right - want.left, w = g_titleW;
+        if (w < lim) { want.left += (lim - w) / 2; want.right = want.left + w; }
+        Chk(!g_full && g_invN == 1 && EqualRect(&g_inv[0], &want),
+            "换窄标题只脏较宽旧带宽的居中共心带");
+        Chk(want.left > g_titleText.left && want.right < g_titleText.right,
+            "窄标题失效带应窄于整段文字区（夹具确实走新路径）");
+    }
+    ResetInv();
+    g_titleW = (int)wlen_(L"短") * S_(32) + S_(4);   // 新字更宽：带宽取新
+    wcpy(g_hoverText, ACNT(g_hoverText), L"新的长标题");
+    InvalidateTitleText();
+    {
+        RECT want = g_titleText;
+        int lim = want.right - want.left, w = (int)wlen_(g_hoverText) * S_(32) + S_(4);
+        want.left += (lim - w) / 2; want.right = want.left + w;
+        Chk(!g_full && g_invN == 1 && EqualRect(&g_inv[0], &want),
+            "换宽标题只脏较宽新带宽的居中共心带");
+    }
+    ResetInv();
+    wcpy(g_hoverText, ACNT(g_hoverText), L"这一段很长很长很长很长很长很长很长很长很长很长很长很长很长");
+    g_titleW = 16 * S_(32) + S_(4);
+    InvalidateTitleText();
+    Chk(!g_full && g_invN == 1 && EqualRect(&g_inv[0], &g_titleText),
+        "悬停文字放不下时退回整段标题文字区");
+    ResetInv();
+    wcpy(g_hoverText, ACNT(g_hoverText), L"短");
+    g_titleW = (int)wlen_(L"短") * S_(32) + S_(4);
+    g_flashAt = GetTickCount64();
+    InvalidateTitleText();
+    Chk(!g_full && g_invN == 1 && EqualRect(&g_inv[0], &g_titleText),
+        "闪示优先时标题退回整段");
+    g_flashAt = 0;
+    ResetInv();
+    g_filter[0] = L'x'; g_filter[1] = 0;
+    InvalidateTitleText();
+    Chk(!g_full && g_invN == 1 && EqualRect(&g_inv[0], &g_titleText),
+        "过滤结果标题退回整段");
+    g_filter[0] = 0;
+    ResetInv();
+    g_searchInput = TRUE;
+    InvalidateTitleText();
+    Chk(!g_full && g_invN == 1 && EqualRect(&g_inv[0], &g_titleText),
+        "搜索输入态标题退回整段");
+    g_searchInput = FALSE;
+    g_titleW = 64;
+    UpdateBtnRects();
+    Chk(g_titleW == -1, "按钮几何重算后标题带宽缓存失效");
 
     printf("hoverinvaltest: %d checks %s\n", g_checks, g_fail ? "FAIL" : "green");
     return g_fail ? 1 : 0;
