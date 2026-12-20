@@ -4239,34 +4239,32 @@ static void PaintSidebar(HDC dc)
 static void PaintTitle(HDC dc)
 {
     RECT ttl = g_titleText;
-    if (!PaintHit(dc, &ttl)) {
-        // 更新区只碰按钮/分隔线时全部跳过
-    } else if (FlashActive()) {
+    if (PaintHit(dc, &ttl)) {
         g_titleW = -1;
-        // 启动反馈优先：刚点过启动，先让用户看到结果（悬停/搜索都让位）
-        DrawText1(dc, g_fontT, ttl, g_flashText, g_flashColor, DT_CENTER | DT_END_ELLIPSIS);
-    } else if (g_filter[0]) {
-        g_titleW = -1;
-        WCHAR txt[128];
-        int ii = ItemAtView(g_hoverCell);
-        if (ii >= 0 && ttl.right - ttl.left < S_(160)) {
-            // 窄窗口的格子已有程序名，标题优先标明它来自哪个分组。
-            wcpy(txt, ACNT(txt), g_groups[g_items[ii].group].name);
-        } else if (ii >= 0) {
-            wfmt(txt, ACNT(txt), L"%s   ·   %s", g_filter, g_hoverText);
+        if (FlashActive()) {
+            // 启动反馈优先：刚点过启动，先让用户看到结果（悬停/搜索都让位）
+            DrawText1(dc, g_fontT, ttl, g_flashText, g_flashColor, DT_CENTER | DT_END_ELLIPSIS);
+        } else if (g_filter[0]) {
+            WCHAR txt[128];
+            int ii = ItemAtView(g_hoverCell);
+            if (ii >= 0 && ttl.right - ttl.left < S_(160)) {
+                // 窄窗口的格子已有程序名，标题优先标明它来自哪个分组。
+                wcpy(txt, ACNT(txt), g_groups[g_items[ii].group].name);
+            } else if (ii >= 0) {
+                wfmt(txt, ACNT(txt), L"%s   ·   %s", g_filter, g_hoverText);
+            } else {
+                wfmt(txt, ACNT(txt), L"%s   ·   %d 项", g_filter, ViewCount());
+            }
+            DrawText1(dc, g_fontT, ttl, txt, C_TEXT, DT_LEFT | DT_END_ELLIPSIS);
+        } else if (g_searchInput) {
+            DrawText1(dc, g_font, ttl, ttl.right - ttl.left < S_(120) ? L"输入搜索" : L"输入关键词搜索所有分组",
+                      C_DIM, DT_LEFT | DT_END_ELLIPSIS);
         } else {
-            wfmt(txt, ACNT(txt), L"%s   ·   %d 项", g_filter, ViewCount());
+            int lim = ttl.right - ttl.left, w = S_((int)wlen_(g_hoverText) * 32 + 4);
+            DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,
+                      DT_CENTER | DT_END_ELLIPSIS);
+            g_titleW = w < lim ? w : -1;
         }
-        DrawText1(dc, g_fontT, ttl, txt, C_TEXT, DT_LEFT | DT_END_ELLIPSIS);
-    } else if (g_searchInput) {
-        g_titleW = -1;
-        DrawText1(dc, g_font, ttl, ttl.right - ttl.left < S_(120) ? L"输入搜索" : L"输入关键词搜索所有分组",
-                  C_DIM, DT_LEFT | DT_END_ELLIPSIS);
-    } else {
-        int lim = ttl.right - ttl.left, w = S_((int)wlen_(g_hoverText) * 32 + 4);
-        DrawText1(dc, g_fontT, ttl, g_hoverText, g_hoverActive ? C_TEXT : C_DIM,
-                  DT_CENTER | DT_END_ELLIPSIS);
-        g_titleW = w < lim ? w : -1;
     }
     PaintTitleButtons(dc);    // 钉住/关闭：悬停底、按下底、字形
     // 标题栏底部 1px 分隔线：与侧栏右边线连贯，把头部与内容区从视觉上分开
