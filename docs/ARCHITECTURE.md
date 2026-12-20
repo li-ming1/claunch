@@ -75,7 +75,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateBtn InvalidateTitleText PaintHit`、`FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
 | 28 | 标题栏按钮图形 | L3 | 搜索、置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
-| 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer DropWallCache DropLabelCache` |
+| 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer DropWallCache DropCellCache CellTile` |
 | 30 | 对话框 | L5 | 模态生命周期、通用控件上下文与系统选色和文件选择；壁纸图片的解码 | `DlgCtxOf DlgControl DlgButton PickColor PickPath BrowseForFile CreateCenteredPopup RunDialog RunModal LoadWall` |
 | 31 | 设置页 | L5 | 非模态设置页的创建、高级选项展开、绘制和状态刷新 | `CreateSettingsDialog CreateSettingsPage ToggleAdvanced CloseSettings TogglePin DrawSettingsItem CommitSettings ApplyCellBase RefreshSettings RefreshStepValues` |
 | 32 | 对话框：消息处理 | L5 | 通用对话框的每条消息一个小函数 | `HandleSettingsCommand OnDlgCreate OnDlgPaint OnDlgNcHitTest DlgResetColors`、`OnDlgDrawItem OnDlgCommand` |
@@ -106,7 +106,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 状态 | 所有者 | 派生/收尾 |
 |---|---|---|
 | `g_pal` / `g_theme` / `g_opacity` / `g_gridLines` | 设置页 / 外观设置 | `CommitSettings()` 更新主题、保存并刷新控件，简洁模式开启时保存 GridLines=0 并刷新面板 |
-| `g_fontGen` / `g_themeGen` | 资源 | `MakeFonts()` / `MakeThemeObjects()` 重建对象时递增；文字度量缓存与标签贴片按代数失效 |
+| `g_fontGen` / `g_themeGen` | 资源 | `MakeFonts()` / `MakeThemeObjects()` 重建对象时递增；文字度量缓存与整格贴片按代数失效；图标替换、贴片释放与网格线开关也推 `g_themeGen` |
 | `g_cellBase` / `g_cell` / `g_cols` / `g_gapR` | 布局 | `ApplyCellBase()` 统一按钮和滚轮的步长与边界，`UpdateCell()` 重排，`TIMER_ICONS` 延迟重载图标 |
 | `g_scroll` / `g_scrollTo` / `g_grpScroll` | 布局 | `ClampScroll()` / `ClampGrpScroll()`；缓动由 `TIMER_SCROLL` |
 | `s_viewIdx` / `s_viewN` / `s_viewEnd` / `s_viewValid` | 布局 | 条目/分组/过滤变更后 `ViewDirty()`，读取走 `ViewCount/ItemAtView` |
@@ -303,8 +303,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、
 相对路径往返、托盘提示、键盘导航的可见性、网格几何互逆与滚动可视带、标签贴片失效契约
-（`tests/labeltest.c`：文字/网格线/换肤代数/尺寸/换代/同余槽位/GDI 句柄）、裁剪准入与
-滚动整片网格局部重绘的逐像素对照（`tests/clipcachetest.c`：冷建表/精确区拒绝/切口回退）、文字直排快路径
+（`tests/labeltest.c`：整格贴片的文字/图标/相位/换肤代数/尺寸/换代/槽位顶替/GDI 句柄）、裁剪准入与
+滚动整片网格及单格局部重绘的逐像素对照（`tests/clipcachetest.c`：冷建表/精确区拒绝/切口回退/整格简单裁剪）、文字直排快路径
 逐像素对照（`tests/textprobe.c`：字体/对齐/省略号/裁剪/控制符回退）、悬停与标题失效
 矩形（`tests/hoverinvaltest.c`：按钮/分组/格子/移出只脏旧+新+文字区）、拖动中点键的
 守卫、四个外来数据入入口（ini 值 / 拖放文件 / .lnk 快捷方式 / 注册表 Run 值）的

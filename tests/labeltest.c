@@ -1,31 +1,30 @@
-// tests/labeltest.c — R151 标签贴片缓存（LabelTile）的失效契约。
-// 缓存命中会直接 BitBlt 旧像素；任何漏掉的键都会显示旧名字/旧主题。
-// 这里用独立 DIB 反复冷算作对照：文字、网格线、尺寸、换代、换肤重建、
-// 槽位复用（512 同余顶替）与隐藏释放后的 GDI 句柄都要逐像素/逐个对齐。
+// tests/labeltest.c — R163 整格贴片缓存（CellTile）的失效契约。
+// CellTile 命中直接 BitBlt 整格像素；任何漏掉的键都会显示旧名字/旧图标/旧主题。
+// 这里用独立 DIB 检查：文字、图标身份、像素位置（ClearType 相位）、资源换代、
+// 格子尺寸、图集槽位隔离与同余顶替、隐藏释放后的 GDI 句柄。冷拒绝不得建表或动目标。
 #define UNICODE
 #define _UNICODE
+#define _CRT_SECURE_NO_WARNINGS
 #define wWinMain claunch_probe_wWinMain
 #include "../claunch.c"
 #include <stdio.h>
+#include <string.h>
 
-#define TW 128
-#define TH 40
+#define TW 176
+#define TH 96
 #define PIX (TW * TH * 4)
-#define TX 9
-#define TY 5
-#define LW 96
-#define LH 16
+#define CY 12
+#define CELL0 64
+#define CELL1 56
+#define NOISE RGB(7, 9, 13)
 
 static HDC      g_dc;
 static HBITMAP  g_bmp;
 static HGDIOBJ  g_oldBmp;
 static void    *g_bits;
-static BYTE     g_snap[PIX], g_tmp[PIX], g_solid[PIX], g_exp[PIX], g_exp2[PIX];
+static BYTE     g_exp[PIX], g_snap[PIX], g_noise[PIX];
 static BYTE     g_keep[4][PIX];
 static int      g_checks, g_bad;
-
-static const COLORREF BG0 = RGB(22, 24, 30), FG0 = RGB(232, 234, 238), CELL0 = RGB(38, 42, 50);
-static const COLORREF BG1 = RGB(48, 30, 62), FG1 = RGB(250, 210, 60), CELL1 = RGB(70, 60, 110);
 
 static void Chk(BOOL ok, const char *what)
 {
@@ -38,17 +37,16 @@ static void Chk(BOOL ok, const char *what)
 
 static DWORD PixVal(COLORREF c)
 {
-    return ((DWORD)(c >> 16) & 0xFFu) | ((DWORD)c & 0xFF00u) | (((DWORD)c & 0xFFu) << 16);
+    return ((DWORD)(c >> 16) & 0xFFu) | ((DWORD)c & 0xFF00u) |
+           (((DWORD)c & 0xFFu) << 16);
 }
 
-static void FillBytes(void *p, COLORREF c)
+static void FillAll(COLORREF c)
 {
-    DWORD *q = (DWORD *)p, v = PixVal(c) | 0xFF000000u;
+    DWORD *q = (DWORD *)g_bits, v = PixVal(c) | 0xFF000000u;
     for (int i = 0; i < TW * TH; i++) q[i] = v;
     GdiFlush();
 }
-
-static void FillTarget(COLORREF c) { FillBytes(g_bits, c); }
 
 static void Shot(BYTE *dst)
 {
@@ -56,7 +54,7 @@ static void Shot(BYTE *dst)
     memcpy(dst, g_bits, PIX);
 }
 
-static int RgbSame(const BYTE *a, const BYTE *b)
+static int Same(const BYTE *a, const BYTE *b)
 {
     const DWORD *x = (const DWORD *)a, *y = (const DWORD *)b;
     for (int i = 0; i < TW * TH; i++)
@@ -64,31 +62,59 @@ static int RgbSame(const BYTE *a, const BYTE *b)
     return 1;
 }
 
-static int RgbDiff(const BYTE *a, const BYTE *b)
+static void SetItem(int ii, const WCHAR *txt, HICON ic)
 {
-    const DWORD *x = (const DWORD *)a, *y = (const DWORD *)b;
-    int n = 0;
-    for (int i = 0; i < TW * TH; i++)
-        if (((x[i] ^ y[i]) & 0x00FFFFFFu) != 0) ++n;
-    return n;
+    wcpy(g_items[ii].name, ACNT(g_items[ii].name), txt);
+    g_items[ii].icon = ic;
 }
 
-static BOOL Draw(const WCHAR *txt, int ii, BOOL allow, int w, int h)
+static BOOL CallTile(int ii, int x, BOOL put)
 {
-    RECT lr = { TX, TY, TX + w, TY + h };
-    BOOL r = LabelTile(g_dc, ii, &lr, txt, allow);
+    RECT r = { x, CY, x + g_cell, CY + g_cell };
+    BOOL ok = CellTile(g_dc, ii, &r, put);
     GdiFlush();
-    return r;
+    return ok;
 }
 
-static void Pal(COLORREF bg, COLORREF fg, COLORREF cell, BOOL lines)
+// 只画目标格：底色 + 左上标记块 + 正文；标记块让“旧底色/旧格”一眼可辨
+static void PaintCell(int x, COLORREF bg, COLORREF mark, const WCHAR *txt, COLORREF fg)
 {
-    BOOL changed = (g_pal.bg != bg || g_pal.text != fg || g_pal.cell != cell);
-    g_pal.bg = bg;
-    g_pal.text = fg;
-    g_pal.cell = cell;
-    g_gridLines = lines;
-    if (changed) MakeThemeObjects();   // 真换肤路径：重建画刷并换代贴片
+    DWORD *q = (DWORD *)g_bits;
+    DWORD bv = PixVal(bg) | 0xFF000000u, mv = PixVal(mark) | 0xFF000000u;
+    for (int row = 0; row < g_cell; row++)
+        for (int col = 0; col < g_cell; col++)
+            q[(CY + row) * TW + x + col] = (col < 12 && row < 12) ? mv : bv;
+    GdiFlush();
+    RECT tr = { x + 4, CY + g_cell - 22, x + g_cell - 4, CY + g_cell - 5 };
+    DrawText1(g_dc, g_font, tr, txt, fg, DT_CENTER | DT_END_ELLIPSIS);
+    GdiFlush();
+}
+
+static void MustMiss(int ii, int x, const char *what)
+{
+    FillAll(NOISE);
+    Shot(g_noise);
+    BOOL hit = CallTile(ii, x, FALSE);
+    Shot(g_snap);
+    Chk(!hit, what);
+    Chk(Same(g_snap, g_noise), "miss leaves target untouched");
+}
+
+static void PaintAndCapture(int ii, int x, COLORREF bg, COLORREF mark,
+                            const WCHAR *txt, COLORREF fg)
+{
+    FillAll(NOISE);
+    PaintCell(x, bg, mark, txt, fg);
+    Shot(g_exp);
+    Chk(CallTile(ii, x, TRUE), "put stores tile");
+}
+
+static void ExpectHit(int ii, int x, const char *what)
+{
+    FillAll(NOISE);
+    Chk(CallTile(ii, x, FALSE), what);
+    Shot(g_snap);
+    Chk(Same(g_snap, g_exp), "hit reproduces full cell pixels");
 }
 
 static BOOL InitTarget(void)
@@ -97,7 +123,7 @@ static BOOL InitTarget(void)
     ZeroMemory(&bi, sizeof bi);
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = TW;
-    bi.bmiHeader.biHeight = -TH;      // top-down：g_bits 的第 0 行就是屏幕顶行
+    bi.bmiHeader.biHeight = -TH;
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
@@ -109,266 +135,141 @@ static BOOL InitTarget(void)
     return TRUE;
 }
 
-static BOOL InitFont(void)
-{
-    g_font = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                         DEFAULT_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    return g_font != NULL;
-}
-
 static int Cleanup(int rc)
 {
-    DropLabelCache();
+    DropCellCache();
     ReleaseThemeObjects();
-    if (g_font) { DeleteObject(g_font); g_font = NULL; }
+    ReleaseFonts();
     if (g_dc && g_bmp && g_oldBmp) SelectObject(g_dc, g_oldBmp);
     if (g_bmp) { DeleteObject(g_bmp); g_bmp = NULL; }
     if (g_dc) { DeleteDC(g_dc); g_dc = NULL; }
     return rc;
 }
 
-// 在当前调色/网格线下重新冷算一份基准，不主动 Drop：若键漏验，返回值会和旧贴片相同。
-static void WarmBase(COLORREF bg, COLORREF fg, COLORREF cell, BOOL lines,
-                     COLORREF fill, const char *what)
-{
-    Pal(bg, fg, cell, lines);
-    FillTarget(fill);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), what);
-    Shot(g_snap);
-}
-
-// 换肤色/切网格线后不得复用旧图；live 与随后冷算一致，且确实变了样。
-static void KeyCase(const char *what, COLORREF bg, COLORREF fg, COLORREF cell,
-                    BOOL lines, COLORREF fill, const BYTE *base)
-{
-    Pal(bg, fg, cell, lines);
-    FillTarget(fill);
-    BOOL live = Draw(L"Alpha", 0, TRUE, LW, LH);
-    Shot(g_snap);
-    DropLabelCache();
-    FillTarget(fill);
-    BOOL cold = Draw(L"Alpha", 0, TRUE, LW, LH);
-    Shot(g_tmp);
-    Chk(live && cold, what);
-    Chk(RgbSame(g_snap, g_tmp), what);
-    Chk(!RgbSame(g_snap, base), what);
-}
-
-static void RestoreS0(const char *what)
-{
-    WarmBase(BG0, FG0, CELL0, TRUE, CELL0, what);
-    Chk(RgbSame(g_snap, g_exp), what);
-}
-
 int main(void)
 {
-    if (!InitTarget() || !InitFont()) {
-        printf("labeltest: cannot create DIB/font\n");
-        return Cleanup(1);
-    }
+    if (!InitTarget()) { printf("labeltest: cannot create DIB\n"); return Cleanup(1); }
+    g_slots = 20;                       // CellTile 按视口槽数取整到 16 倍数 → 32 槽
+    g_cell = CELL0;
+    g_gridLines = TRUE;
+    g_pal = *PresetPalette(0);
+    MakeFontsAndBrushes();
+    DropCellCache();
+    if (!g_font) { printf("labeltest: cannot create font\n"); return Cleanup(1); }
 
-    // 1) 冷缓存 + allow=FALSE：不得建表，不得动目标
-    Pal(BG0, FG0, CELL0, TRUE);
-    FillTarget(CELL0);
-    DropLabelCache();
-    Chk(!Draw(L"Alpha", 0, FALSE, LW, LH), "cold !allow refuses");
-    Shot(g_snap);
-    FillBytes(g_solid, CELL0);
-    Chk(RgbSame(g_snap, g_solid), "cold !allow leaves target untouched");
-    Chk(!s_lblDC && !s_lblBmp && s_lblW == 0 && s_lblH == 0, "cold !allow creates no sheet");
+    const COLORREF c1 = RGB(34, 38, 48), c2 = RGB(84, 116, 170);
+    const COLORREF m1 = RGB(220, 90, 70), m2 = RGB(90, 200, 120);
+    const COLORREF f1 = RGB(240, 242, 246), f2 = RGB(250, 230, 140);
+    const HICON i1 = (HICON)(UINT_PTR)0x1110, i2 = (HICON)(UINT_PTR)0x2220;
+    const WCHAR *t0 = L"Alpha", *t1 = L"Beta";
 
-    // 2) 冷建表：保存基线 E0，并确认真的有字
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "cold allow builds");
+    // 1) 冷缓存 put=FALSE：不得建表，不得动目标
+    SetItem(0, t0, i1);
+    Chk(!CallTile(0, 8, FALSE), "cold put=false refuses");
+    Chk(!s_ctDC && !s_ctBmp && s_ctCell == 0 && s_ctN == 0, "cold refusal creates no atlas");
+
+    // 2) put=TRUE 建表并捕获整格；命中只搬像素
+    PaintAndCapture(0, 8, c1, m1, t0, f1);
+    Chk(s_ctDC && s_ctBmp && s_ctCell == CELL0 && s_ctN == 32, "atlas slots = 16 multiple");
+    ExpectHit(0, 8, "warm hit");
+
+    // 3) 改名：不得复用旧文字贴片
+    SetItem(0, t1, i1);
+    MustMiss(0, 8, "text change invalidates");
+    PaintAndCapture(0, 8, c1, m2, t1, f1);
+    ExpectHit(0, 8, "hit after text rebuild");
+
+    // 4) 图标身份变化：句柄不同即失效
+    SetItem(0, t1, i2);
+    MustMiss(0, 8, "icon change invalidates");
+    PaintAndCapture(0, 8, c2, m1, t1, f2);
+    ExpectHit(0, 8, "hit after icon rebuild");
+
+    // 5) 同一条目换列：贴片存的是该列 ClearType 相位，位置不同不得复用
+    SetItem(0, t1, i2);
+    MustMiss(0, 72, "x change invalidates");
+    PaintAndCapture(0, 72, c2, m1, t1, f2);
+    ExpectHit(0, 72, "hit at new x");
+    MustMiss(0, 8, "old x invalidates");
+    PaintAndCapture(0, 8, c2, m1, t1, f2);
+
+    // 6) 主题换代：MakeThemeObjects 推进 g_themeGen，旧贴片整批失效
+    UINT g0 = g_themeGen;
+    g_pal = *PresetPalette(1);
+    MakeThemeObjects();
+    Chk(g_themeGen != g0, "theme rebuild bumps epoch");
+    MustMiss(0, 8, "theme change invalidates");
+    PaintAndCapture(0, 8, RGB(245, 245, 248), m2, t1, RGB(30, 30, 35));
+    ExpectHit(0, 8, "hit after theme rebuild");
+
+    // 7) 网格线模式：产品由设置开关推进代数
+    g_gridLines = !g_gridLines;
+    ++g_themeGen;
+    MustMiss(0, 8, "grid style change invalidates");
+    PaintAndCapture(0, 8, c1, m1, t1, f1);
+
+    // 8) 格子尺寸变化：put=false 拒绝，put=true 丢弃重建图集
+    g_cell = CELL1;
+    MustMiss(0, 8, "cell size change misses");
+    PaintAndCapture(0, 8, c1, m1, t1, f1);
+    Chk(s_ctCell == CELL1 && s_ctN == 32, "resize rebuilds atlas");
+    ExpectHit(0, 8, "hit after resize");
+    g_cell = CELL0;
+    MustMiss(0, 8, "restore size misses");
+    PaintAndCapture(0, 8, c1, m1, t1, f1);
+    Chk(s_ctCell == CELL0, "restored size rebuilds");
+
+    // 9) 槽位隔离与同余顶替：32 槽时 ii=0 与 ii=32 共用槽，但键不符必须回退
+    DropCellCache();
+    SetItem(0, L"Slot zero", i1);
+    SetItem(1, L"Slot one", i1);
+    SetItem(31, L"Slot 31", i1);
+    PaintAndCapture(0, 8, RGB(40, 44, 52), m1, L"Slot zero", f1);
+    memcpy(g_keep[0], g_bits, PIX);
     Shot(g_exp);
-    Chk(s_lblDC && s_lblBmp && s_lblW == LW && s_lblH == LH, "sheet matches label geometry");
-    Chk(RgbDiff(g_exp, g_solid) > 0, "cold label has visible text");
+    PaintAndCapture(1, 72, RGB(50, 60, 70), m2, L"Slot one", f2);
+    memcpy(g_keep[1], g_bits, PIX);
+    PaintAndCapture(31, 8, RGB(70, 50, 60), m1, L"Slot 31", f1);
+    memcpy(g_keep[2], g_bits, PIX);
+    FillAll(NOISE); Chk(CallTile(0, 8, FALSE), "slot0 hit"); Shot(g_snap); Chk(Same(g_snap, g_keep[0]), "slot0 pixels");
+    FillAll(NOISE); Chk(CallTile(1, 72, FALSE), "slot1 hit"); Shot(g_snap); Chk(Same(g_snap, g_keep[1]), "slot1 pixels");
+    FillAll(NOISE); Chk(CallTile(31, 8, FALSE), "slot31 hit"); Shot(g_snap); Chk(Same(g_snap, g_keep[2]), "slot31 pixels");
 
-    // 3) 命中覆盖整块标签区（含背景），区外目标保持原样；allow=FALSE 不影响命中
-    FillTarget(BG1);
-    Chk(Draw(L"Alpha", 0, FALSE, LW, LH), "warm hit served with !allow");
-    Shot(g_snap);
-    {
-        const BYTE *a = g_snap + (TY * TW + TX) * 4;
-        const BYTE *b = g_exp + (TY * TW + TX) * 4;
-        int ok = 1;
-        for (int y = 0; y < LH && ok; y++) {
-            const DWORD *pa = (const DWORD *)(a + y * TW * 4);
-            const DWORD *pb = (const DWORD *)(b + y * TW * 4);
-            for (int x = 0; x < LW; x++)
-                if (((pa[x] ^ pb[x]) & 0x00FFFFFFu) != 0) { ok = 0; break; }
-        }
-        Chk(ok, "hit restores cached label rect");
-        DWORD p0 = ((DWORD *)g_snap)[0], e0 = PixVal(BG1);
-        Chk(((p0 ^ e0) & 0x00FFFFFFu) == 0, "hit leaves outside pixels alone");
+    // ii=32 顶替槽 0 后，ii=0 不得误用；重画后才恢复
+    SetItem(32, L"Wrap 32", i2);
+    PaintAndCapture(32, 8, RGB(80, 80, 40), m2, L"Wrap 32", f2);
+    SetItem(0, L"Slot zero", i1);
+    MustMiss(0, 8, "same-slot wrap invalidates");
+    PaintAndCapture(0, 8, RGB(40, 44, 52), m1, L"Slot zero", f1);
+    ExpectHit(0, 8, "slot0 restored after wrap");
+    PaintAndCapture(32, 8, RGB(80, 80, 40), m2, L"Wrap 32", f2);
+    ExpectHit(32, 8, "slot32 hit after rewrap");
+
+    // 10) 槽数上限 512：g_slots 再大也只建 512 槽图集
+    g_slots = 600;
+    DropCellCache();
+    SetItem(0, L"Cap", i1);
+    PaintAndCapture(0, 8, c1, m1, L"Cap", f1);
+    Chk(s_ctN == 512, "slot count caps at 512");
+    g_slots = 20;
+
+    // 11) 释放换代与 GDI 句柄：隐藏/重建后不得泄漏
+    DropCellCache();
+    UINT g1 = g_themeGen;
+    DropCellCache();
+    Chk(g_themeGen != g1, "drop bumps epoch");
+    DWORD gdi0 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    for (int k = 0; k < 64; k++) {
+        SetItem(0, t0, i1);
+        PaintAndCapture(0, 8, c1, m1, t0, f1);
+        DropCellCache();
     }
-
-    // 4) 键不匹配但 allow=FALSE：拒绝重建且保留旧贴片；allow=TRUE 才更新
-    FillTarget(BG1);
-    Chk(!Draw(L"Beta", 0, FALSE, LW, LH), "mismatched text !allow refuses");
-    Shot(g_snap);
-    FillBytes(g_solid, BG1);
-    Chk(RgbSame(g_snap, g_solid), "mismatched text !allow leaves target untouched");
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, FALSE, LW, LH), "old tile still hits after refused rebuild");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_exp), "old tile intact after refused rebuild");
-
-    FillTarget(CELL0);
-    Chk(Draw(L"Beta", 0, TRUE, LW, LH), "changed text rebuilds");
-    Shot(g_snap);
-    Chk(!RgbSame(g_snap, g_exp), "changed text changes pixels");
-    FillBytes(g_solid, CELL0);
-    Chk(RgbDiff(g_snap, g_solid) > 0, "changed text visible");
-    {
-        BYTE beta[PIX];
-        memcpy(beta, g_snap, PIX);
-        DropLabelCache();
-        FillTarget(CELL0);
-        Chk(Draw(L"Beta", 0, TRUE, LW, LH), "cold Beta builds");
-        Shot(g_tmp);
-        Chk(RgbSame(beta, g_tmp), "live Beta equals cold Beta");
-    }
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "Alpha rebuilds after Beta");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_exp), "Alpha restored equals cold E0");
-
-    // 5) 换肤/网格线失效：文字色、卡片色、网格线、底色。每个改动都必须与冷算一致
-    KeyCase("fg key invalidation", BG0, FG1, CELL0, TRUE, CELL0, g_exp);
-    RestoreS0("restore after fg case");
-    KeyCase("cell key invalidation", BG0, FG0, CELL1, TRUE, CELL1, g_exp);
-    RestoreS0("restore after cell case");
-    KeyCase("lines key invalidation", BG0, FG0, CELL0, FALSE, BG0, g_exp);
-    RestoreS0("restore after lines case");
-
-    // 底色在 lines=FALSE 时直接露出：单独建一份该状态基准
-    DropLabelCache();
-    Pal(BG0, FG0, CELL0, FALSE);
-    FillTarget(BG0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "warm lines-off base");
-    Shot(g_exp2);
-    KeyCase("bg key invalidation", BG1, FG0, CELL0, FALSE, BG1, g_exp2);
-    Pal(BG0, FG0, CELL0, FALSE);
-    FillTarget(BG0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "restore lines-off base");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_exp2), "restore lines-off equals cold");
-    RestoreS0("restore S0 after lines-off");
-
-    // 6) 标签尺寸变化：旧表作废并按新尺寸重建；改回旧尺寸时 allow=FALSE 必须拒绝
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, 80, 14), "new label dims rebuild");
-    Shot(g_tmp);
-    Chk(s_lblW == 80 && s_lblH == 14, "sheet geometry follows new dims");
-    Chk(!RgbSame(g_tmp, g_exp), "new dims output differs");
-    DropLabelCache();
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, 80, 14), "cold new dims build");
-    Shot(g_snap);
-    Chk(RgbSame(g_tmp, g_snap), "live new dims equals cold");
-    FillTarget(CELL0);
-    Chk(!Draw(L"Alpha", 0, FALSE, LW, LH), "old dims refuses with !allow");
-    Shot(g_snap);
-    FillBytes(g_solid, CELL0);
-    Chk(RgbSame(g_snap, g_solid), "old dims refusal leaves target untouched");
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "old dims rebuild");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_exp), "old dims equals base E0");
-
-    // 7) 隐藏释放使整表换代；连续调用安全；重建后仍与 E0 一致
-    ReleaseMemBuffer();
-    Chk(!s_lblDC && !s_lblBmp && s_lblW == 0 && s_lblH == 0, "ReleaseMemBuffer drops label cache");
-    Pal(BG0, FG0, CELL0, TRUE);
-    FillTarget(BG1);
-    Chk(Draw(L"Other", 1, TRUE, LW, LH), "after drop rebuilds another slot");
-    FillTarget(CELL0);
-    Chk(!Draw(L"Alpha", 0, FALSE, LW, LH), "after drop old entry refuses even with sheet rebuilt");
-    Shot(g_snap);
-    FillBytes(g_solid, CELL0);
-    Chk(RgbSame(g_snap, g_solid), "after drop stale refusal leaves target untouched");
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "after drop rebuilds");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_exp), "after drop equals base E0");
-    DropLabelCache();
-    DropLabelCache();
-    Chk(!s_lblDC && !s_lblBmp, "double DropLabelCache is safe");
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "rebuild after double drop");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_exp), "after double drop equals base E0");
-
-    // 8) 512 槽直映：不同槽互不覆盖，且各槽保存的是自己的底图
-    DropLabelCache();
-    Pal(BG0, FG0, CELL0, TRUE);
-    {
-        const int ids[4] = { 0, 1, 2, 511 };
-        WCHAR txt[4][32];
-        COLORREF fills[4];
-        for (int k = 0; k < 4; k++) {
-            swprintf(txt[k], 32, L"slot-%d", ids[k]);
-            fills[k] = RGB(30 + k * 17, 40 + k * 11, 50 + k * 7);
-            FillTarget(fills[k]);
-            Chk(Draw(txt[k], ids[k], TRUE, LW, LH), "slot warm");
-            Shot(g_keep[k]);
-            FillBytes(g_solid, fills[k]);
-            Chk(RgbDiff(g_keep[k], g_solid) > 0, "slot text visible");
-        }
-        for (int k = 0; k < 4; k++) {
-            FillTarget(fills[k]);
-            Chk(Draw(txt[k], ids[k], FALSE, LW, LH), "slot hit");
-            Shot(g_snap);
-            Chk(RgbSame(g_snap, g_keep[k]), "slot hit pixels");
-        }
-    }
-
-    // 9) 同余序号（0 与 512）共用同一条目：异名必须顶替，旧名不得再命中
-    FillTarget(CELL0);
-    Chk(Draw(L"wrap-A", 0, TRUE, LW, LH), "wrap A builds");
-    Shot(g_keep[0]);
-    FillTarget(CELL0);
-    Chk(Draw(L"wrap-B", 512, TRUE, LW, LH), "wrap B builds same slot");
-    Shot(g_keep[1]);
-    Chk(!RgbSame(g_keep[0], g_keep[1]), "wrap B replaced wrap A pixels");
-    FillTarget(CELL0);
-    Chk(Draw(L"wrap-B", 512, FALSE, LW, LH), "wrap B hits");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_keep[1]), "wrap B hit pixels");
-    FillTarget(CELL0);
-    Chk(!Draw(L"wrap-A", 0, FALSE, LW, LH), "wrap A evicted by residue collision");
-    Shot(g_snap);
-    FillBytes(g_solid, CELL0);
-    Chk(RgbSame(g_snap, g_solid), "evicted wrap A refusal leaves fill");
-    FillTarget(CELL0);
-    Chk(Draw(L"wrap-A", 0, TRUE, LW, LH), "wrap A rebuilds");
-    Shot(g_snap);
-    Chk(RgbSame(g_snap, g_keep[0]), "wrap A rebuilt pixels");
-
-    // 10) 建表/释放循环不泄漏 GDI 句柄（先热身，避免字体链接缓存算进来）
-    DropLabelCache();
-    Pal(BG0, FG0, CELL0, TRUE);
-    FillTarget(CELL0);
-    Chk(Draw(L"Alpha", 0, TRUE, LW, LH), "warm before GDI count");
-    DropLabelCache();
-    {
-        DWORD before = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-        int built = 1;
-        for (int i = 0; i < 64; i++) {
-            FillTarget(CELL0);
-            if (!Draw(L"Alpha", 0, TRUE, LW, LH)) { built = 0; break; }
-            DropLabelCache();
-        }
-        DWORD after = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
-        Chk(built, "64 cache cycles built");
-        Chk(before > 0 && after == before, "64 cache cycles leak no GDI handles");
-        if (after != before) printf("GDI handles: before=%lu after=%lu\n", before, after);
-    }
+    DWORD gdi1 = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
+    Chk(gdi1 <= gdi0, "drop releases atlas GDI handles");
+    Chk(!s_ctDC && !s_ctBmp && s_ctCell == 0 && s_ctN == 0, "drop resets atlas state");
 
     if (g_bad) {
-        printf("labeltest: %d/%d FAILED\n", g_bad, g_checks);
+        printf("FAIL labeltest: %d/%d\n", g_bad, g_checks);
         return Cleanup(1);
     }
     printf("labeltest: %d checks green\n", g_checks);

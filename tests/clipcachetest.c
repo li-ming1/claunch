@@ -1,5 +1,5 @@
-// clipcachetest.c — R162 贴片缓存的裁剪准入：简单矩形整盖标签带才落贴片，
-// 整片网格失效（滚动）仍逐像素等于整窗重绘；切到标签内部的窄条与精确更新区
+// tests/clipcachetest.c — R163 整格贴片缓存的裁剪准入：简单矩形完整盖住整格才落贴片，
+// 整片网格失效（滚动）与单格裁剪仍逐像素等于整窗重绘；切进整格内部的窄条与精确更新区
 // 不得冷建表，但绘制结果仍须与整窗一致。
 #define UNICODE
 #define _UNICODE
@@ -106,42 +106,50 @@ int main(void)
     g_scroll = 0;
     PaintFull(dcFull, 0);
     memcpy(full0, bitsFull, sizeof full0);
-    Chk(s_lblDC && s_lblBmp, "full paint builds label atlas");
+    Chk(s_ctDC && s_ctBmp, "full paint builds cell atlas");
     PaintFull(dcFull, step);
     memcpy(full1, bitsFull, sizeof full1);
-    DropLabelCache();
+    DropCellCache();
     FillNoise(bitsLive);
     PaintClip(dcLive, &grid, FALSE);
-    Chk(s_lblDC && s_lblBmp, "whole-grid simple clip builds tiles");
+    Chk(s_ctDC && s_ctBmp, "whole-grid simple clip builds cell tiles");
     Chk(DiffIn(bitsLive, full1, grid) == 0, "whole-grid simple clip equals full paint");
 
-    // 裁剪只切入标签带的一小块：简单矩形没整盖标签，冷态不得建表
+    // 简单矩形只盖住一个整格：冷态也允许建表，且该格仍与整窗逐像素一致
+    DropCellCache();
+    FillNoise(bitsLive);
+    RECT one = CellRect(g_cols);   // g_scroll 已滚一行，取当前首行第一格
+    PaintClip(dcLive, &one, FALSE);
+    Chk(s_ctDC && s_ctBmp, "full-cell simple clip builds cell tile");
+    Chk(DiffIn(bitsLive, full1, one) == 0, "full-cell simple clip equals full paint");
+
+    // 裁剪只切入标签带的一小块：简单矩形没整盖格子，冷态不得建表
     PaintFull(dcFull, 0);
     memcpy(full0, bitsFull, sizeof full0);
-    DropLabelCache();
+    DropCellCache();
     FillNoise(bitsLive);
     int lblIn = S_(2), lblH = S_(14), lblBot = S_(3);
     int lx = ColX(0) + lblIn, ly = g_cell - (lblH + lblBot);
     RECT cut = { lx + 2, ly + 2, lx + 8, ly + 8 };
     PaintClip(dcLive, &cut, FALSE);
-    Chk(!s_lblDC && !s_lblBmp, "partial label clip refuses cold tile");
+    Chk(!s_ctDC && !s_ctBmp, "partial label clip refuses cold cell tile");
     Chk(DiffIn(bitsLive, full0, cut) == 0, "partial label clip equals full paint");
 
     // 精确更新区即使形状是整片网格，也不得借简单矩形缓存（克隆旧视口会串图）
-    DropLabelCache();
+    DropCellCache();
     FillNoise(bitsLive);
     PaintClip(dcLive, &grid, TRUE);
-    Chk(!s_lblDC && !s_lblBmp, "exact clip refuses cold tile");
+    Chk(!s_ctDC && !s_ctBmp, "exact clip refuses cold cell tile");
     Chk(DiffIn(bitsLive, full0, grid) == 0, "exact clip equals full paint");
 
     // 拒绝后整格/整片裁剪仍应恢复建表与命中
-    DropLabelCache();
+    DropCellCache();
     FillNoise(bitsLive);
     PaintClip(dcLive, &grid, FALSE);
-    Chk(s_lblDC && s_lblBmp, "later grid clip builds tiles");
+    Chk(s_ctDC && s_ctBmp, "later grid clip builds cell tiles");
     Chk(DiffIn(bitsLive, full0, grid) == 0, "later grid clip equals full paint");
 
-    DropLabelCache();
+    DropCellCache();
     ReleaseThemeObjects();
     ReleaseFonts();
     DeleteObject(bmLive); DeleteDC(dcLive);

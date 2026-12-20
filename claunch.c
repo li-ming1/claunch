@@ -355,7 +355,7 @@ static int       g_dpi = 96;
 static HFONT  g_font, g_fontT;
 static HFONT  g_fontIcon;   // 标题栏图标（Segoe MDL2 Assets，缺失时显示短标签）
 static UINT   g_fontGen;    // 字体重建代数：文字度量缓存按它整批失效
-static UINT   g_themeGen;   // 主题/字体对象重建代数：标签贴片按它失效
+static UINT   g_themeGen;   // 资源/图标/贴片换代：主题、字体、图标替换与丢缓存都推进
 static HBRUSH g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine, g_brAccent, g_brAccel, g_brPanel;
 static HBRUSH g_brSideSel;           // 选中分组底色
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
@@ -473,7 +473,7 @@ typedef struct {
 static void NameFromPath(const WCHAR *path, WCHAR *out, int cch);   // ItemSetText 在定义之前用（有空路径就取名的兜底）
 static void ReleaseMemBuffer(void);   // 双缓冲释放：隐藏即放，唤醒首绘重建
 static void DropWallCache(void);      // 壁纸合成缓存释放（双缓冲/壁纸源变更时）
-static void DropLabelCache(void);     // 标签贴片缓存释放（隐藏/缩放时）
+static void DropCellCache(void);     // 整格贴片缓存释放（隐藏/缩放时）
 static void ApplyAlpha(void);
 static void InitOleDrop(HWND h);   // 延迟到首次唤醒（见定义处注释：静默态不付 COM 的钱）
 static void HotkeyName(WCHAR *out, int cch);   // 唤醒快捷键的可读名（定义在 OnCreate 区）
@@ -1975,6 +1975,7 @@ static void RefreshVirtualIcons(void)
         g_items[i].icon = h;
         g_items[i].ownIcon = TRUE;
         g_items[i].iconTried = TRUE;
+        ++g_themeGen;
         for (int v = 0; v < ViewCount(); v++)       // 在当前视图里才需局部重绘
             if (ItemAtView(v) == i) { InvalidateCell(v); break; }
     }
@@ -2036,6 +2037,7 @@ static void DropIcon(int i)
     g_items[i].icon = NULL;
     g_items[i].ownIcon = FALSE;
     g_items[i].iconTried = FALSE;
+    ++g_themeGen;
 }
 
 static void DropAllIcons(void)
@@ -4163,7 +4165,7 @@ static void PaintTitleButtons(HDC dc)
 static void ReleaseMemBuffer(void)
 {
     DropWallCache();
-    DropLabelCache();
+    DropCellCache();
     if (g_memDC) { DeleteDC(g_memDC); g_memDC = NULL; }
     if (g_memBmp) { DeleteObject(g_memBmp); g_memBmp = NULL; }
 }
@@ -4301,63 +4303,62 @@ static void PaintEmptyGuide(HDC dc)
     DrawText1(dc, g_font, help, tip, C_DIM, DT_CENTER);
 }
 
-// 标签贴片缓存：网格重绘的主要 CPU 开销是每格 DrawTextW。把（底色+圆角卡片+文字）
-// 做成按条目下标直映射的贴片，滚动、局部重绘、悬停复原都整块 BitBlt。命中校验文字、
-// 网格线与资源代数（换肤/改 DPI 由 MakeThemeObjects 推进 g_themeGen）；壁纸底随格位移动而变，壁纸可见时绕过。
-#define LBL_N 512                   // 标签贴片直映槽数：序号 & 511；整张 2×256 位图，滚动换帧不重排字
-                                          // 同余序号同屏会互相顶替：只回退重建，正确性不受影响
+// 整格贴片缓存：网格正常态每格（底+圆角卡片+图标+文字）整块 BitBlt，滚动/局部重绘都命中。
+// 按条目序号直映射到图集槽；命中校验文字、图标身份与资源/图标/网格线代数。
+// 贴片从已画好的整格切出，壁纸可见或裁剪未完整盖住整格时不落；悬停/拖动格只直绘。
+#define CT_N 512                   // 图集槽上限；实际槽数按视口格数向上取 16 的倍数（≤512）
 
 typedef struct {
     WCHAR    text[48];
-    UINT     gen, themeGen;
-    BOOL     lines;
-} LblTile;
+    HICON    icon;
+    UINT     epoch;
+    int      x;                // ClearType 水平相位：同列复用，换列重建
+} CellTileEnt;
 
-static LblTile s_lbl[LBL_N];
-static HDC     s_lblDC;
-static HBITMAP s_lblBmp;
-static int     s_lblW, s_lblH;
-static RECT    s_lblRc;
-static UINT32  s_lblGen;              // 丢缓存/改尺寸即换代，旧贴片自然失效
+static CellTileEnt s_ct[CT_N];
+static HDC     s_ctDC;
+static HBITMAP s_ctBmp;
+static int     s_ctCell;
+static int     s_ctN;          // 当前图集槽数（16 的倍数，≤512）
 
-__declspec(noinline) static void DropLabelCache(void)
+__declspec(noinline) static void DropCellCache(void)
 {
-    if (s_lblDC) { DeleteDC(s_lblDC); s_lblDC = NULL; }
-    if (s_lblBmp) { DeleteObject(s_lblBmp); s_lblBmp = NULL; }
-    s_lblW = s_lblH = 0;
-    ++s_lblGen;
+    if (s_ctDC) { DeleteDC(s_ctDC); s_ctDC = NULL; }
+    if (s_ctBmp) { DeleteObject(s_ctBmp); s_ctBmp = NULL; }
+    s_ctCell = s_ctN = 0;
+    ++g_themeGen;
 }
 
-// 贴片只在无壁纸整窗重绘时落成：从已画好的底+卡片+文字带切出，命中路径只 BitBlt。
-// 壁纸底随格位移动而变、局部裁剪区外是旧像素，两者都不采。
-__declspec(noinline) static BOOL LabelTile(HDC dc, int ii, const RECT *lr,
-                                         const WCHAR *txt, BOOL allow)
+__declspec(noinline) static BOOL CellTile(HDC dc, int ii, const RECT *r, BOOL put)
 {
-    LblTile *e = &s_lbl[ii & (LBL_N - 1)];
-    int w = lr->right - lr->left, h = lr->bottom - lr->top;
-    int tx = (ii & 1) * w, ty = ((ii & (LBL_N - 1)) >> 1) * h;
-    if (!(s_lblDC && s_lblW == w && s_lblH == h && e->gen == s_lblGen &&
-          e->themeGen == g_themeGen && e->lines == g_gridLines &&
-          !wcmp_(e->text, txt))) {
-        if (!allow) return FALSE;
-        if (!s_lblDC || s_lblW != w || s_lblH != h) {
-            DropLabelCache();
-            s_lblDC = CreateCompatibleDC(dc);
-            s_lblBmp = CreateCompatibleBitmap(dc, w * 2, h * (LBL_N / 2));
-            if (!s_lblDC || !s_lblBmp) { DropLabelCache(); return FALSE; }
-            SelectObject(s_lblDC, s_lblBmp);
-            s_lblW = w; s_lblH = h;
-        }
-        s_lblRc.left = tx; s_lblRc.top = ty;
-        s_lblRc.right = tx + w; s_lblRc.bottom = ty + h;
-        BitBlt(s_lblDC, tx, ty, w, h, dc, lr->left, lr->top, SRCCOPY);
-        DrawText1(s_lblDC, g_font, s_lblRc, txt, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
-        wcpy(e->text, ACNT(e->text), txt);
-        e->lines = g_gridLines;
-        e->gen = s_lblGen;
-        e->themeGen = g_themeGen;
+    HICON ic = g_items[ii].icon;
+    const WCHAR *txt = g_items[ii].name;
+    if (!s_ctDC || s_ctCell != g_cell) {
+        if (!put) return FALSE;
+        DropCellCache();
+        int n = g_slots < CT_N ? g_slots : CT_N;
+        n = (n + 15) & ~15;
+        s_ctDC = CreateCompatibleDC(dc);
+        s_ctBmp = CreateCompatibleBitmap(dc, 16 * g_cell, (n >> 4) * g_cell);
+        if (!s_ctDC || !s_ctBmp) { DropCellCache(); return FALSE; }
+        SelectObject(s_ctDC, s_ctBmp);
+        s_ctCell = g_cell; s_ctN = n;
     }
-    BitBlt(dc, lr->left, lr->top, w, h, s_lblDC, tx, ty, SRCCOPY);
+    int slot = ii % s_ctN;
+    CellTileEnt *e = &s_ct[slot];
+    int tx = (slot & 15) * g_cell, ty = (slot >> 4) * g_cell;
+    if (put) {
+        BitBlt(s_ctDC, tx, ty, g_cell, g_cell, dc, r->left, r->top, SRCCOPY);
+        wcpy(e->text, ACNT(e->text), txt);
+        e->icon = ic;
+        e->epoch = g_themeGen;
+        e->x = r->left;
+        return TRUE;
+    }
+    if (e->epoch != g_themeGen || e->icon != ic || e->x != r->left ||
+        wcmp_(e->text, txt))
+        return FALSE;
+    BitBlt(dc, r->left, r->top, g_cell, g_cell, s_ctDC, tx, ty, SRCCOPY);
     return TRUE;
 }
 
@@ -4376,9 +4377,9 @@ static void PaintGrid(HDC dc, const RECT *clip)
     const int lblTop = lblH + lblBot;             // 标签带从格底往上：lblH 高 + 底部 lblBot
     const int iconX  = (g_cell - isz) / 2;        // 图标在格内的相对位置
     const int iconY  = (g_cell - lblTop - isz) / 2;   // 图标居中于标签带以上（预留量就是标签带本身）
-    // 普通卡片在循环外选好画笔和画刷，悬停和空位用共用的圆角绘制原语。
     HPEN   op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
+    BOOL wall = g_wallBmp && g_wallShow > 0;
     for (int row = g_scroll / RowPitch(); row * g_cols < SlotLimit(); row++) {
         int y = RowTop(row);
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
@@ -4396,15 +4397,19 @@ static void PaintGrid(HDC dc, const RECT *clip)
             BOOL drag = (g_dragging && (vi == g_pressCell ||
                                         (g_dropIn && vi == g_dropCell && vi != g_pressCell)))
                      || (g_extDrag && g_dropIn && vi == g_dropCell);
-            if (hov || drag) {          // 简洁模式也显示键盘焦点与拖入落点
-                DrawRoundFill(dc, r, hov ? g_brCellHi : g_brCell, g_penAccent, rad);
-            } else if (!empty && g_gridLines) {
+            BOOL hot = hov || drag;
+            if (hot) DrawRoundFill(dc, r, hov ? g_brCellHi : g_brCell, g_penAccent, rad);
+            if (empty) continue;             // 空槽没有图标/名字，ii 此时为 -1，不能往下走
+            if (!g_items[ii].iconTried) EnsureIcon(ii);     // 已解析的格子省一次调用
+            BOOL plain = !hot && !wall && y >= g_titleH && y + g_cell <= g_ch &&
+                         (!clip || (!g_exactClip && clip->left <= x && clip->top <= y &&
+                           clip->right >= x + g_cell && clip->bottom >= y + g_cell));
+            // 整格贴片命中：圆角卡片+图标+文字一并位图搬运，仅悬停/拖动与壁纸绕过
+            if (plain && CellTile(dc, ii, &r, FALSE))
+                continue;
+            if (!hot && g_gridLines) {
                 RoundRect(dc, r.left, r.top, r.right, r.bottom, rad, rad);
             }
-            // 空槽到此为止：它没有图标/名字，而 ii 此时是 -1（槽位在视图条目之外）——
-            // 往下走就是 g_items[-1] 越界读写。外部拖放在空槽上悬停即可触发
-            if (empty) continue;
-            if (!g_items[ii].iconTried) EnsureIcon(ii);     // 已解析的格子省一次调用
             // 格子是剔除粒度；命中后图标/标签交给 dc 裁剪，不再各问一次
             if (g_items[ii].icon) {
                 DrawIconEx(dc, x + iconX, y + iconY, g_items[ii].icon, isz, isz,
@@ -4412,12 +4417,9 @@ static void PaintGrid(HDC dc, const RECT *clip)
             }
             int lx = x + lblIn, ly = y + g_cell - lblTop;
             RECT lr = { lx, ly, lx + lblW, ly + lblH };
-            // 贴片命中只 BitBlt；简单矩形裁剪完整盖住标签带才准落贴片
-            if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name,
-                    !(g_wallBmp && g_wallShow > 0) && (!clip || (!g_exactClip &&
-                    clip->left <= lx && clip->top <= ly &&
-                    clip->right >= lx + lblW && clip->bottom >= ly + lblH))))
-                DrawText1(dc, g_font, lr, g_items[ii].name, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
+            DrawText1(dc, g_font, lr, g_items[ii].name, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
+            if (plain)
+                CellTile(dc, ii, &r, TRUE);
         }
     }
     SelectObject(dc, ob); SelectObject(dc, op);
@@ -5223,7 +5225,8 @@ static void CloseSettings(void)
 // 与主窗同一风格：每条消息一个小函数，DlgProc 只做分发
 
 // 壁纸的可选格式：GDI+ 自带的解码器；其他格式落到“所有文件”里也能试
-static const WCHAR kImgFilter[] =
+// 只读表；放 .data 吃 512B 对齐余量，避免 .rdata 跨页
+static WCHAR kImgFilter[] =
     L"图片\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0所有文件\0*.*\0\0";
 
 // 设置页即时生效：改一项落一项，对话框不关闭
@@ -5251,6 +5254,7 @@ static void HandleSettingsCommand(HWND h, int id, int code)
         break;
     case IDS_GRIDLINES:
         g_gridLines = !g_gridLines;
+        ++g_themeGen;
         SaveConfig();
         InvalidateRect(h, NULL, FALSE);
         InvalidateRect(GetDlgItem(h, IDS_GRIDLINES), NULL, FALSE);
@@ -7904,4 +7908,12 @@ void __stdcall wWinMainCRTStartup(void)
 }
 
 #endif // CLAUNCH_NOCRT
+
+
+
+
+
+
+
+
 
