@@ -1,6 +1,6 @@
 // tests/labeltest.c — R151 标签贴片缓存（LabelTile）的失效契约。
 // 缓存命中会直接 BitBlt 旧像素；任何漏掉的键都会显示旧名字/旧主题。
-// 这里用独立 DIB 反复冷算作对照：文字、配色、网格线、尺寸、换代、
+// 这里用独立 DIB 反复冷算作对照：文字、网格线、尺寸、换代、换肤重建、
 // 槽位复用（512 同余顶替）与隐藏释放后的 GDI 句柄都要逐像素/逐个对齐。
 #define UNICODE
 #define _UNICODE
@@ -83,10 +83,12 @@ static BOOL Draw(const WCHAR *txt, int ii, BOOL allow, int w, int h)
 
 static void Pal(COLORREF bg, COLORREF fg, COLORREF cell, BOOL lines)
 {
+    BOOL changed = (g_pal.bg != bg || g_pal.text != fg || g_pal.cell != cell);
     g_pal.bg = bg;
     g_pal.text = fg;
     g_pal.cell = cell;
     g_gridLines = lines;
+    if (changed) MakeThemeObjects();   // 真换肤路径：重建画刷并换代贴片
 }
 
 static BOOL InitTarget(void)
@@ -118,6 +120,7 @@ static BOOL InitFont(void)
 static int Cleanup(int rc)
 {
     DropLabelCache();
+    ReleaseThemeObjects();
     if (g_font) { DeleteObject(g_font); g_font = NULL; }
     if (g_dc && g_bmp && g_oldBmp) SelectObject(g_dc, g_oldBmp);
     if (g_bmp) { DeleteObject(g_bmp); g_bmp = NULL; }
@@ -135,7 +138,7 @@ static void WarmBase(COLORREF bg, COLORREF fg, COLORREF cell, BOOL lines,
     Shot(g_snap);
 }
 
-// 只改一个键字段；不走 Drop 的那次若命中旧贴片，就会与随后冷算的期望不符。
+// 换肤色/切网格线后不得复用旧图；live 与随后冷算一致，且确实变了样。
 static void KeyCase(const char *what, COLORREF bg, COLORREF fg, COLORREF cell,
                     BOOL lines, COLORREF fill, const BYTE *base)
 {
@@ -232,7 +235,7 @@ int main(void)
     Shot(g_snap);
     Chk(RgbSame(g_snap, g_exp), "Alpha restored equals cold E0");
 
-    // 5) 逐键失效：文字色、卡片色、网格线、底色。每个改动都必须与冷算一致
+    // 5) 换肤/网格线失效：文字色、卡片色、网格线、底色。每个改动都必须与冷算一致
     KeyCase("fg key invalidation", BG0, FG1, CELL0, TRUE, CELL0, g_exp);
     RestoreS0("restore after fg case");
     KeyCase("cell key invalidation", BG0, FG0, CELL1, TRUE, CELL1, g_exp);

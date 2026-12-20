@@ -1,0 +1,152 @@
+// clipcachetest.c — R162 贴片缓存的裁剪准入：简单矩形整盖标签带才落贴片，
+// 整片网格失效（滚动）仍逐像素等于整窗重绘；切到标签内部的窄条与精确更新区
+// 不得冷建表，但绘制结果仍须与整窗一致。
+#define UNICODE
+#define _UNICODE
+#define _CRT_SECURE_NO_WARNINGS
+#define wWinMain claunch_app_wWinMain
+#include "../claunch.c"
+#include <stdio.h>
+#include <string.h>
+
+static int g_bad;
+static void Chk(BOOL ok, const char *what)
+{
+    if (!ok) { printf("FAIL %s\n", what); ++g_bad; }
+}
+
+static HDC MakeTarget(HBITMAP *pbmp, void **pbits)
+{
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 600;
+    bi.bmiHeader.biHeight = -400;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, pbits, NULL, 0);
+    if (!dc || !bmp) return NULL;
+    SelectObject(dc, bmp);
+    *pbmp = bmp;
+    return dc;
+}
+
+static void FillNoise(void *bits)
+{
+    BYTE *p = (BYTE *)bits;
+    for (int i = 0; i < 600 * 400 * 4; i++) p[i] = (BYTE)(0xA5 + i);
+}
+
+static void PaintFull(HDC dc, int scroll)
+{
+    g_scroll = scroll;
+    SelectClipRgn(dc, NULL);
+    PaintWindow(dc, NULL);
+    GdiFlush();
+}
+
+static void PaintClip(HDC dc, const RECT *clip, BOOL exact)
+{
+    SelectClipRgn(dc, NULL);
+    IntersectClipRect(dc, clip->left, clip->top, clip->right, clip->bottom);
+    g_exactClip = exact;
+    PaintWindow(dc, clip);
+    g_exactClip = FALSE;
+    SelectClipRgn(dc, NULL);
+    GdiFlush();
+}
+
+static int DiffIn(const void *a, const void *b, RECT r)
+{
+    const DWORD *x = (const DWORD *)a, *y = (const DWORD *)b;
+    int n = 0;
+    for (int py = r.top; py < r.bottom; py++)
+        for (int px = r.left; px < r.right; px++)
+            if (((x[py * 600 + px] ^ y[py * 600 + px]) & 0x00FFFFFFu) != 0) ++n;
+    return n;
+}
+
+int main(void)
+{
+    g_inst = GetModuleHandleW(NULL);
+    g_nItems = 0; g_nGroups = 1; g_curGroup = 0; g_filter[0] = 0;
+    wcpy(g_groups[0].name, 48, L"分组");
+    for (int i = 0; i < 40; i++) {
+        WCHAR name[48] = L"项目文档-";
+        WCHAR d[8];
+        int n = 0, v = i;
+        if (!v) d[n++] = L'0';
+        while (v > 0) { d[n++] = (WCHAR)(L'0' + v % 10); v /= 10; }
+        WCHAR rev[8];
+        for (int k = 0; k < n; k++) rev[k] = d[n - 1 - k];
+        rev[n] = 0;
+        wcat(name, 48, rev);
+        AddItemRaw(name, L"C:\\Program Files\\Example\\tool.exe", 0, L"", NULL);
+        if (g_nItems > 0) g_items[g_nItems - 1].iconTried = TRUE;
+    }
+    g_dpi = 96; g_cw = 600; g_ch = 400; g_cellBase = 72;
+    g_pal = *PresetPalette(0);
+    ScaleMetrics(); MakeFontsAndBrushes();
+    g_gridLines = TRUE;
+    UpdateCell(); ViewDirty(); ClampScroll(); ClampGrpScroll();
+    g_hoverCell = -1; g_hoverGroup = -1; g_hoverBtn = -1;
+
+    HBITMAP bmLive = NULL, bmFull = NULL;
+    void *bitsLive = NULL, *bitsFull = NULL;
+    HDC dcLive = MakeTarget(&bmLive, &bitsLive);
+    HDC dcFull = MakeTarget(&bmFull, &bitsFull);
+    if (!dcLive || !dcFull) { printf("FAIL alloc DIB\n"); return 1; }
+    static BYTE full0[600 * 400 * 4], full1[600 * 400 * 4];
+    RECT grid = { g_sideW, g_titleH, g_cw, g_ch };
+    int step = RowPitch();
+
+    // 整窗首绘会建表；之后滚一行，用简单网格矩形裁剪重绘，缓存仍可整块命中
+    g_scroll = 0;
+    PaintFull(dcFull, 0);
+    memcpy(full0, bitsFull, sizeof full0);
+    Chk(s_lblDC && s_lblBmp, "full paint builds label atlas");
+    PaintFull(dcFull, step);
+    memcpy(full1, bitsFull, sizeof full1);
+    DropLabelCache();
+    FillNoise(bitsLive);
+    PaintClip(dcLive, &grid, FALSE);
+    Chk(s_lblDC && s_lblBmp, "whole-grid simple clip builds tiles");
+    Chk(DiffIn(bitsLive, full1, grid) == 0, "whole-grid simple clip equals full paint");
+
+    // 裁剪只切入标签带的一小块：简单矩形没整盖标签，冷态不得建表
+    PaintFull(dcFull, 0);
+    memcpy(full0, bitsFull, sizeof full0);
+    DropLabelCache();
+    FillNoise(bitsLive);
+    int lblIn = S_(2), lblH = S_(14), lblBot = S_(3);
+    int lx = ColX(0) + lblIn, ly = g_cell - (lblH + lblBot);
+    RECT cut = { lx + 2, ly + 2, lx + 8, ly + 8 };
+    PaintClip(dcLive, &cut, FALSE);
+    Chk(!s_lblDC && !s_lblBmp, "partial label clip refuses cold tile");
+    Chk(DiffIn(bitsLive, full0, cut) == 0, "partial label clip equals full paint");
+
+    // 精确更新区即使形状是整片网格，也不得借简单矩形缓存（克隆旧视口会串图）
+    DropLabelCache();
+    FillNoise(bitsLive);
+    PaintClip(dcLive, &grid, TRUE);
+    Chk(!s_lblDC && !s_lblBmp, "exact clip refuses cold tile");
+    Chk(DiffIn(bitsLive, full0, grid) == 0, "exact clip equals full paint");
+
+    // 拒绝后整格/整片裁剪仍应恢复建表与命中
+    DropLabelCache();
+    FillNoise(bitsLive);
+    PaintClip(dcLive, &grid, FALSE);
+    Chk(s_lblDC && s_lblBmp, "later grid clip builds tiles");
+    Chk(DiffIn(bitsLive, full0, grid) == 0, "later grid clip equals full paint");
+
+    DropLabelCache();
+    ReleaseThemeObjects();
+    ReleaseFonts();
+    DeleteObject(bmLive); DeleteDC(dcLive);
+    DeleteObject(bmFull); DeleteDC(dcFull);
+    if (g_bad) { printf("FAIL clipcachetest: %d\n", g_bad); return 1; }
+    printf("PASS clipcachetest\n");
+    return 0;
+}

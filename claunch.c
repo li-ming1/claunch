@@ -355,6 +355,7 @@ static int       g_dpi = 96;
 static HFONT  g_font, g_fontT;
 static HFONT  g_fontIcon;   // 标题栏图标（Segoe MDL2 Assets，缺失时显示短标签）
 static UINT   g_fontGen;    // 字体重建代数：文字度量缓存按它整批失效
+static UINT   g_themeGen;   // 主题/字体对象重建代数：标签贴片按它失效
 static HBRUSH g_brBG, g_brSide, g_brCell, g_brCellHi, g_brLine, g_brAccent, g_brAccel, g_brPanel;
 static HBRUSH g_brSideSel;           // 选中分组底色
 static HPEN   g_penLine;              // 格子/卡片边框（1px C_LINE）
@@ -3633,6 +3634,7 @@ static void ReleaseThemeObjects(void)
 
 static void MakeThemeObjects(void)
 {
+    ++g_themeGen;                     // 配色/画刷换代：旧标签贴片整批失效
     ReleaseThemeObjects();
     g_brBG     = CreateSolidBrush(C_BG);
     g_brSide   = CreateSolidBrush(C_SIDE);
@@ -4300,15 +4302,14 @@ static void PaintEmptyGuide(HDC dc)
 }
 
 // 标签贴片缓存：网格重绘的主要 CPU 开销是每格 DrawTextW。把（底色+圆角卡片+文字）
-// 做成按条目下标直映射的贴片，滚动、局部重绘、悬停复原都整块 BitBlt。命中校验文字
-// 与全部配色，改名/换主题不会串图；壁纸底随格位移动而变，壁纸可见时绕过。
+// 做成按条目下标直映射的贴片，滚动、局部重绘、悬停复原都整块 BitBlt。命中校验文字、
+// 网格线与资源代数（换肤/改 DPI 由 MakeThemeObjects 推进 g_themeGen）；壁纸底随格位移动而变，壁纸可见时绕过。
 #define LBL_N 512                   // 标签贴片直映槽数：序号 & 511；整张 2×256 位图，滚动换帧不重排字
                                           // 同余序号同屏会互相顶替：只回退重建，正确性不受影响
 
 typedef struct {
     WCHAR    text[48];
-    COLORREF bg, fg, cell;
-    UINT32   gen;
+    UINT     gen, themeGen;
     BOOL     lines;
 } LblTile;
 
@@ -4336,8 +4337,8 @@ __declspec(noinline) static BOOL LabelTile(HDC dc, int ii, const RECT *lr,
     int w = lr->right - lr->left, h = lr->bottom - lr->top;
     int tx = (ii & 1) * w, ty = ((ii & (LBL_N - 1)) >> 1) * h;
     if (!(s_lblDC && s_lblW == w && s_lblH == h && e->gen == s_lblGen &&
-          e->lines == g_gridLines && e->bg == C_BG && e->fg == C_TEXT &&
-          e->cell == C_CELL && !wcmp_(e->text, txt))) {
+          e->themeGen == g_themeGen && e->lines == g_gridLines &&
+          !wcmp_(e->text, txt))) {
         if (!allow) return FALSE;
         if (!s_lblDC || s_lblW != w || s_lblH != h) {
             DropLabelCache();
@@ -4352,9 +4353,9 @@ __declspec(noinline) static BOOL LabelTile(HDC dc, int ii, const RECT *lr,
         BitBlt(s_lblDC, tx, ty, w, h, dc, lr->left, lr->top, SRCCOPY);
         DrawText1(s_lblDC, g_font, s_lblRc, txt, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
         wcpy(e->text, ACNT(e->text), txt);
-        e->bg = C_BG; e->fg = C_TEXT; e->cell = C_CELL;
         e->lines = g_gridLines;
         e->gen = s_lblGen;
+        e->themeGen = g_themeGen;
     }
     BitBlt(dc, lr->left, lr->top, w, h, s_lblDC, tx, ty, SRCCOPY);
     return TRUE;
@@ -4371,13 +4372,13 @@ static void PaintGrid(HDC dc, const RECT *clip)
     const int rad    = rad0 > S_(12) ? S_(12) : rad0;   // 圆角上限 8→12：默认格宽下约 17%，看得出的柔和
     // 每格要用的缩放量全部提到循环外：每格 5 次 S_、两次除法
     const int lblIn  = S_(2), lblH = S_(14), lblBot = S_(3);
+    const int lblW   = g_cell - 2 * lblIn;
     const int lblTop = lblH + lblBot;             // 标签带从格底往上：lblH 高 + 底部 lblBot
     const int iconX  = (g_cell - isz) / 2;        // 图标在格内的相对位置
     const int iconY  = (g_cell - lblTop - isz) / 2;   // 图标居中于标签带以上（预留量就是标签带本身）
     // 普通卡片在循环外选好画笔和画刷，悬停和空位用共用的圆角绘制原语。
     HPEN   op = (HPEN)SelectObject(dc, GetStockObject(NULL_PEN));
     HBRUSH ob = (HBRUSH)SelectObject(dc, g_brCell);
-    BOOL allow = !clip && !(g_wallBmp && g_wallShow > 0);
     for (int row = g_scroll / RowPitch(); row * g_cols < SlotLimit(); row++) {
         int y = RowTop(row);
         if (y + g_cell <= g_titleH) continue;       // 整行已滚出上方
@@ -4409,10 +4410,13 @@ static void PaintGrid(HDC dc, const RECT *clip)
                 DrawIconEx(dc, x + iconX, y + iconY, g_items[ii].icon, isz, isz,
                            0, NULL, DI_NORMAL);
             }
-            RECT lr = { x + lblIn, y + g_cell - lblTop,
-                        x + g_cell - lblIn, y + g_cell - lblBot };
-            // 贴片命中只 BitBlt；悬停/拖动与缓存未命中走单行文字唯一入口
-            if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name, allow))
+            int lx = x + lblIn, ly = y + g_cell - lblTop;
+            RECT lr = { lx, ly, lx + lblW, ly + lblH };
+            // 贴片命中只 BitBlt；简单矩形裁剪完整盖住标签带才准落贴片
+            if (hov || drag || !LabelTile(dc, ii, &lr, g_items[ii].name,
+                    !(g_wallBmp && g_wallShow > 0) && (!clip || (!g_exactClip &&
+                    clip->left <= lx && clip->top <= ly &&
+                    clip->right >= lx + lblW && clip->bottom >= ly + lblH))))
                 DrawText1(dc, g_font, lr, g_items[ii].name, C_TEXT, DT_CENTER | DT_END_ELLIPSIS);
         }
     }
