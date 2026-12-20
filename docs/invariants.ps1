@@ -1043,21 +1043,39 @@ $rhvBody = Get-Body RefreshHoverView
 if ($rhvBody -notmatch 'UpdateHoverText\(\)' -or $rhvBody -notmatch 'InvalidateTitleText\(\)') {
     $fail += 'RefreshHoverView 缺少悬停文字重算或标题重绘'
 }
-# R154 标题窄失效不能把按钮/离开/换格路径一起收窄：文字变只脏文字带，按钮或标题带变必须整带重画。
+# 76 悬停移动只失效真正变化的目标：文字带、按钮、分组行/引导按钮。
 $rhsBody = Get-Body RefreshHoverSpots
 if ($rhsBody -notmatch 'if \(txtChg\) InvalidateTitleText\(\);') {
     $fail += 'RefreshHoverSpots 的悬停文字变化应只重画标题文字带（R154）'
 }
-$hfBody = Get-Body HoverFromPoint
-if ($hfBody -notmatch 'if \(nb != g_hoverBtn\) InvalidateTitle\(\);') {
-    $fail += 'HoverFromPoint 换标题按钮时没重画整条标题带（R154 靠它清旧按钮高亮）'
+if ($rhsBody -notmatch 'InvalidateGroup\(og\);' -or $rhsBody -notmatch 'InvalidateGroup\(g_hoverGroup\);') {
+    $fail += 'RefreshHoverSpots 换分组应只失效旧/新目标（R155）'
 }
-if ($kbBody -notmatch 'if \(oldBtn\) InvalidateTitle\(\);') {
-    $fail += 'OnKeyDown 方向键清按钮高亮时没重画标题带（R154）'
+if ($rhsBody -match 'InvalidateSidebar\(\)') {
+    $fail += 'RefreshHoverSpots 不应为分组悬停重画整面侧栏（R155）'
+}
+$hfBody = Get-Body HoverFromPoint
+if ($hfBody -notmatch 'InvalidateBtn\(g_hoverBtn\);' -or $hfBody -notmatch 'InvalidateBtn\(nb\);') {
+    $fail += 'HoverFromPoint 换标题按钮时没失效旧/新按钮矩形（R155）'
+}
+$kbBody = Get-Body OnKeyDown
+if ($kbBody -notmatch 'InvalidateBtn\(oldBtn\);' -or $kbBody -notmatch 'InvalidateBtn\(g_pressBtn\);') {
+    $fail += 'OnKeyDown 方向键应擦旧按钮及按压态（R155）'
 }
 $mlBody = Get-Body OnMouseLeave
-if ($mlBody -notmatch 'if \(ob\) InvalidateTitle\(\);') {
-    $fail += 'OnMouseLeave 清按钮高亮时没重画标题带（R154）'
+if ($mlBody -notmatch 'int pb = g_pressBtn;' -or $mlBody -notmatch 'InvalidateBtn\(ob\);' -or $mlBody -notmatch 'InvalidateBtn\(pb\);') {
+    $fail += 'OnMouseLeave 退出应擦旧按钮及按压态（R155）'
+}
+$luBody = Get-Body OnLButtonUp
+if ($luBody -notmatch 'InvalidateBtn\(pb\);') {
+    $fail += 'OnLButtonUp 抬起应擦旧按压按钮（R155）'
+}
+$igBody = Get-Body InvalidateGroup
+if ($igBody -notmatch 'GroupAddRect\(\)' -or $igBody -notmatch 'GuideButtonRect\(\)') {
+    $fail += 'InvalidateGroup 应统一接管分组行/新建/引导按钮的局部失效（R155）'
+}
+if ($src -match 'InvalidateTitle\b' -or $src -match 'g_titleAll') {
+    $fail += '整条标题带失效口子已删除；按钮/文字必须各自窄失效（R155）'
 }
 $viewSites = @{
     'TIMER_SCROLL' = [regex]::Match((Get-Body OnTimer), '(?s)\} else if \(w == TIMER_SCROLL\) \{(.*?)\r?\n    \} else if').Groups[1].Value

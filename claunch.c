@@ -482,9 +482,9 @@ static void Notify(const WCHAR *text);              // 回执唯一通道：面�
 static void NotifyFmt(const WCHAR *fmt, ...);        // 同上，要带数字时用（容量上限）
 static void AlignScrolls(void);                     // 同上：滚位（含切组备忘）一次性对齐到行边界
 static BOOL FlashActive(void);                      // 反馈是否仍在屏（心跳判断过期用）
-static void InvalidateTitle(void);
+static void InvalidateBtn(int b);
+static void InvalidateGroup(int gi);
 static void InvalidateTitleText(void);
-static void InvalidateSidebar(void);
 static void InvalidateCell(int vi);
 static int  Rows(void);
 static void UpdateBtnRects(void);
@@ -1490,7 +1490,6 @@ static int DropGroupAt(POINT p)   // 落组目标：侧栏分组行
 // 几何缓存成矩形表，命中/绘制只读——热路径上不做乘除
 static RECT g_btnRect[BTN_SEARCH + 1];  // 下标即按钮编码（0 号位不用）
 static int  g_pressBtn = 0;   // 正按下的按钮：纯视觉反馈，动作仍即时生效
-static RECT g_titleAll;       // 整条标题带：按钮/回执失效用，缓成全局免每次在栈上摆 RECT
 static RECT g_titleText;      // 标题栏文字区：悬停文字变化只脏这一块，按钮不跟着重画
 
 static void UpdateBtnRects(void)
@@ -1504,7 +1503,6 @@ static void UpdateBtnRects(void)
     SetRect(&g_btnRect[BTN_PIN], x, y, x + w, y + h);
     x -= w + S_(4);                           // 设置：最左
     SetRect(&g_btnRect[BTN_SET], x, y, x + w, y + h);
-    SetRect(&g_titleAll, 0, 0, g_cw, g_titleH);
     SetRect(&g_titleText, g_sideW + S_(8), 0, x - S_(8), g_titleH);
 }
 
@@ -3433,7 +3431,7 @@ static void TrimWS(void)
 // 114 行的 if 链里；隐藏策略是显示/隐藏段的东西，不该由消息分介拦着
 static void StepHeartbeat(HWND h, BOOL setOpen)
 {
-    if (g_flashAt && !FlashActive()) { g_flashAt = 0; InvalidateTitle(); }   // 反馈过期：收起
+    if (g_flashAt && !FlashActive()) { g_flashAt = 0; InvalidateTitleText(); }   // 反馈过期：收起
     if (g_cfgDirty) SaveConfig();   // 待落盘的配置（缩放防抖）
     if (g_dlgOpen) {          // 对话框开着：定期裁剪，输入法/WinRT 的堆不驻留工作集。
                               // 120ms 一次是空转——裁完立刻又被触碰，一秒一次足够
@@ -3787,7 +3785,10 @@ static BOOL HoverFromPoint(POINT p)
     } else nb = BtnAt(p);
     if (nc == g_hoverCell && ng == g_hoverGroup && nb == g_hoverBtn)
         return FALSE;
-    if (nb != g_hoverBtn) InvalidateTitle();
+    if (nb != g_hoverBtn) {
+        InvalidateBtn(g_hoverBtn);
+        InvalidateBtn(nb);
+    }
     g_hoverCell = nc; g_hoverGroup = ng; g_hoverBtn = nb;
     return UpdateHoverText();
 }
@@ -3808,10 +3809,9 @@ static void RefreshHoverSpots(int oc, int og, BOOL txtChg)
     } else {
         InvalidateCell(oc);
         InvalidateCell(g_hoverCell);
-        if (og != g_hoverGroup) InvalidateSidebar();
-        if (og != g_hoverGroup && (og == GUIDE_HOVER || g_hoverGroup == GUIDE_HOVER)) {
-            RECT button = GuideButtonRect();
-            InvalidateRect(g_hwnd, &button, FALSE);
+        if (og != g_hoverGroup) {
+            InvalidateGroup(og);
+            InvalidateGroup(g_hoverGroup);
         }
         if (txtChg) InvalidateTitleText();
     }
@@ -3840,7 +3840,8 @@ static void ClearFilter(void)
 {
     if (g_searchInput) {
         g_searchInput = FALSE;
-        InvalidateTitle();
+        InvalidateBtn(BTN_SEARCH);
+        InvalidateTitleText();
     }
     if (!g_filter[0]) return;
     g_filter[0] = 0;
@@ -3917,11 +3918,14 @@ static BOOL PastDragThreshold(POINT cur, POINT org)
     return dx > cx || dy > cy;
 }
 
-// 重绘单个分组行（侧栏重排的落点高亮擦除用）
+// 重绘单个悬停/落点目标：分组行，或侧栏新建/空组引导按钮
 static void InvalidateGroup(int gi)
 {
-    if (gi < 0) return;
-    RECT r = GroupRect(gi);
+    RECT r;
+    if (gi == GROUP_ADD_HOVER) r = GroupAddRect();
+    else if (gi == GUIDE_HOVER) r = GuideButtonRect();
+    else if (gi < 0) return;
+    else r = GroupRect(gi);
     InvalidateRect(g_hwnd, &r, FALSE);
 }
 
@@ -3998,17 +4002,17 @@ static BOOL PaintHit(HDC dc, const RECT *r)
     return !g_exactClip || RectVisible(dc, r);
 }
 
-__declspec(noinline) static void InvalidateTitle(void)
+__declspec(noinline) static void InvalidateBtn(int b)
 {
-    InvalidateRect(g_hwnd, &g_titleAll, FALSE);
+    if (b > 0) InvalidateRect(g_hwnd, &g_btnRect[b], FALSE);
 }
 
-static void InvalidateTitleText(void)
+__declspec(noinline) static void InvalidateTitleText(void)
 {
     InvalidateRect(g_hwnd, &g_titleText, FALSE);
 }
 
-// 侧栏整段失效（悬停行/选中行变化）：InvalidateTitle/InvalidateCell/InvalidateGroup 同族
+// 侧栏整段失效（滚轮滚分组列表）：InvalidateBtn/InvalidateCell/InvalidateGroup 同族
 static void InvalidateSidebar(void)
 {
     RECT r = { 0, 0, g_sideW, g_ch };
@@ -4023,7 +4027,7 @@ static void FlashMsg(const WCHAR *text)
     wcpy(g_flashText, ACNT(g_flashText), text);
     g_flashColor = C_TEXT;       // 通用反馈中性色；FlashLaunch 随后按结果覆写
     g_flashAt = GetTickCount64();
-    InvalidateTitle();
+    InvalidateTitleText();
 }
 
 // 回执的唯一通道。面板可见 → 闪标题栏（回执就落在操作处，不用抬头找）；面板隐藏 →
@@ -5168,7 +5172,8 @@ static void TogglePin(void)
                  0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SaveConfig();
     UpdateHoverText();
-    InvalidateTitle();
+    InvalidateBtn(BTN_PIN);
+    InvalidateTitleText();
     UpdateTrayTip();      // 托盘提示里的“置顶”标记跟着变
     RefreshSettings();
 }
@@ -6696,12 +6701,14 @@ static void OnMouseLeave(void)
 {
     g_tracking = FALSE;
     g_outSince = GetTickCount64();   // 精确移出时刻：下一拍心跳即可触发隐藏
+    int pb = g_pressBtn;
     g_pressBtn = 0;     // 光标离开：按压态作废（按下中移出窗口很常见）
     int oc = g_hoverCell, og = g_hoverGroup, ob = g_hoverBtn;
     g_hoverCell = g_hoverGroup = -1;
     g_hoverBtn = 0;
     RefreshHoverSpots(oc, og, UpdateHoverText());
-    if (ob) InvalidateTitle();
+    InvalidateBtn(ob);
+    InvalidateBtn(pb);
 }
 
 static void OnLButtonDown(HWND h, LPARAM l)
@@ -6714,19 +6721,20 @@ static void OnLButtonDown(HWND h, LPARAM l)
         if (g_filter[0] || g_searchInput) ClearFilter();
         else {
             g_searchInput = TRUE;
-            InvalidateTitle();
+            InvalidateBtn(BTN_SEARCH);
+            InvalidateTitleText();
         }
         return;
     }
     if (g_searchInput && !g_filter[0]) ClearFilter();
     // 按下即入按压态（胶囊底深一档）——动作仍即时生效，这只是触感
-    if (g_hoverBtn) { g_pressBtn = g_hoverBtn; InvalidateTitle(); }
+    if (g_hoverBtn) { g_pressBtn = g_hoverBtn; InvalidateBtn(g_pressBtn); }
     if (g_hoverBtn == BTN_CLOSE) { CloseToTray(); return; }
     if (g_hoverBtn == BTN_PIN) { TogglePin(); return; }
     if (g_hoverBtn == BTN_SET) {
         // 模态框会吃掉随后的抬起：先清按压态，免得齿轮留按下底
         g_pressBtn = 0;
-        InvalidateTitle();
+        InvalidateBtn(BTN_SET);
         ShowSettingsDialog();
         return;
     }
@@ -6782,8 +6790,9 @@ static void OnLButtonDown(HWND h, LPARAM l)
 static BOOL OnLButtonUp(void)
 {
     if (g_pressBtn) {                 // 按钮抬起：按压态收头
+        int pb = g_pressBtn;
         g_pressBtn = 0;
-        InvalidateTitle();
+        InvalidateBtn(pb);
     }
     if (g_pressGroup >= 0) {               // 侧栏分组重排落定（未拖动时按下已完成选中，无需处理）
         int from = g_pressGroup, to = g_dropGroup;
@@ -6952,7 +6961,8 @@ static void OnKeyDown(WPARAM w)
     g_hoverBtn = 0;
     BOOL moved = ScrollCellIntoView(target);
     RefreshHoverSpots(oldCell, oldGroup, UpdateHoverText());
-    if (oldBtn) InvalidateTitle();
+    InvalidateBtn(oldBtn);
+    InvalidateBtn(g_pressBtn);
     if (moved) InvalidateRect(g_hwnd, NULL, FALSE);
 }
 

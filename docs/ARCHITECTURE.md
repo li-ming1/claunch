@@ -72,7 +72,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 23 | 资源 | L3 | 主题落地：字体、画刷、画笔、派生色；Win11 非客户区（暗色/圆角） | `ScaleMetrics MakeFontsAndBrushes ReleaseFonts ReleaseThemeObjects ApplyTheme ApplyAlpha ApplyDwmTheme IsDarkColor MixColor PaletteDerive` |
 | 24 | 悬停文字 | L3 | 标题栏悬停文案与按钮命中 | `SetHover UpdateHoverText HoverFromPoint` |
 | 25 | 悬停与搜索刷新 | L3 | 悬停目标、标题、搜索结果和滚动位置的刷新 | `RefreshHoverView ClearFilter RefreshHoverSpots ApplyFilter` |
-| 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateTitle InvalidateTitleText PaintHit`、`FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
+| 26 | 绘制 | L3 | 局部失效、绘制原语和拖动高亮 | `DrawText1 DrawRoundFill InvalidateCell SetDropCell SetDropGroup InvalidateSidebar InvalidateBtn InvalidateTitleText PaintHit`、`FrameInset InvalidateCells PastDragThreshold InvalidateGroup InvalidateGroups DropClear DragEnd DragGroupEnd` |
 | 27 | 交互反馈 | L3 | 回执通道与启动反馈 | `FlashMsg Notify NotifyFmt LaunchView FlashActive` |
 | 28 | 标题栏按钮图形 | L3 | 搜索、置顶、设置、收起或退出的系统图标与短标签 | `PaintTitleButtons` |
 | 29 | 整窗绘制 | L4 | 根据更新区域合成标题、侧栏和网格 | `PaintWindow PaintSidebar PaintTitle PaintGrid EnsureMemBuffer ReleaseMemBuffer DropWallCache DropLabelCache` |
@@ -134,7 +134,7 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 | 数据 | `g_items g_nItems g_groups g_nGroups` |
 | 状态 | `g_inst g_once g_hwnd g_dpi g_font g_fontT g_fontIcon g_brBG g_brSide g_brCell g_brCellHi g_brLine g_brAccent g_brAccel g_brPanel g_brSideSel g_penLine g_penAccent g_brPinOff g_brBtnPress g_brClose g_brClosePr g_brWhite g_cw g_ch g_memDC g_memBmp g_updRgn g_memFresh g_exactClip g_paintClip g_titleH g_sideW g_gap g_cell g_grpH g_grpPadX g_grpPadTop g_grpRowGap g_grpPadY g_grpSelBar g_cols g_slots g_gapR g_cellBase g_pinned g_dock g_dlgOpen g_dockPos g_dockDrag g_needPrune g_firstRun g_hotMods g_hotVk g_hotOk g_autostart g_clipFmt g_cfgDirty g_cfgWarned g_curGroup g_filter g_searchInput g_scroll g_scrollTo g_grpScroll g_hoverCell g_hoverGroup g_hoverBtn g_hoverText g_flashText g_flashColor g_flashAt g_pressCell g_dragging g_dropCell g_dropIn g_dropGrp g_extDrag g_oleAutoDir g_oleAutoPt g_dragAutoDir g_dragAutoPt g_dragAutoSide g_cfShellIdList g_pressGroup g_dragGroup g_dropGroup g_pressPt g_hoverActive g_tracking g_outSince g_wakeAt g_entered g_alpha g_fadeDir g_menuOpen g_hook g_hookH g_hookTid g_ini g_exeDir g_savedX g_savedY g_savedW g_savedH g_applySavedRect g_msgTaskbarCreated` |
 | 拼音首字母 | `g_pyMap` |
-| 布局 | `g_btnRect g_pressBtn g_titleAll g_titleText` |
+| 布局 | `g_btnRect g_pressBtn g_titleText` |
 | 撤销 | `g_undo g_undoN g_redo g_redoN` |
 | 对话框 | `g_dlg g_set` |
 | 热键捕获 | `g_capMods g_capVk g_capOk g_capWarn` |
@@ -297,7 +297,8 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 「行为」由另一套门禁看着：`tests/run.ps1` 编译并跑一批 `#include "../claunch.c"`
 的探针（名字推导、搜索打分、配置读写失败语义、撤销快照往返、行缓冲、格式化原语、
 相对路径往返、托盘提示、键盘导航的可见性、网格几何互逆与滚动可视带、标签贴片失效契约
-（`tests/labeltest.c`：文字/配色/网格线/尺寸/换代/同余槽位/GDI 句柄）、拖动中点键的
+（`tests/labeltest.c`：文字/配色/网格线/尺寸/换代/同余槽位/GDI 句柄）、悬停与标题失效
+矩形（`tests/hoverinvaltest.c`：按钮/分组/格子/移出只脏旧+新+文字区）、拖动中点键的
 守卫、四个外来数据入入口（ini 值 / 拖放文件 / .lnk 快捷方式 / 注册表 Run 值）的
 对抗测试、逐 bug 属性、交互延迟预算）。改到这些语义时应先加/改探针再改代码——
 门禁与代码同库同提交，CI 不区分「本地才能跑」。真的需要窗口/键鼠的探针
@@ -507,6 +508,11 @@ Windows 通过 `RegClass` 绑定窗口过程，`g_dtVtbl` 绑定 OLE 回调，�
 75. 拼音表（`PINYIN_PACKED`）只能由 `tools/genpinyin.ps1` 生成。源码注释里的可读表是唯一
     人读副本，`-Migrate` 由它重建打包图，`-Write` 覆写，`-Check` 逐条比对；手改打包图、
     或改了可读表没同步，`docs/invariants.ps1` 第 75 条直接红。
+
+76. 悬停移动只失效真正变化的目标，不再存在整条标题带矩形：文字变只脏文字带，按钮变只脏
+    旧/新按钮矩形（`InvalidateBtn`），分组悬停只脏旧/新行（`InvalidateGroup` 同时接管
+    新建与引导按钮）。离开窗口、方向键换格和按钮抬起都要同时擦旧悬停按钮与 `g_pressBtn`，
+    少擦一个就在标题栏留下按压残影。
 
 ## 5. 扩展手册（改这里有唯一正确答案）
 
