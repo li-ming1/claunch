@@ -13,7 +13,7 @@ if ($args) { $Only = @($Only) + $args }   # -File 只绑第一个位置参数，
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })
 $ErrorActionPreference = 'Stop'
 
-$probes = @('cfgtest','cliptest','cmdtest','dropprobe','fmtfmt','gridtest','hotkeytest','hoverinvaltest','iconprobe','keytest','labeltest','latprobe','libtest','nametest','navtest','oleprobe','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','seqtest','traytiptest','undotest','wmsgtest')
+$probes = @('cfgtest','cliptest','cmdtest','dropprobe','fmtfmt','gridtest','hotkeytest','hoverinvaltest','iconprobe','keytest','labeltest','latprobe','libtest','nametest','navtest','oleprobe','parsefuzz','pathtest','proptest','rdlinetest','regpathtest','searchtest','seqtest','textprobe','traytiptest','undotest','wmsgtest')
 if ($Only) {
     $unknown = @($Only | Where-Object { $_ -notin $probes })
     if ($unknown) { throw "-Only 未知探针: $($unknown -join ',')" }

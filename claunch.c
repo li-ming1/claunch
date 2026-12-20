@@ -253,7 +253,8 @@ static const Palette kPaletteDark = {
     .btnPr = RGB(0x41, 0x44, 0x4B),
 };
 
-static const Palette kPaletteLight = {
+// 放 .data 吃现成 512B 对齐余量：省 rdata 跨页边界，表本身从不写
+static Palette kPaletteLight = {
     .bg = RGB(0xF6, 0xF7, 0xF9), .side = RGB(0xEC, 0xEE, 0xF2),
     .cell = RGB(0xFF, 0xFF, 0xFF), .cellHi = RGB(0xE8, 0xEE, 0xF8),
     .line = RGB(0xD9, 0xDD, 0xE4), .accent = RGB(0x2F, 0x6F, 0xE0),
@@ -3858,7 +3859,19 @@ static void DrawText1(HDC dc, HFONT f, RECT r, const WCHAR *txt, COLORREF col, U
     HFONT old = (HFONT)SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, col);
-    DrawTextW(dc, txt, -1, &r, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    int n = 0;
+    while (txt[n] >= L' ') n++;
+    SIZE sz;
+    if (n && !txt[n] && GetTextExtentPoint32W(dc, txt, n, &sz) &&
+        sz.cx <= r.right - r.left) {      // 能放下才走直排：省略号/裁剪语义不变
+        int x = r.left;
+        if (flags & DT_CENTER) x += (r.right - r.left - sz.cx) / 2;
+        else if (flags & DT_RIGHT) x = r.right - sz.cx;
+        ExtTextOutW(dc, x, r.top + (r.bottom - r.top - sz.cy) / 2,
+                    ETO_CLIPPED, &r, txt, (UINT)n, NULL);
+    } else {
+        DrawTextW(dc, txt, -1, &r, flags | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
     SelectObject(dc, old);
 }
 
