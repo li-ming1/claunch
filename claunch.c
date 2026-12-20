@@ -4505,8 +4505,8 @@ static void PaintWall(HDC dc)
 static void PaintWindow(HDC dc, const RECT *clip)
 {
     RECT rc = { 0, 0, g_cw, g_ch };
-    FillRect(dc, &rc, g_brBG);           // DC 带裁剪时本条只碰脏区
-    PaintWall(dc);                       // 底板换成壁纸（无壁纸时就是上面那条底色）
+    if (!g_wallBmp || g_wallShow <= 0) FillRect(dc, &rc, g_brBG);
+    PaintWall(dc);                       // 壁纸缓存整幅覆盖时省一次全窗 FillRect
     RECT sr = { 0, 0, g_sideW, g_ch };
     RECT tr = { 0, 0, g_cw, g_titleH };
     RECT gr = { g_sideW, g_titleH, g_cw, g_ch };
